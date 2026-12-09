@@ -1,0 +1,32 @@
+[package]
+name = "pivor-client"
+version.workspace = true
+description = "Local service discovery, HTTP client, and update checker for Pivor"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+pivor-core.workspace = true
+chrono.workspace = true
+directories.workspace = true
+fs2.workspace = true
+futures-util = "0.3"
+flate2 = "1"
+sha2 = "0.10"
+tar = "0.4"
+tempfile.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+sse-stream = "0.2"
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

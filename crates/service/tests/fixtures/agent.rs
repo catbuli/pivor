@@ -1,0 +1,363 @@
+use serde_json::json;
+use std::{
+    io::{self, BufRead, Write},
+    path::Path,
+    time::Duration,
+};
+
+fn write_heartbeat(path: &str) -> ! {
+    loop {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(b".").unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn emit(value: serde_json::Value) {
+    println!("{value}");
+    io::stdout().flush().unwrap();
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["--version"] {
+        println!("pivor-test-agent 1.0.0");
+        return;
+    }
+    if arguments.len() == 3 && arguments[0] == "--profile" && arguments[2] == "--dump-config" {
+        if Path::new("fixture-block-config-export").is_file() {
+            write_heartbeat("fixture-config-heartbeat");
+        }
+        let path = format!("fixture-harness-{}.yml", arguments[1]);
+        match std::fs::read_to_string(path) {
+            Ok(contents) => print!("{contents}"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                for (id, plugin) in [
+                    ("agent-default-model", "dsh-agent-default-model"),
+                    ("llm-deepseek", "dsh-llm-deepseek-api-key"),
+                    ("llm-deepseek-account", "dsh-llm-deepseek-account"),
+                    ("llm-pi-ai", "dsh-llm-pi-ai"),
+                    ("credentials", "dsh-credentials-local"),
+                    ("authorization", "dsh-authorization"),
+                    ("deepseek-account", "dsh-deepseek-account"),
+                ] {
+                    println!("- id: {id}\n  name: '@deepseek-ai/{plugin}'");
+                    if id == "agent-default-model" {
+                        println!(
+                            "  config:\n    provider: deepseek-official\n    model: deepseek-flash\n    reasoningEffort: max"
+                        );
+                    }
+                }
+            }
+            Err(error) => panic!("{error}"),
+        }
+        return;
+    }
+    if arguments == ["exec", "--help"] || arguments == ["exec", "resume", "--help"] {
+        let executable = std::env::current_exe().unwrap();
+        let name = executable.file_stem().unwrap().to_str().unwrap();
+        if name != "codex-no-schema" && (name != "codex-exec-only" || arguments.len() == 2) {
+            println!("      --output-schema <PATH>");
+        }
+        return;
+    }
+    if arguments == ["--help"] {
+        let executable = std::env::current_exe().unwrap();
+        let name = executable.file_stem().unwrap().to_str().unwrap();
+        if !matches!(name, "claude-no-schema" | "agy-no-schema") {
+            println!("  --json-schema <schema> JSON Schema for structured output validation");
+        }
+        eprintln!(
+            "--effort <level> Reasoning effort for the current CLI session (low|medium|high|xhigh|max)"
+        );
+        println!(
+            "--reasoning LEVEL Reasoning effort for this invocation: none, minimal, low, medium, high, xhigh, max, or ultra. Overrides agent.reasoning_effort for this run only."
+        );
+        return;
+    }
+    if arguments == ["models"] {
+        println!(
+            "Fetching available models...\nfixture-fast\tFixture Fast\nfixture-deep\tFixture Deep"
+        );
+        return;
+    }
+    if arguments == ["app-server"] {
+        for line in io::stdin().lock().lines() {
+            let value: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let Some(id) = value.get("id") else { continue };
+            let result = match value["method"].as_str().unwrap_or_default() {
+                "initialize" => json!({"userAgent":"fixture"}),
+                "config/read" => json!({"config":{"model":"fixture-fast"}}),
+                "model/list" => {
+                    if value["params"]["cursor"] == "second" {
+                        json!({"data":[{"model":"fixture-deep","displayName":"Fixture Deep","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"turbo"}],"defaultReasoningEffort":"high"}],"nextCursor":null})
+                    } else {
+                        json!({"data":[{"model":"fixture-fast","displayName":"Fixture Fast","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"}],"nextCursor":"second"})
+                    }
+                }
+                _ => json!({}),
+            };
+            emit(json!({"id":id,"result":result}));
+        }
+        return;
+    }
+    if arguments
+        .first()
+        .is_some_and(|value| value == "--fixture-child")
+    {
+        write_heartbeat(&arguments[1]);
+    }
+    let codex = arguments.first().is_some_and(|value| value == "exec");
+    let antigravity = arguments.iter().any(|value| value == "--sandbox");
+    let deepseek = arguments
+        .windows(2)
+        .any(|args| args == ["--profile", "headless"]);
+    let hermes = arguments.first().is_some_and(|value| value == "chat");
+    let claude = arguments.first().is_some_and(|value| value == "-p");
+    if claude {
+        assert!(
+            arguments
+                .windows(2)
+                .any(|args| args == ["--output-format", "stream-json"])
+        );
+        assert!(arguments.iter().any(|arg| arg == "--verbose"));
+        assert!(
+            arguments
+                .windows(2)
+                .any(|args| args == ["--permission-prompts", "none"])
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|args| args[0] == "--permission-mode"
+                    && matches!(args[1].as_str(), "plan" | "acceptEdits"))
+        );
+        assert_eq!(arguments[arguments.len() - 2], "--");
+        assert!(std::env::var_os("CLAUDECODE").is_none());
+    }
+    let prompt = arguments.last().map(String::as_str).unwrap_or_default();
+    let prompt = if hermes {
+        prompt.strip_prefix("--query=").unwrap_or(prompt)
+    } else {
+        prompt
+    };
+    std::fs::write("fixture-args.json", serde_json::to_vec(&arguments).unwrap()).unwrap();
+    if deepseek {
+        let path = arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--patch")
+            .unwrap();
+        std::fs::copy(&path[1], "fixture-harness-runtime.yml").unwrap();
+    }
+    let structured_output = if claude || antigravity {
+        arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--json-schema")
+            .map(|pair| {
+                let contents = if antigravity {
+                    std::fs::read_to_string(&pair[1]).unwrap()
+                } else {
+                    pair[1].clone()
+                };
+                let schema: serde_json::Value = serde_json::from_str(&contents).unwrap();
+                std::fs::write("fixture-schema.json", serde_json::to_vec(&schema).unwrap())
+                    .unwrap();
+                json!({"answer":"fixture structured answer"})
+            })
+    } else {
+        None
+    };
+    if let Some(path) = arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--output-schema")
+        .map(|pair| &pair[1])
+    {
+        let schema: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        std::fs::write("fixture-schema.json", serde_json::to_vec(&schema).unwrap()).unwrap();
+    }
+    let resumed = if codex {
+        arguments
+            .iter()
+            .position(|argument| argument == "resume")
+            .and_then(|index| {
+                arguments[index + 1..]
+                    .split(|argument| argument == "--")
+                    .nth(1)
+            })
+            .and_then(|args| args.first().map(String::as_str))
+    } else {
+        arguments
+            .windows(2)
+            .find(|args| {
+                args[0]
+                    == if antigravity {
+                        "--conversation"
+                    } else if deepseek {
+                        "--session-id"
+                    } else {
+                        "--resume"
+                    }
+            })
+            .map(|args| args[1].as_str())
+    };
+    let session_id = resumed.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "fixture-session-{}",
+            std::env::var("PIVOR_PARENT_TASK_ID").unwrap_or_default()
+        )
+    });
+    let session_file = format!("{session_id}.json");
+    let mut history: Vec<String> = if resumed.is_some() {
+        let Ok(bytes) = std::fs::read(&session_file) else {
+            eprintln!("session not found");
+            std::process::exit(4);
+        };
+        serde_json::from_slice(&bytes).unwrap()
+    } else {
+        Vec::new()
+    };
+    history.push(prompt.into());
+    std::fs::write(&session_file, serde_json::to_vec(&history).unwrap()).unwrap();
+    let reported_session = if prompt == "wrong-session" {
+        "different-session"
+    } else {
+        &session_id
+    };
+    if prompt != "no-session" {
+        emit(if codex {
+            json!({"type":"thread.started","thread_id":reported_session})
+        } else if antigravity {
+            json!({"event":"init","conversation_id":reported_session})
+        } else if deepseek {
+            json!({"type":"session","sessionId":reported_session})
+        } else if hermes || claude {
+            json!({"type":"system","subtype":"init","session_id":reported_session})
+        } else {
+            json!({"type":"turn.started","sessionId":reported_session})
+        });
+    }
+    let long_answer = (prompt == "long-output").then(|| format!("A{}■", "€✓".repeat(30_000)));
+    let answer = if prompt == "recall" {
+        history
+            .iter()
+            .find_map(|text| text.strip_prefix("remember:"))
+            .unwrap_or("nothing remembered")
+    } else {
+        long_answer.as_deref().unwrap_or("fixture ready")
+    };
+    if prompt == "descendant" {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--fixture-child")
+            .arg("descendant.alive")
+            .spawn()
+            .unwrap();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    if prompt == "sleep" {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    if codex && matches!(prompt, "provider-rate-limit" | "provider-unavailable") {
+        let message = if prompt == "provider-rate-limit" {
+            "exceeded retry limit, last status: 429 Too Many Requests"
+        } else {
+            "unexpected status 503 Service Unavailable: Service temporarily unavailable"
+        };
+        eprintln!("Reading additional input from stdin...");
+        emit(json!({"type":"turn.failed","error":{"message":message}}));
+        std::process::exit(1);
+    }
+    if codex && matches!(prompt, "progress" | "progress-sleep" | "mcp-progress") {
+        if prompt == "mcp-progress" {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        emit(
+            json!({"type":"item.started","item":{"id":"command-1","type":"command_execution","command":"cargo check","status":"in_progress"}}),
+        );
+        std::thread::sleep(if prompt == "progress-sleep" {
+            Duration::from_secs(15)
+        } else if prompt == "mcp-progress" {
+            Duration::from_millis(600)
+        } else {
+            Duration::from_millis(100)
+        });
+        emit(
+            json!({"type":"item.completed","item":{"id":"command-1","type":"command_execution","command":"cargo check","status":"completed","exit_code":0}}),
+        );
+    }
+    if prompt == "missing-end" {
+        println!("unknown output");
+        return;
+    }
+    if prompt == "runtime-warning" {
+        eprintln!("Warning: fixture runtime diagnostic");
+    }
+    if claude && prompt == "progress" {
+        emit(
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"checking"},{"type":"tool_use","id":"claude-tool-1","name":"Bash","input":{"command":"cargo check"}}]}}),
+        );
+        emit(
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"claude-tool-1","is_error":false,"content":"passed"}]}}),
+        );
+    }
+    if deepseek && prompt == "startup-error" {
+        emit(json!({"type":"error","message":"fixture startup failed"}));
+        return;
+    }
+    if prompt == "large" {
+        for _ in 0..2400 {
+            emit(
+                json!({"type":"item.completed","item":{"type":"agent_message","text":"x".repeat(1024)}}),
+            );
+        }
+    } else {
+        emit(if codex {
+            json!({"type":"item.completed","item":{"type":"agent_message","text":answer}})
+        } else if antigravity {
+            json!({"event":"step_update","step_update":{"step_type":"agent_response","text_delta":answer}})
+        } else if deepseek || hermes {
+            json!({"type":"text","text":answer})
+        } else {
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":answer}]}})
+        });
+    }
+    emit(if codex {
+        json!({"type":"turn.completed"})
+    } else if antigravity {
+        let mut result = json!({"status":if prompt == "reported-failure" {"ERROR"} else {"SUCCESS"},"response":answer,"conversation_id":reported_session});
+        if let Some(structured) = structured_output
+            && prompt != "missing-structured-output"
+        {
+            result["structured_output"] = structured;
+        }
+        json!({"event":"result","result":result})
+    } else if deepseek {
+        json!({"type":"final","sessionId":reported_session,"text":answer,"reason":if prompt == "reported-failure" {json!({"kind":"error","error":{"code":"FIXTURE_FAILURE","message":"fixture failed"}})} else if prompt == "null-reason" {json!(null)} else {json!({"kind":"completed"})}})
+    } else if hermes {
+        json!({"type":"result","session_id":reported_session,"text":answer,"exit_code":if prompt == "reported-failure" {1} else if prompt == "detached" {75} else {0}})
+    } else if claude {
+        json!({"type":"result","session_id":reported_session,"subtype":if prompt == "reported-failure" {"error_during_execution"} else {"success"},"is_error":prompt == "reported-failure","errors":if prompt == "reported-failure" {json!(["fixture Claude failure"])} else {json!([])},"result":answer,"structured_output":structured_output})
+    } else {
+        json!({"type":"result","sessionId":reported_session,"response":answer,"projection":{"status":if prompt == "reported-failure" {"error"} else {"idle"}}})
+    });
+    if prompt == "oversized-protocol" {
+        emit(json!({"type":"error","message":"x".repeat(2 * pivor_core::MAX_LOG_BYTES)}));
+    }
+    if prompt == "invalid-utf8" {
+        io::stdout().write_all(b"\xff\n").unwrap();
+    }
+    if prompt == "nonzero" {
+        std::process::exit(7);
+    }
+}

@@ -1,0 +1,414 @@
+mod antigravity;
+mod claude;
+mod codex;
+mod deepseek;
+mod hermes;
+mod zcode;
+
+use crate::{
+    clis::{ParsedOutput, PreparedCommand},
+    executables::ExecutableEnvironment,
+    files::RuntimeFileKind,
+};
+use pivor_core::{
+    ApiError, CliConfig, CliId, CliModelCatalog, ExecutionStep, ExecutionStepState, McpCheckItem,
+    McpCheckItemState, StartTaskRequest,
+};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+
+pub struct PluginFile {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub path: PathBuf,
+    pub contents: Vec<u8>,
+    pub backup_on_replace: bool,
+}
+
+impl PluginFile {
+    fn delegation_skill(
+        path: PathBuf,
+        template: &str,
+        version: &str,
+        backup_on_replace: bool,
+    ) -> Self {
+        Self {
+            id: "plugin_skill",
+            label: "Delegation skill",
+            path,
+            contents: template.replace("{{SKILL_VERSION}}", version).into_bytes(),
+            backup_on_replace,
+        }
+    }
+}
+
+fn client_home(home: &Path, isolated: bool, variable: &str, directory: &str) -> PathBuf {
+    if !isolated && let Some(path) = std::env::var_os(variable) {
+        return PathBuf::from(path);
+    }
+    home.join(directory)
+}
+
+pub fn executable_candidates(id: CliId) -> Vec<PathBuf> {
+    match id {
+        CliId::Codex => codex::executable_candidates(),
+        CliId::Zcode => zcode::executable_candidates(),
+        CliId::Claude => claude::executable_candidates(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn supports_model_override(id: CliId) -> bool {
+    !matches!(id, CliId::Zcode | CliId::Deepseek)
+}
+
+pub fn supports_reasoning_override(id: CliId) -> bool {
+    matches!(
+        id,
+        CliId::Codex | CliId::Antigravity | CliId::Hermes | CliId::Claude
+    )
+}
+
+pub fn supports_output_schema(id: CliId) -> bool {
+    matches!(id, CliId::Codex | CliId::Antigravity | CliId::Claude)
+}
+
+pub async fn check_output_schema(
+    id: CliId,
+    executable: &Path,
+    environment: &crate::executables::ExecutableEnvironment,
+    resume: bool,
+) -> Result<(), ApiError> {
+    match id {
+        CliId::Codex => codex::check_output_schema(executable, environment, resume).await,
+        CliId::Antigravity => antigravity::check_output_schema(executable, environment).await,
+        CliId::Claude => claude::check_output_schema(executable, environment).await,
+        _ => Err(ApiError::new(
+            "unsupported_capability",
+            "This Agent does not support output_schema",
+        )),
+    }
+}
+
+pub fn unavailable_model_catalog(id: CliId) -> CliModelCatalog {
+    CliModelCatalog {
+        cli_id: id,
+        models: Vec::new(),
+        default_model: None,
+        reasoning_efforts: Vec::new(),
+        model_override: supports_model_override(id),
+        reasoning_override: supports_reasoning_override(id),
+        model_list_supported: false,
+        detail: "This CLI entry point does not support model or reasoning effort overrides. Configure them in the CLI".into(),
+    }
+}
+
+pub async fn query_models(
+    id: CliId,
+    command: Command,
+    help: Command,
+) -> Result<CliModelCatalog, ApiError> {
+    match id {
+        CliId::Codex => crate::models::stream_query(command, id).await,
+        CliId::Antigravity => antigravity::query_models(command, help).await,
+        CliId::Hermes => hermes::query_models(command).await,
+        CliId::Claude => claude::query_models(command, help).await,
+        _ => Ok(unavailable_model_catalog(id)),
+    }
+}
+
+pub async fn query_stream_models(
+    id: CliId,
+    rpc: &mut crate::models::ModelRpc,
+) -> Result<CliModelCatalog, ApiError> {
+    match id {
+        CliId::Codex => codex::query_models(rpc).await,
+        CliId::Claude => claude::query_stream_models(rpc).await,
+        _ => Err(crate::models::query_error(
+            "This CLI does not support a model query stream",
+        )),
+    }
+}
+
+pub(crate) async fn prepare_command(
+    config: &CliConfig,
+    request: &StartTaskRequest,
+    session_id: Option<&str>,
+    executable: &Path,
+    cwd: &Path,
+    environment: &ExecutableEnvironment,
+    data_dir: &Path,
+) -> Result<PreparedCommand, ApiError> {
+    let mut command = environment.command(executable, cwd);
+    let mut temporary_file = None;
+    if matches!(config.id, CliId::Codex | CliId::Antigravity)
+        && let Some(schema) = &request.output_schema
+    {
+        let contents = serde_json::to_vec(schema).map_err(crate::internal)?;
+        temporary_file = Some(
+            RuntimeFileKind::OutputSchema
+                .write(data_dir, &contents)
+                .map_err(crate::internal)?,
+        );
+    }
+    match config.id {
+        CliId::Codex => codex::configure_command(
+            &mut command,
+            config,
+            request,
+            session_id,
+            temporary_file.as_deref(),
+        ),
+        CliId::Antigravity => antigravity::configure_command(
+            &mut command,
+            config,
+            request,
+            session_id,
+            temporary_file.as_deref(),
+        ),
+        CliId::Zcode => {
+            zcode::configure_command(&mut command, executable, config, request, session_id)
+        }
+        CliId::Deepseek => {
+            let patch =
+                deepseek::write_runtime_config(data_dir, executable, environment, cwd).await?;
+            deepseek::configure_command(&mut command, config, request, session_id, &patch)?;
+            temporary_file = Some(patch);
+            Ok(())
+        }
+        CliId::Hermes => hermes::configure_command(&mut command, config, request, session_id),
+        CliId::Claude => claude::configure_command(&mut command, config, request, session_id),
+    }?;
+    Ok(PreparedCommand {
+        command,
+        temporary_file,
+    })
+}
+
+pub fn ingest_output(output: &mut ParsedOutput, id: CliId, kind: &str, value: &Value) {
+    match id {
+        CliId::Codex => codex::ingest_output(output, kind, value),
+        CliId::Antigravity => antigravity::ingest_output(output, kind, value),
+        CliId::Zcode => zcode::ingest_output(output, kind, value),
+        CliId::Deepseek => deepseek::ingest_output(output, kind, value),
+        CliId::Hermes => hermes::ingest_output(output, kind, value),
+        CliId::Claude => claude::ingest_output(output, kind, value),
+    }
+}
+
+pub fn execution_steps(id: CliId, kind: &str, value: &Value) -> Vec<ExecutionStep> {
+    match id {
+        CliId::Codex => codex::execution_steps(kind, value),
+        CliId::Antigravity => antigravity::execution_steps(kind, value),
+        CliId::Zcode => zcode::execution_steps(kind, value),
+        CliId::Deepseek => deepseek::execution_steps(kind, value),
+        CliId::Hermes => hermes::execution_steps(kind, value),
+        CliId::Claude => claude::execution_steps(kind, value),
+    }
+}
+
+fn execution_step(
+    id: Option<&str>,
+    title: impl Into<String>,
+    state: ExecutionStepState,
+) -> ExecutionStep {
+    ExecutionStep {
+        id: id.map(str::to_owned),
+        title: title.into(),
+        state,
+    }
+}
+
+pub fn mcp_config_path(id: CliId, home: &Path, isolated: bool) -> PathBuf {
+    match id {
+        CliId::Codex => codex::mcp_config_path(home, isolated),
+        CliId::Antigravity => antigravity::mcp_config_path(home),
+        CliId::Zcode => zcode::mcp_config_path(home),
+        CliId::Deepseek => deepseek::mcp_config_path(home, isolated),
+        CliId::Hermes => hermes::mcp_config_path(home, isolated),
+        CliId::Claude => claude::mcp_config_path(home, isolated),
+    }
+}
+
+pub fn load_mcp_config(
+    id: CliId,
+    original: &[u8],
+    home: &Path,
+    read_config: fn(&Path) -> Result<Vec<u8>, ApiError>,
+) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
+    match id {
+        CliId::Zcode => zcode::load_mcp_config(original, home, read_config),
+        _ => Ok((original.to_vec(), Vec::new())),
+    }
+}
+
+pub fn merge_mcp_config(
+    id: CliId,
+    bytes: &[u8],
+    server: &Value,
+    replace: bool,
+) -> Result<(Vec<u8>, bool), ApiError> {
+    match id {
+        CliId::Codex => codex::merge_mcp_config(bytes, server, replace),
+        CliId::Antigravity => antigravity::merge_mcp_config(bytes, server, replace),
+        CliId::Zcode => zcode::merge_mcp_config(bytes, server, replace),
+        CliId::Deepseek => deepseek::merge_mcp_config(bytes, server, replace),
+        CliId::Hermes => hermes::merge_mcp_config(bytes, server, replace),
+        CliId::Claude => claude::merge_mcp_config(bytes, server, replace),
+    }
+}
+
+pub fn mcp_item_label(id: CliId) -> &'static str {
+    match id {
+        CliId::Deepseek => "MCP plugin configuration",
+        _ => "MCP configuration",
+    }
+}
+
+pub fn decorate_mcp_item(id: CliId, home: &Path, shared_loaded: bool, item: &mut McpCheckItem) {
+    match id {
+        CliId::Zcode if shared_loaded => {
+            if item.state == McpCheckItemState::Ready {
+                item.state = McpCheckItemState::Outdated;
+                item.detail = "The pivor MCP entry in the shared file matches. Update the connection to install it in the native configuration".into();
+            }
+            item.detail.push_str(&format!(
+                ". The native configuration update preserves the servers in the shared file {} and leaves that file intact",
+                home.join(".agents/mcp.json").display()
+            ));
+        }
+        CliId::Deepseek => {
+            item.detail = format!(
+                "Harness Web profile @deepseek-ai/dsh-mcp-client plugin entry and pivor configuration: {}",
+                item.detail
+            );
+        }
+        _ => {}
+    }
+}
+
+pub fn extra_detection_paths(id: CliId, home: &Path) -> Vec<PathBuf> {
+    match id {
+        CliId::Antigravity => antigravity::extra_detection_paths(home),
+        _ => Vec::new(),
+    }
+}
+
+pub fn plugin_files(id: CliId, home: &Path, isolated: bool) -> Vec<PluginFile> {
+    match id {
+        CliId::Codex => codex::plugin_files(home, isolated),
+        CliId::Antigravity => antigravity::plugin_files(home),
+        CliId::Deepseek => deepseek::plugin_files(home, isolated),
+        CliId::Zcode => zcode::plugin_files(home),
+        CliId::Hermes => hermes::plugin_files(home, isolated),
+        CliId::Claude => claude::plugin_files(home, isolated),
+    }
+}
+
+pub fn obsolete_plugin_files(id: CliId, home: &Path) -> Vec<PathBuf> {
+    match id {
+        CliId::Antigravity => antigravity::obsolete_plugin_files(home),
+        _ => Vec::new(),
+    }
+}
+
+pub fn legacy_cleanup_paths(id: CliId, home: &Path) -> Vec<PathBuf> {
+    match id {
+        CliId::Antigravity => antigravity::legacy_cleanup_paths(home),
+        _ => Vec::new(),
+    }
+}
+
+pub fn has_legacy_cleanup(id: CliId, bytes: &[u8]) -> bool {
+    match id {
+        CliId::Antigravity => antigravity::has_legacy_global_pivor(bytes),
+        _ => false,
+    }
+}
+
+pub fn remove_legacy_mcp_entry(id: CliId, bytes: &[u8]) -> Option<Vec<u8>> {
+    match id {
+        CliId::Antigravity => antigravity::remove_legacy_global_pivor(bytes),
+        _ => None,
+    }
+}
+
+pub fn supports_cancellation(id: CliId) -> bool {
+    unconfirmed_execution(id).is_none()
+}
+
+pub struct UnconfirmedExecution {
+    pub disconnect_message: &'static str,
+    pub resume_message: &'static str,
+}
+
+pub fn unconfirmed_execution(id: CliId) -> Option<&'static UnconfirmedExecution> {
+    match id {
+        CliId::Hermes => Some(&hermes::UNCONFIRMED_EXECUTION),
+        _ => None,
+    }
+}
+
+pub fn read_only_restriction(id: CliId) -> Option<&'static str> {
+    match id {
+        CliId::Hermes => Some(hermes::READ_ONLY_RESTRICTION),
+        _ => None,
+    }
+}
+
+fn invalid_mcp_config() -> ApiError {
+    ApiError::new(
+        "invalid_config",
+        "Invalid configuration format. Fix it and rescan. The original file is unchanged",
+    )
+}
+
+fn mcp_conflict() -> ApiError {
+    ApiError::new(
+        "mcp_conflict",
+        "A different pivor configuration exists. Confirm to replace it",
+    )
+}
+
+fn merge_json_mcp_config(
+    bytes: &[u8],
+    server: &Value,
+    replace: bool,
+    keys: &[&str],
+    server_name: &str,
+    legacy_name: Option<&str>,
+) -> Result<(Vec<u8>, bool), ApiError> {
+    let mut doc: Value = if bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(bytes).map_err(|_| invalid_mcp_config())?
+    };
+    let mut target = &mut doc;
+    for key in keys {
+        target = target
+            .as_object_mut()
+            .ok_or_else(invalid_mcp_config)?
+            .entry(*key)
+            .or_insert_with(|| json!({}));
+    }
+    let servers = target.as_object_mut().ok_or_else(invalid_mcp_config)?;
+    let current = servers.get(server_name);
+    let legacy = legacy_name.and_then(|name| servers.get(name));
+    if current == Some(server) && legacy.is_none() {
+        return Ok((bytes.to_vec(), false));
+    }
+    if !replace
+        && (current.is_some_and(|value| value != server)
+            || legacy.is_some_and(|value| value != server))
+    {
+        return Err(mcp_conflict());
+    }
+    if let Some(name) = legacy_name {
+        servers.remove(name);
+    }
+    servers.insert(server_name.into(), server.clone());
+    let mut bytes = serde_json::to_vec_pretty(&doc).map_err(crate::internal)?;
+    bytes.push(b'\n');
+    Ok((bytes, true))
+}

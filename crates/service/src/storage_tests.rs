@@ -1,0 +1,1056 @@
+use super::*;
+use pivor_core::{CliId, McpConnectionEvent, McpProtocolCheck, Settings, TaskState};
+
+#[tokio::test]
+async fn mcp_evidence_survives_restart_and_is_scoped_to_client_and_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("evidence.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let check = McpProtocolCheck {
+        checked_at: crate::now(),
+        passed: true,
+        detail: "passed".into(),
+    };
+    store
+        .save_mcp_evidence("protocol", Some(CliId::Codex), "current", &check)
+        .await
+        .unwrap();
+    crate::diagnostics::record_connection(
+        &store,
+        McpConnectionEvent {
+            client_id: Some(CliId::Codex),
+            client_name: "client".into(),
+            client_version: "1".into(),
+            transport: "stdio".into(),
+            config_key: Some("current".into()),
+        },
+    )
+    .await
+    .unwrap();
+    crate::diagnostics::record_connection(
+        &store,
+        McpConnectionEvent {
+            client_id: None,
+            client_name: "manual".into(),
+            client_version: "1".into(),
+            transport: "http".into(),
+            config_key: None,
+        },
+    )
+    .await
+    .unwrap();
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    let matching = store
+        .mcp_diagnostics(CliId::Codex, Some("current".into()))
+        .await
+        .unwrap();
+    assert!(matching.protocol.unwrap().passed);
+    assert_eq!(matching.connection.unwrap().event.client_name, "client");
+    assert_eq!(store.connection_history().await.unwrap().len(), 2);
+    for (id, key) in [
+        (CliId::Codex, Some("changed".into())),
+        (CliId::Antigravity, Some("current".into())),
+        (CliId::Codex, None),
+    ] {
+        let evidence = store.mcp_diagnostics(id, key).await.unwrap();
+        assert!(evidence.protocol.is_none());
+        assert!(evidence.connection.is_none());
+    }
+}
+
+#[tokio::test]
+async fn baseline_initializes_once_and_preserves_settings_and_tasks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("baseline.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut settings = Settings::default();
+    settings.agents[0].executable = "/custom/codex".into();
+    settings.workspaces = vec!["/custom/workspace".into()];
+    let settings = store.save_settings(settings).await.unwrap();
+    assert_eq!(settings.revision, 1);
+    let task = session_task("first", "first");
+    store
+        .insert(task.clone(), Some("key".into()), "{}".into())
+        .await
+        .unwrap();
+    let persisted = stored_settings(&path);
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    assert_eq!(stored_settings(&path), persisted);
+    assert_eq!(
+        serde_json::to_value(store.settings().await.unwrap()).unwrap(),
+        serde_json::to_value(settings).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(store.task(task.id.clone()).await.unwrap()).unwrap(),
+        serde_json::to_value(task).unwrap()
+    );
+    store
+        .run(|connection| {
+            assert_eq!(
+                connection
+                    .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                DATABASE_VERSION
+            );
+            assert_eq!(
+                connection
+                    .query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                DATABASE_APPLICATION_ID
+            );
+            assert_eq!(
+                connection
+                    .query_row("PRAGMA foreign_keys", [], |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                connection
+                    .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+                    .unwrap(),
+                "wal"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn incompatible_databases_are_rejected_without_changing_schema_or_data() {
+    for version in [0, 1, 2, 3, 4, 5, 6, 999] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("incompatible.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("CREATE TABLE existing(data TEXT); INSERT INTO existing VALUES('keep');")
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        drop(connection);
+        assert_eq!(
+            Store::open(&path).await.err().unwrap().code,
+            "unsupported_database_version"
+        );
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .query_row("SELECT data FROM existing", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            connection
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                .unwrap(),
+            version
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+                    [],
+                    |row| row.get::<_, u32>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            connection
+                .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "delete"
+        );
+    }
+    for version in [2, 999] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pivor.sqlite3");
+        drop(Store::open(&path).await.unwrap());
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        drop(connection);
+        assert_eq!(
+            Store::open(&path).await.err().unwrap().code,
+            "unsupported_database_version"
+        );
+    }
+}
+
+#[test]
+fn failed_baseline_creation_rolls_back_tables_and_version() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch("PRAGMA max_page_count=2;")
+        .unwrap();
+    assert!(initialize(&mut connection).is_err());
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        connection
+            .query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+}
+
+fn stored_settings(path: &Path) -> (String, u32) {
+    Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT data,schema_version FROM settings WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn settings_versions_prevent_repairing_current_data_and_opening_future_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut settings = Settings::default();
+    settings.agents.pop();
+    store.save_settings(settings.clone()).await.unwrap();
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    assert_eq!(
+        store.settings().await.unwrap().agents.len(),
+        settings.agents.len()
+    );
+    drop(store);
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE settings SET schema_version=2", [])
+        .unwrap();
+    let persisted = stored_settings(&path);
+    assert_eq!(
+        Store::open(&path).await.err().unwrap().code,
+        "unsupported_settings_version"
+    );
+    assert_eq!(stored_settings(&path), persisted);
+}
+
+#[tokio::test]
+async fn optional_workspace_settings_default_off_and_persist_when_enabled() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    assert!(!store.settings().await.unwrap().restrict_workspaces);
+    let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("restrict_workspaces");
+    legacy.as_object_mut().unwrap().remove("default_worktree");
+    legacy.as_object_mut().unwrap().remove("revision");
+    legacy["workspaces"] = serde_json::json!(["/custom/workspace"]);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO settings(id,data) VALUES(1,?1)",
+            [legacy.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    let mut settings = store.settings().await.unwrap();
+    assert_eq!(settings.revision, 0);
+    assert!(!settings.restrict_workspaces);
+    assert!(!settings.default_worktree);
+    assert_eq!(settings.workspaces, vec!["/custom/workspace"]);
+    settings.restrict_workspaces = true;
+    store.save_settings(settings).await.unwrap();
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    let settings = store.settings().await.unwrap();
+    assert!(settings.restrict_workspaces);
+    assert_eq!(settings.workspaces, vec!["/custom/workspace"]);
+}
+
+#[tokio::test]
+async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tasks.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut task = TaskRecord {
+        id: "unfinished".into(),
+        session_id: "unfinished".into(),
+        parent_task_id: None,
+        cli_id: CliId::Codex,
+        caller: None,
+        cwd: "/workspace".into(),
+        worktree_path: None,
+        worktree_branch: None,
+        prompt: "test".into(),
+        files: None,
+        model: None,
+        reasoning_effort: None,
+        state: TaskState::Running,
+        started_at: None,
+        finished_at: None,
+        last_activity_at: None,
+        queue_position: None,
+        created_at: crate::now(),
+        updated_at: crate::now(),
+        provider_session_id: None,
+        output: String::new(),
+        output_offset: None,
+        output_total_bytes: None,
+        output_next_offset: None,
+        error: None,
+        failure: None,
+        exit_code: None,
+        output_truncated: false,
+        events: vec![],
+        wait_command: None,
+    };
+    store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    for index in 0..101 {
+        task.id = format!("done-{index}");
+        task.session_id = task.id.clone();
+        task.state = TaskState::Succeeded;
+        store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    }
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    assert_eq!(
+        store.task("unfinished".into()).await.unwrap().state,
+        TaskState::Interrupted
+    );
+    assert_eq!(
+        store.task("done-0".into()).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    assert_eq!(store.tasks().await.unwrap().len(), 100);
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
+    use crate::process::ProcessIdentity;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tasks.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut task = TaskRecord {
+        id: "orphan".into(),
+        session_id: "orphan".into(),
+        parent_task_id: None,
+        cli_id: CliId::Codex,
+        caller: None,
+        cwd: "/workspace".into(),
+        worktree_path: None,
+        worktree_branch: None,
+        prompt: "test".into(),
+        files: None,
+        model: None,
+        reasoning_effort: None,
+        state: TaskState::Running,
+        started_at: Some(crate::now()),
+        finished_at: None,
+        last_activity_at: None,
+        queue_position: None,
+        created_at: crate::now(),
+        updated_at: crate::now(),
+        provider_session_id: None,
+        output: String::new(),
+        output_offset: None,
+        output_total_bytes: None,
+        output_next_offset: None,
+        error: None,
+        failure: None,
+        exit_code: None,
+        output_truncated: false,
+        events: vec![],
+        wait_command: None,
+    };
+    store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let identity = ProcessIdentity {
+        pid,
+        pgid: Some(pid as i32),
+        started_at_us: crate::process::process_start_time(pid),
+    };
+    assert!(identity.started_at_us.is_some());
+    store
+        .save_task_process("orphan".into(), identity)
+        .await
+        .unwrap();
+    task.id = "mismatch".into();
+    task.session_id = "mismatch".into();
+    store.insert(task, None, "{}".into()).await.unwrap();
+    let mismatched_identity = ProcessIdentity {
+        pid,
+        pgid: Some(1),
+        started_at_us: crate::process::process_start_time(pid),
+    };
+    store
+        .save_task_process("mismatch".into(), mismatched_identity.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .save_task_process(
+                "missing-task".into(),
+                ProcessIdentity {
+                    pid: std::process::id(),
+                    pgid: None,
+                    started_at_us: None,
+                },
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "storage_error"
+    );
+    drop(store);
+    let reaper = tokio::task::spawn_blocking(move || child.wait().unwrap());
+    let store = Store::open(&path).await.unwrap();
+    let recovered = store.task("orphan".into()).await.unwrap();
+    assert_eq!(recovered.state, TaskState::Interrupted);
+    let error = recovered.error.unwrap_or_default();
+    assert!(error.contains("leftover process group was cleaned up"));
+    let processes: std::collections::HashMap<_, _> =
+        store.task_processes().await.unwrap().into_iter().collect();
+    assert!(!processes.contains_key("orphan"));
+    assert!(!processes.contains_key("missing-task"));
+    let mismatched_task = store.task("mismatch".into()).await.unwrap();
+    assert_eq!(mismatched_task.state, TaskState::Interrupted);
+    assert!(
+        mismatched_task
+            .error
+            .unwrap()
+            .contains("leftover process identity changed")
+    );
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    assert_eq!(
+        store
+            .task_processes()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(task_id, _)| task_id == "mismatch"),
+        Some(("mismatch".into(), mismatched_identity))
+    );
+    let status = reaper.await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn recovery_cleans_lingering_process_for_terminal_task_without_rewriting_its_result() {
+    use crate::process::ProcessIdentity;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tasks.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut task = session_task("terminal", "terminal");
+    task.finished_at = Some(task.updated_at.clone());
+    store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("15")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let started_at_us = crate::process::process_start_time(pid);
+    assert!(started_at_us.is_some());
+    store
+        .save_task_process(
+            task.id.clone(),
+            ProcessIdentity {
+                pid,
+                pgid: Some(pid as i32),
+                started_at_us,
+            },
+        )
+        .await
+        .unwrap();
+    drop(store);
+    let reaper = tokio::task::spawn_blocking(move || child.wait().unwrap());
+    let store = Store::open(&path).await.unwrap();
+    assert!(store.task_processes().await.unwrap().is_empty());
+    let status = reaper.await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert_eq!(
+        serde_json::to_value(store.task(task.id.clone()).await.unwrap()).unwrap(),
+        serde_json::to_value(task).unwrap(),
+    );
+}
+
+fn session_task(id: &str, session_id: &str) -> TaskRecord {
+    TaskRecord {
+        id: id.into(),
+        session_id: session_id.into(),
+        parent_task_id: (id != session_id).then(|| session_id.into()),
+        cli_id: CliId::Codex,
+        caller: None,
+        cwd: "/workspace".into(),
+        worktree_path: None,
+        worktree_branch: None,
+        prompt: "  Project review\n\tReview   API ".into(),
+        files: None,
+        model: None,
+        reasoning_effort: None,
+        state: TaskState::Succeeded,
+        started_at: None,
+        finished_at: None,
+        last_activity_at: None,
+        queue_position: None,
+        created_at: crate::now(),
+        updated_at: crate::now(),
+        provider_session_id: Some(format!("native-{session_id}")),
+        output: "€✓".repeat(1000),
+        output_offset: None,
+        output_total_bytes: None,
+        output_next_offset: None,
+        error: None,
+        failure: None,
+        exit_code: Some(0),
+        output_truncated: false,
+        events: vec![],
+        wait_command: None,
+    }
+}
+
+#[tokio::test]
+async fn projected_task_activity_matches_full_task_summary() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    let first = session_task("first", "first");
+    let mut resumed = session_task("resumed", "first");
+    resumed.caller = Some("claude".into());
+    resumed.prompt = format!("先\0{}", "测试🌍".repeat(50));
+    for task in [&first, &resumed] {
+        store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    }
+
+    let activities = store.task_activity().await.unwrap();
+    assert_eq!(activities.len(), 2);
+    for ((created_at, summary), task) in activities.into_iter().zip([&resumed, &first]) {
+        assert_eq!(created_at, task.created_at);
+        assert_eq!(
+            serde_json::to_value(summary).unwrap(),
+            serde_json::to_value(TaskActivitySummary::from(task)).unwrap(),
+        );
+    }
+}
+
+#[tokio::test]
+async fn baseline_constraints_reject_invalid_records_and_native_session_queries_use_index() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    store
+        .insert(session_task("first", "session"), None, "{}".into())
+        .await
+        .unwrap();
+    store
+        .insert(session_task("second", "session"), None, "{}".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .latest_session_task(CliId::Codex, "native-session".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "second"
+    );
+    store.run(|connection| {
+        for (id, data) in [
+            ("invalid", "not json"),
+            ("mismatch", r#"{"id":"other","session_id":"session","cli_id":"codex","state":"queued"}"#),
+            ("no-session", r#"{"id":"no-session","cli_id":"codex","state":"queued"}"#),
+            ("no-cli", r#"{"id":"no-cli","session_id":"session","state":"queued"}"#),
+            ("no-state", r#"{"id":"no-state","session_id":"session","cli_id":"codex"}"#),
+        ] {
+            assert!(connection.execute("INSERT INTO tasks(id,request,data) VALUES(?1,'{}',?2)", params![id, data]).is_err());
+        }
+        assert!(connection.execute(r#"INSERT INTO tasks(id,request,data) VALUES('bad-request','invalid','{"id":"bad-request","session_id":"session","cli_id":"codex","state":"queued"}')"#, []).is_err());
+        let mut statement = connection.prepare("EXPLAIN QUERY PLAN SELECT data FROM tasks WHERE json_extract(data, '$.cli_id') = json_extract(?1, '$') AND json_extract(data, '$.provider_session_id') = ?2 ORDER BY rowid DESC LIMIT 1").unwrap();
+        let plan = statement.query_map(params!["\"codex\"", "native-session"], |row| row.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap().join(" ");
+        assert!(plan.contains("tasks_native_session"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn history_preserves_entire_session_until_process_cleanup_is_confirmed() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    for id in ["first", "second"] {
+        let mut task = session_task(id, "session");
+        task.updated_at = "2020-01-01T00:00:00.000Z".into();
+        store.insert(task, None, "{}".into()).await.unwrap();
+    }
+    store
+        .save_task_process(
+            "second".into(),
+            crate::process::ProcessIdentity {
+                pid: std::process::id(),
+                pgid: None,
+                started_at_us: None,
+            },
+        )
+        .await
+        .unwrap();
+    let (selected, _) = store
+        .cleanup_history("2021-01-01T00:00:00.000Z".into(), vec![])
+        .await
+        .unwrap();
+    assert!(selected.task_ids.is_empty());
+    store
+        .run(|connection| {
+            assert!(
+                connection
+                    .execute("DELETE FROM tasks WHERE id='second'", [])
+                    .is_err()
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let task = store.task("second".into()).await.unwrap();
+    store.save_task_and_clear_process(task).await.unwrap();
+    let (selected, _) = store
+        .cleanup_history("2021-01-01T00:00:00.000Z".into(), vec![])
+        .await
+        .unwrap();
+    assert_eq!(selected.task_ids.len(), 2);
+}
+
+#[tokio::test]
+async fn history_cleanup_keeps_complete_live_sessions_and_never_reuses_deleted_keys_or_cursors() {
+    use pivor_core::ListSessionsRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    let mut last_sequence = 0i64;
+    for (id, session, state, date) in [
+        (
+            "old-first",
+            "old",
+            TaskState::Succeeded,
+            "2020-01-01T00:00:00.000Z",
+        ),
+        (
+            "old-second",
+            "old",
+            TaskState::Failed,
+            "2020-01-02T00:00:00.000Z",
+        ),
+        (
+            "live-first",
+            "live",
+            TaskState::Succeeded,
+            "2020-01-01T00:00:00.000Z",
+        ),
+        (
+            "live-second",
+            "live",
+            TaskState::Queued,
+            "2020-01-02T00:00:00.000Z",
+        ),
+        (
+            "recent-first",
+            "recent",
+            TaskState::Succeeded,
+            "2020-01-01T00:00:00.000Z",
+        ),
+        (
+            "recent-second",
+            "recent",
+            TaskState::Succeeded,
+            "2025-01-01T00:00:00.000Z",
+        ),
+        (
+            "protected",
+            "protected",
+            TaskState::Succeeded,
+            "2020-01-01T00:00:00.000Z",
+        ),
+        (
+            "last-old",
+            "last-old",
+            TaskState::Succeeded,
+            "2020-01-01T00:00:00.000Z",
+        ),
+    ] {
+        let mut record = session_task(id, session);
+        record.state = state;
+        record.updated_at = date.into();
+        store
+            .insert(
+                record,
+                Some(id.into()),
+                serde_json::json!({"id": id}).to_string(),
+            )
+            .await
+            .unwrap();
+        last_sequence += 1;
+    }
+    let (selected, compacted) = store
+        .cleanup_history("2021-01-01T00:00:00.000Z".into(), vec!["protected".into()])
+        .await
+        .unwrap();
+    assert_eq!(selected.task_ids.len(), 3);
+    assert_eq!(selected.session_count, 2);
+    assert!(compacted);
+    assert_eq!(store.history_counts().await.unwrap(), (5, 3));
+    for id in ["old-first", "old-second", "last-old"] {
+        assert_eq!(
+            store.task(id.into()).await.unwrap_err().code,
+            "task_not_found"
+        );
+        assert_eq!(
+            store
+                .idempotent_task(Some(id.into()), id.into())
+                .await
+                .unwrap_err()
+                .code,
+            "task_history_removed"
+        );
+        assert_eq!(
+            store
+                .insert(
+                    session_task("replacement", "replacement"),
+                    Some(id.into()),
+                    id.into()
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "task_history_removed"
+        );
+    }
+    for id in [
+        "live-first",
+        "live-second",
+        "recent-first",
+        "recent-second",
+        "protected",
+    ] {
+        store.task(id.into()).await.unwrap();
+    }
+    store
+        .insert(session_task("new", "new"), None, "{}".into())
+        .await
+        .unwrap();
+    let row: i64 = store
+        .run(|connection| {
+            connection
+                .query_row("SELECT rowid FROM tasks WHERE id='new'", [], |row| {
+                    row.get(0)
+                })
+                .map_err(failure)
+        })
+        .await
+        .unwrap();
+    assert!(row > last_sequence);
+    let sessions = store
+        .sessions(ListSessionsRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(sessions.sessions[0].id, "new");
+    assert_eq!(
+        sessions
+            .sessions
+            .iter()
+            .find(|session| session.id == "recent")
+            .unwrap()
+            .latest_task_id,
+        "recent-second"
+    );
+}
+
+#[tokio::test]
+async fn legacy_settings_use_default_scheduling_and_retention() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+    for field in [
+        "max_concurrent_tasks",
+        "allow_concurrent_directory_writes",
+        "history_retention_days",
+    ] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(id,data) VALUES(1,?1)",
+            [legacy.to_string()],
+        )
+        .unwrap();
+    let settings = store.settings().await.unwrap();
+    assert_eq!(settings.max_concurrent_tasks, 4);
+    assert!(!settings.allow_concurrent_directory_writes);
+    assert_eq!(settings.history_retention_days, None);
+}
+
+#[tokio::test]
+async fn concurrent_directory_write_setting_survives_reopening_storage() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.sqlite3");
+    let mut settings = Settings::default();
+    assert!(!settings.allow_concurrent_directory_writes);
+
+    for allowed in [true, false] {
+        let store = Store::open(&path).await.unwrap();
+        settings.allow_concurrent_directory_writes = allowed;
+        settings = store.save_settings(settings).await.unwrap();
+        drop(store);
+
+        let reopened = Store::open(&path).await.unwrap();
+        assert_eq!(
+            reopened
+                .settings()
+                .await
+                .unwrap()
+                .allow_concurrent_directory_writes,
+            allowed
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
+    use pivor_core::{GetSessionRequest, ListSessionsRequest};
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().join("workspace with spaces");
+    std::fs::create_dir(&workspace).unwrap();
+    let workspace = workspace
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    for index in 0..105 {
+        let id = format!("session-{index}");
+        let mut task = session_task(&id, &id);
+        if index == 0 {
+            task.cli_id = CliId::Zcode;
+            task.cwd = workspace.clone();
+        }
+        store.insert(task, None, "{}".into()).await.unwrap();
+    }
+    let first = store
+        .sessions(ListSessionsRequest {
+            limit: Some(50),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.sessions.len(), 50);
+    assert_eq!(first.sessions[0].id, "session-104");
+    assert_eq!(first.sessions[0].title, "Project review Review API");
+    assert!(first.sessions[0].has_native_session);
+    store
+        .insert(
+            session_task("new-session", "new-session"),
+            None,
+            "{}".into(),
+        )
+        .await
+        .unwrap();
+    let mut followup = session_task("followup", "session-0");
+    followup.cli_id = CliId::Zcode;
+    followup.cwd = workspace.clone();
+    store.insert(followup, None, "{}".into()).await.unwrap();
+    let second = store
+        .sessions(ListSessionsRequest {
+            limit: Some(50),
+            cursor: first.next_cursor,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let third = store
+        .sessions(ListSessionsRequest {
+            limit: Some(50),
+            cursor: second.next_cursor,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(second.sessions.len(), 50);
+    assert_eq!(third.sessions.len(), 5);
+    assert_eq!(third.sessions.last().unwrap().id, "session-0");
+    assert!(third.next_cursor.is_none());
+    let ids: std::collections::HashSet<_> = first
+        .sessions
+        .iter()
+        .chain(&second.sessions)
+        .chain(&third.sessions)
+        .map(|session| &session.id)
+        .collect();
+    assert_eq!(ids.len(), 105);
+    let latest = store
+        .sessions(ListSessionsRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(latest.sessions[0].id, "session-0");
+    assert_eq!(latest.sessions[0].latest_task_id, "followup");
+    assert_eq!(latest.sessions[0].task_count, 2);
+    let filtered = store
+        .sessions(ListSessionsRequest {
+            cwd: Some(workspace),
+            cli_id: Some(CliId::Zcode),
+            query: Some("REVIEW".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(filtered.sessions.len(), 1);
+    assert_eq!(filtered.sessions[0].id, "session-0");
+    let detail = store
+        .session(GetSessionRequest {
+            session_id: "session-0".into(),
+            cursor: None,
+            limit: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail.session.latest_task_id, "followup");
+    assert_eq!(detail.tasks[0].id, "session-0");
+    assert!(detail.tasks[0].output_preview.chars().count() <= 256);
+    assert!(detail.tasks[0].output_preview.ends_with('…'));
+    let next = store
+        .session(GetSessionRequest {
+            session_id: "session-0".into(),
+            cursor: detail.next_cursor,
+            limit: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(next.tasks[0].id, "followup");
+    assert!(next.next_cursor.is_none());
+    assert_eq!(
+        store
+            .session(GetSessionRequest {
+                session_id: "session-1".into(),
+                cursor: Some("1".into()),
+                limit: None
+            })
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_cursor"
+    );
+}
+
+#[tokio::test]
+async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart() {
+    use pivor_core::{GetSessionRequest, ListSessionsRequest};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tasks.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    for (id, parent, agent) in [
+        ("first", None, CliId::Codex),
+        ("second", Some("first"), CliId::Codex),
+        ("third", Some("second"), CliId::Codex),
+        ("other", None, CliId::Zcode),
+        ("orphan", Some("deleted"), CliId::Codex),
+    ] {
+        let session = if ["first", "second", "third"].contains(&id) {
+            "first"
+        } else {
+            id
+        };
+        let mut task = session_task(id, session);
+        task.cli_id = agent;
+        task.parent_task_id = parent.map(str::to_owned);
+        store
+            .insert(task, Some(id.into()), "{}".into())
+            .await
+            .unwrap();
+    }
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    for id in ["first", "second", "third"] {
+        let task = store.task(id.into()).await.unwrap();
+        assert_eq!(task.session_id, "first");
+        assert_eq!(task.reasoning_effort, None);
+        assert_eq!(task.model, None);
+    }
+    let sessions = store
+        .sessions(ListSessionsRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(sessions.sessions.len(), 3);
+    let session = store
+        .session(GetSessionRequest {
+            session_id: "first".into(),
+            cursor: None,
+            limit: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(session.session.latest_task_id, "third");
+    assert_eq!(session.session.task_count, 3);
+    assert_eq!(session.tasks.len(), 3);
+    assert_eq!(
+        store
+            .idempotent_task(Some("second".into()), "{}".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "second"
+    );
+    drop(store);
+    let store = Store::open(&path).await.unwrap();
+    assert_eq!(
+        store.task("third".into()).await.unwrap().session_id,
+        "first"
+    );
+    assert_eq!(
+        store
+            .sessions(ListSessionsRequest::default())
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        3
+    );
+}

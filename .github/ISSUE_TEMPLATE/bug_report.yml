@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report reproducible unexpected behavior in Pivor
+title: '[Bug] '
+body:
+  - type: markdown
+    attributes:
+      value: Please report security vulnerabilities privately via the repository's Security → Advisories page.
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating System
+      placeholder: macOS 15.7 (Apple Silicon)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Pivor Version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: List the minimal steps to reproduce the issue, including the Agent CLI and version if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual vs. Expected Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs
+      description: Paste only relevant excerpts and remove any tokens, credentials, or sensitive information.
+      render: text

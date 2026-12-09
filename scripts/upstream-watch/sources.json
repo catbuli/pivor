@@ -1,0 +1,81 @@
+[
+  {
+    "id": "codex",
+    "name": "Codex",
+    "adapter": "crates/service/src/adapters/codex",
+    "type": "npm",
+    "package": "@openai/codex",
+    "desktop": "https://persistent.oaistatic.com/codex-app-prod/appcast.xml",
+    "repository": "openai/codex",
+    "tag_prefix": "rust-v",
+    "channels": ["latest", "alpha"],
+    "research_urls": [
+      "https://github.com/openai/codex",
+      "https://www.npmjs.com/package/@openai/codex",
+      "https://developers.openai.com/codex/"
+    ]
+  },
+  {
+    "id": "antigravity",
+    "name": "Antigravity",
+    "adapter": "crates/service/src/adapters/antigravity",
+    "type": "manifest",
+    "url": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json",
+    "research_urls": [
+      "https://antigravity.google/docs/",
+      "https://antigravity.google/cli/"
+    ]
+  },
+  {
+    "id": "claude",
+    "name": "Claude Code",
+    "adapter": "crates/service/src/adapters/claude",
+    "type": "npm",
+    "package": "@anthropic-ai/claude-code",
+    "desktop": "https://downloads.claude.ai/releases/darwin/arm64/RELEASES.json",
+    "repository": "anthropics/claude-code",
+    "channels": ["stable", "latest"],
+    "research_urls": [
+      "https://github.com/anthropics/claude-code",
+      "https://www.npmjs.com/package/@anthropic-ai/claude-code",
+      "https://code.claude.com/docs/"
+    ]
+  },
+  {
+    "id": "zcode",
+    "name": "ZCode",
+    "adapter": "crates/service/src/adapters/zcode",
+    "type": "github_source",
+    "repository": "zai-org/ZCode",
+    "desktop": "https://zcode.z.ai/en/docs/install",
+    "branch": "main",
+    "path": "apps/zcode-cli",
+    "version_path": "apps/zcode-cli/package.json",
+    "research_urls": ["https://github.com/zai-org/ZCode"]
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek Harness",
+    "adapter": "crates/service/src/adapters/deepseek",
+    "type": "npm",
+    "package": "@deepseek-ai/dsh",
+    "repository": "deepseek-ai/deepseek-harness",
+    "channels": ["latest", "next"],
+    "research_urls": [
+      "https://github.com/deepseek-ai/deepseek-harness",
+      "https://www.npmjs.com/package/@deepseek-ai/dsh",
+      "https://deepseek-harness.github.io/"
+    ]
+  },
+  {
+    "id": "hermes",
+    "name": "Hermes",
+    "adapter": "crates/service/src/adapters/hermes",
+    "type": "github_releases",
+    "repository": "NousResearch/hermes-agent",
+    "research_urls": [
+      "https://github.com/NousResearch/hermes-agent",
+      "https://hermes-agent.nousresearch.com/docs/"
+    ]
+  }
+]

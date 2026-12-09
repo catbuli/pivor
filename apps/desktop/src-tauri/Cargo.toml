@@ -1,0 +1,35 @@
+[package]
+name = "pivor-desktop"
+version.workspace = true
+description = "Tauri desktop host for Pivor"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+name = "pivor_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pivor-core.workspace = true
+pivor-client.workspace = true
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon"] }
+tauri-plugin-updater = "2"
+reqwest-updater = { package = "reqwest", version = "0.13", default-features = false }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-notification = "2.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSURL", "NSUUID"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }

@@ -1,0 +1,326 @@
+import { useI18n } from '@/i18n'
+import { useLayoutEffect, useRef, type Ref } from 'react'
+import {
+  Activity,
+  ChevronRight,
+  LayoutDashboard,
+  RefreshCw,
+  Settings as SettingsIcon,
+} from 'lucide-react'
+import { Collapsible } from 'radix-ui'
+import type { Snapshot } from '@/api'
+import type { CliId, McpClientStatus, Settings } from '@/bindings'
+import { AgentLogo } from '@/components/agent-logo'
+import { StatusDot } from '@/components/shared/status-badge'
+import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { agentNavigationState, cliNames } from '@/lib/cli-labels'
+import { cn } from '@/lib/utils'
+
+export type Page = 'dashboard' | 'activity' | 'settings' | CliId
+const overviewPages = [
+  { id: 'dashboard', label: 'nav.dashboard', icon: LayoutDashboard },
+  { id: 'activity', label: 'nav.taskHistory', icon: Activity },
+] as const
+
+export function AppSidebar({
+  settingsButtonRef,
+  updateAvailable,
+  page,
+  snapshot,
+  form,
+  clients,
+  detectedIds,
+  undetectedIds,
+  undetectedOpen,
+  setUndetectedOpen,
+  activeCount,
+  loading,
+  connectionError,
+  scanDisabled,
+  scanning,
+  rescan,
+  selectAgent,
+  openSettings,
+  openServiceSettings,
+  onOverview,
+}: {
+  settingsButtonRef?: Ref<HTMLButtonElement>
+  updateAvailable: boolean
+  page: Page
+  snapshot: Snapshot | null
+  form: Settings | null
+  clients: McpClientStatus[]
+  detectedIds: CliId[]
+  undetectedIds: CliId[]
+  undetectedOpen: boolean
+  setUndetectedOpen: (open: boolean) => void
+  activeCount: number
+  loading: boolean
+  connectionError: string
+  scanDisabled: boolean
+  scanning: boolean
+  rescan: () => void
+  selectAgent: (id: CliId) => void
+  openSettings: () => void
+  openServiceSettings: () => void
+  onOverview: (id: (typeof overviewPages)[number]['id']) => void
+}) {
+  const { t } = useI18n()
+  const sourceList = useRef<HTMLDivElement>(null)
+  const selection = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const list = sourceList.current
+    const indicator = selection.current
+    if (!list || !indicator) return
+    const move = () => {
+      const item = list.querySelector<HTMLElement>('[aria-current="page"]')
+      if (!item?.offsetHeight) {
+        indicator.hidden = true
+        return
+      }
+      const top =
+        item.getBoundingClientRect().top - list.getBoundingClientRect().top
+      indicator.hidden = false
+      indicator.style.transform = `translateY(${top}px)`
+      indicator.style.height = `${item.offsetHeight}px`
+    }
+    move()
+    const resize = new ResizeObserver(move)
+    resize.observe(list)
+    return () => resize.disconnect()
+  }, [page, undetectedOpen, detectedIds.join(',')])
+  const navItem = (selected: boolean) =>
+    cn(
+      'source-list-item relative flex h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left transition-interactive max-rail:justify-center max-rail:px-0',
+      !selected && 'text-foreground hover:bg-nav-hover',
+    )
+  const navLabel = 'min-w-0 truncate max-rail:hidden'
+  const navHeading =
+    'flex h-7 items-center justify-between px-2.5 text-xs font-semibold text-muted-foreground max-rail:justify-center max-rail:px-0'
+  const serviceOnline = !!snapshot && !connectionError
+  const serviceConnecting = loading && !snapshot && !connectionError
+  const serviceLabel = serviceOnline
+    ? t('nav.serviceOnline')
+    : serviceConnecting
+      ? t('nav.connecting')
+      : t('nav.serviceOffline')
+  const serviceDescription = serviceOnline
+    ? activeCount > 0
+      ? t('nav.activeTasks', { count: activeCount })
+      : snapshot.health.version
+        ? `v${snapshot.health.version}`
+        : t('nav.versionUnavailable')
+    : serviceConnecting
+      ? t('nav.connectingService')
+      : t('nav.manageService')
+  const serviceTitle = `${serviceLabel} · ${serviceDescription}`
+  const renderAgent = (id: CliId) => {
+    const status = snapshot?.agents.find((item) => item.config.id === id)
+    const config = form?.agents.find((item) => item.id === id) ?? status?.config
+    const cli = agentNavigationState(
+      config,
+      status,
+      clients.find((item) => item.id === id),
+    )
+    return (
+      <button
+        key={id}
+        type="button"
+        className={cn(
+          navItem(page === id),
+          'max-compact:gap-1.5 rail:max-compact:px-1.5',
+        )}
+        aria-current={page === id ? 'page' : undefined}
+        aria-label={`${cliNames[id]}, ${cli.label}`}
+        title={`${cliNames[id]} - ${cli.label}`}
+        onClick={() => selectAgent(id)}
+      >
+        <AgentLogo agent={id} size="sm" />
+        <span className={cn(navLabel, 'max-compact:text-xs')}>
+          {cliNames[id]}
+        </span>
+        <span className="ml-auto flex shrink-0 justify-center max-rail:hidden">
+          <StatusDot tone={cli.tone} />
+        </span>
+      </button>
+    )
+  }
+  return (
+    <aside
+      data-window-sidebar=""
+      className="relative flex h-full w-54 shrink-0 flex-col border-r border-border px-2.5 py-4 max-compact:w-46 max-rail:w-16"
+    >
+      <div
+        data-window-drag-strip=""
+        data-tauri-drag-region
+        aria-hidden="true"
+      />
+      <div
+        className="flex shrink-0 items-center gap-2.5 px-2 pb-4 text-wordmark font-semibold tracking-tight text-foreground max-rail:justify-center"
+        data-tauri-drag-region="deep"
+      >
+        <img
+          src="/favicon.svg"
+          className="size-7 shrink-0"
+          alt=""
+          draggable={false}
+        />
+        <span className="max-rail:hidden">Pivor</span>
+      </div>
+      <ScrollArea
+        className="-mx-1 min-h-0 flex-1"
+        viewportClassName="[&>div]:p-1.5"
+      >
+        <div ref={sourceList} className="relative isolate flex flex-col gap-5">
+          <div
+            ref={selection}
+            data-slot="nav-indicator"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 -z-10 rounded-lg bg-nav-selected"
+          />
+          <nav aria-label={t('nav.overview')} className="grid gap-0.5">
+            <div className={cn(navHeading, 'max-rail:hidden')}>
+              {t('nav.overview')}
+            </div>
+            {overviewPages.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className={navItem(page === id)}
+                aria-current={page === id ? 'page' : undefined}
+                aria-label={t(label)}
+                title={t(label)}
+                onClick={() => onOverview(id)}
+              >
+                <Icon className="size-4.5 shrink-0" strokeWidth={1.75} />
+                <span className={navLabel}>{t(label)}</span>
+                {id === 'activity' && activeCount > 0 && (
+                  <span
+                    data-nav-count=""
+                    className="ml-auto rounded-full px-1.5 text-xs max-rail:hidden"
+                  >
+                    {activeCount}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+          <nav aria-label={t('nav.localAgents')} className="grid gap-0.5">
+            <div className={navHeading}>
+              <span className="max-rail:hidden">{t('nav.localAgents')}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="-mr-2 max-rail:mr-0"
+                disabled={scanDisabled}
+                onClick={rescan}
+                aria-label={t('nav.rescanAgents')}
+                title={t('nav.rescanAgents')}
+              >
+                <RefreshCw
+                  className={scanning ? 'spin' : ''}
+                  strokeWidth={1.75}
+                />
+              </Button>
+            </div>
+            {detectedIds.map(renderAgent)}
+            {undetectedIds.length > 0 && (
+              <Collapsible.Root
+                open={undetectedOpen}
+                onOpenChange={setUndetectedOpen}
+              >
+                <Collapsible.Trigger asChild>
+                  <button
+                    type="button"
+                    className={cn(navItem(false), 'group')}
+                    aria-label={t('nav.undetected', {
+                      count: undetectedIds.length,
+                    })}
+                    title={t('nav.undetected', { count: undetectedIds.length })}
+                  >
+                    <ChevronRight
+                      className="size-3.5 shrink-0 transition-disclosure group-data-[state=open]:rotate-90"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span className={navLabel}>
+                      {t('nav.undetected', { count: undetectedIds.length })}
+                    </span>
+                  </button>
+                </Collapsible.Trigger>
+                <Collapsible.Content className="animate-collapse">
+                  <div className="grid gap-0.5">
+                    {undetectedIds.map(renderAgent)}
+                  </div>
+                </Collapsible.Content>
+              </Collapsible.Root>
+            )}
+          </nav>
+        </div>
+      </ScrollArea>
+      <div className="flex shrink-0 items-center gap-1 border-t border-border pt-2.5 max-rail:flex-col">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-interactive hover:bg-nav-hover max-rail:size-8 max-rail:flex-none max-rail:justify-center max-rail:p-0"
+          title={serviceTitle}
+          aria-label={serviceTitle}
+          onClick={openServiceSettings}
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'size-2 shrink-0 rounded-full',
+              serviceOnline
+                ? 'bg-success-fill'
+                : serviceConnecting
+                  ? 'bg-warning'
+                  : 'bg-danger',
+            )}
+          />
+          <span
+            role="status"
+            className="flex min-w-0 flex-1 flex-col max-rail:hidden"
+          >
+            <span className="truncate text-xs leading-4 font-medium text-foreground">
+              {serviceLabel}
+            </span>
+            <span className="truncate text-xs leading-4 text-muted-foreground tabular-nums">
+              {serviceDescription}
+            </span>
+          </span>
+        </button>
+        <button
+          ref={settingsButtonRef}
+          type="button"
+          className="source-list-item settings-shortcut relative flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground transition-interactive hover:bg-nav-hover"
+          aria-current={page === 'settings' ? 'page' : undefined}
+          aria-label={
+            updateAvailable
+              ? `${t('nav.settings')} · ${t('updates.available')}`
+              : t('nav.settings')
+          }
+          title={
+            updateAvailable
+              ? `${t('nav.settings')} · ${t('updates.available')}`
+              : t('nav.settings')
+          }
+          onClick={openSettings}
+        >
+          <SettingsIcon
+            className="size-4.5"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          {updateAvailable && (
+            <span
+              aria-hidden="true"
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-danger"
+            />
+          )}
+        </button>
+      </div>
+    </aside>
+  )
+}

@@ -1,0 +1,16 @@
+/target/
+/node_modules/
+**/node_modules/
+**/dist/
+/.work/
+/output/
+/.impeccable/
+/docs/
+/PRODUCT.md
+/DESIGN.md
+.DS_Store
+*.log
+.env.local
+/apps/desktop/src-tauri/binaries/
+/.playwright-cli/
+**/src-tauri/gen/schemas/

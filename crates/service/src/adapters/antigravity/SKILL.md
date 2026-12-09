@@ -1,0 +1,60 @@
+---
+name: pivor
+description: >-
+  Delegate independent tasks to local Agent CLIs (Codex, Antigravity, ZCode,
+  DeepSeek Harness, Hermes, Claude Code) through Pivor MCP (pivor_mcp). Wait in the
+  background without polling, retrieve results, resume native sessions, request
+  stricter task permissions, and select models and reasoning effort. Use when the
+  user names another CLI, asks for Agent collaboration or background execution,
+  or wants to recover a previous session. Routine local tasks can stay with the
+  lead agent.
+---
+
+# Pivor
+
+The lead agent dispatches tasks directly through the `pivor_mcp` MCP server. External CLIs use a separate context. Let a background command wait for completion without polling. Call MCP directly without starting an extra subagent. Pivor subtasks cannot dispatch further Pivor tasks.
+
+## Tools and Agents
+
+Use `call_mcp_tool` with `ServerName: "pivor_mcp"` and one of these `ToolName` values:
+
+- Read-only queries: `cli_list`, `cli_models`, `session_list`, `session_get`
+- Dispatch and resume: `task_start`, `task_resume`
+- Wait and retrieve results: `task_wait`, `task_result`. Use `task_status` for progress
+- Cancel: `task_cancel`
+
+Check that the target Agent is `available` with `cli_list`. Honor the user's choice and report why it is unavailable if necessary. If the user did not specify an Agent, choose based on the task and availability.
+
+Set `cwd` to an absolute path to an existing directory. Override `model` and `reasoning_effort` only when the task requires it. Check support with `cli_models` and pass `refresh: true` if needed. Prefer `permission: read_only` for analysis and review when supported. A task can only request stricter permissions than the Agent's current configuration.
+
+## Prepare and dispatch
+
+Provide the goal, relevant context and files, allowed changes, and acceptance criteria in `prompt`. The external CLI starts with a separate context. Include the information it needs and leave out unrelated chat history.
+
+Dispatch with `task_start`. Use a unique `idempotency_key` for each operation and reuse it on retries. Record the returned task `id` and stable `session_id`. Use the task ID for follow-up queries. Dispatch independent tasks in parallel. Give concurrent write tasks separate directories or worktrees.
+
+## Wait and retrieve results
+
+`timeout_secs` on `task_start` and `task_resume` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+
+`task_start` and `task_resume` return immediately and may include a `wait_command`. A queued or started task still needs to finish.
+
+- If a nonempty `wait_command` is returned, pass it unchanged to `run_command` with `BypassSandbox: false` and `WaitMsBeforeAsync: 10000`. If it goes into the background after 10 seconds, stop calling tools and end the turn. Wait for the system notification without polling `task_wait` or `manage_task`.
+- Do not derive `NotificationTimeoutSeconds` from `timeout_secs` or an estimated runtime. Use an unbounded notification wait if the tool supports it; otherwise use its longest supported notification wait. A notification timeout only ends the wait: check the original task with `task_status` once and continue with `task_wait` if it is still active.
+- When notified, read the `wait_command` JSON from stdout. It includes `id`, `session_id`, `cli_id`, `state`, `exit_code`, `provider_session_id`, `output`, `output_truncated`, and `error`. Call `task_result` if you did not use `wait_command`, stdout is missing or truncated, or you need event details to diagnose a failure.
+- If no `wait_command` is returned, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state, then call `task_result`.
+- An interrupted wait, a timeout, or empty output can leave the task running. Check `task_status` with the original task ID and use the returned `wait_command` to wait again if it is still running. If `wait_command` reports an inaccessible IPC directory, check `task_status` and use `task_wait` instead. Do not dispatch a duplicate task.
+
+Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. Only `succeeded` indicates success. For failures, timeouts, or cancellations, report `state`, `exit_code`, `error`, and relevant details. Treat incomplete output as provisional.
+
+## Resume, cancel, and verify
+
+Use `task_resume` for follow-ups or corrections, passing the task `id` of the latest finished turn. Each turn gets a new task ID and keeps the stable `session_id`. Pass `model`, `reasoning_effort`, or `read_only` again if this turn needs those overrides.
+
+In a new chat, find the session with `session_list` using the working directory, Agent, and keywords. Use `session_get` to check `latest_task_id`, state, and whether a native session exists. If resuming fails, report why and do not silently start a new session.
+
+When the user asks to stop, call `task_cancel` and report the returned state. Stopping the background wait only ends the wait. A Hermes gateway task may still run when its state is `interrupted`.
+
+Keep the external CLI's code blocks, file paths, and conclusions in the summary. Include `cli_id`, `state`, `exit_code`, `task_id`, `session_id`, and `provider_session_id` if available. Verify code changes against the actual diff and relevant test results even when the CLI reports success.
+
+Template version: {{SKILL_VERSION}}. The Pivor plugin installer maintains this file and overwrites manual edits when you update the connection.

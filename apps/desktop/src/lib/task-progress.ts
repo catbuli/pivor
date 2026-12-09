@@ -1,0 +1,87 @@
+import { translate } from '@/i18n/locale'
+import { isTaskActive } from '@/lib/task-labels'
+import type { ExecutionStepState, TaskEvent, TaskRecord } from '@/bindings'
+
+export function duration(milliseconds: number) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000))
+  if (seconds < 60) return translate('time.seconds', { seconds })
+  if (seconds < 3600)
+    return translate('time.minutesSeconds', {
+      minutes: Math.floor(seconds / 60),
+      seconds: seconds % 60,
+    })
+  return translate('time.hoursMinutes', {
+    hours: Math.floor(seconds / 3600),
+    minutes: Math.floor((seconds % 3600) / 60),
+  })
+}
+
+export function elapsed(task: TaskRecord, now: number) {
+  if (task.state === 'queued') {
+    const time = duration(now - Date.parse(task.created_at))
+    const description = task.queue_position
+      ? translate('progress.queuePosition', {
+          position: task.queue_position,
+          time,
+        })
+      : translate('progress.queueWaiting', { time })
+    return { label: time, description }
+  }
+  if (!task.started_at || (!task.finished_at && !isTaskActive(task.state)))
+    return { label: null, description: translate('progress.noRunTime') }
+  const end = task.finished_at ? Date.parse(task.finished_at) : now
+  const time = duration(end - Date.parse(task.started_at))
+  const description = translate(
+    task.finished_at ? 'progress.runTime' : 'progress.runningFor',
+    { time },
+  )
+  return { label: task.finished_at ? description : time, description }
+}
+
+type TimelineStep = {
+  key: string
+  title: string
+  state: ExecutionStepState
+  firstTime: string | null
+  lastTime: string | null
+  events: TaskEvent[]
+}
+
+export function taskTimeline(events: TaskEvent[]) {
+  const timeline = new Map<string, TimelineStep>()
+  for (const event of events) {
+    const steps = event.steps?.length
+      ? event.steps
+      : [
+          {
+            id: null,
+            title:
+              event.kind === 'stderr'
+                ? translate('progress.stderr')
+                : translate('progress.event', { kind: event.kind }),
+            state: 'information' as const,
+          },
+        ]
+    for (const [index, step] of steps.entries()) {
+      const key = step.id
+        ? `step:${step.id}`
+        : `event:${event.sequence}:${index}`
+      const previous = timeline.get(key)
+      if (previous) {
+        previous.state = step.state
+        previous.lastTime = event.occurred_at
+        previous.events.push(event)
+      } else {
+        timeline.set(key, {
+          key,
+          title: step.title,
+          state: step.state,
+          firstTime: event.occurred_at,
+          lastTime: event.occurred_at,
+          events: [event],
+        })
+      }
+    }
+  }
+  return [...timeline.values()]
+}

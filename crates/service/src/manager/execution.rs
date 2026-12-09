@@ -1,0 +1,614 @@
+use super::{Active, DEFAULT_TASK_TIMEOUT_SECS, TaskManager, inputs};
+use crate::{clis, executables::ExecutableEnvironment, process::ManagedChild, service_log};
+use pivor_core::*;
+use std::{path::Path, sync::atomic::Ordering, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    time::Instant,
+};
+
+const MAX_STDOUT_LINE_BYTES: usize = 2 * MAX_LOG_BYTES;
+type OutputEvent = Result<(bool, String, bool), ApiError>;
+
+struct OutputReaders([tokio::task::JoinHandle<()>; 2]);
+
+impl Drop for OutputReaders {
+    fn drop(&mut self) {
+        for reader in &self.0 {
+            reader.abort();
+        }
+    }
+}
+
+impl TaskManager {
+    pub(super) async fn transition(
+        &self,
+        active: &Active,
+        state: TaskState,
+    ) -> Result<(), ApiError> {
+        let mut record = active.record.lock().await;
+        record.state = if active.cancel.is_cancelled() && !state.is_terminal() {
+            TaskState::Cancelling
+        } else {
+            state
+        };
+        record.updated_at = crate::now();
+        if state == TaskState::Starting {
+            record.started_at = Some(record.updated_at.clone());
+        }
+        if record.state.is_terminal() {
+            record.finished_at = Some(record.updated_at.clone());
+        }
+        let result = if record.state.is_terminal() {
+            self.persist_finished_task(&mut record, true, None).await
+        } else {
+            self.0.store.save_task(record.clone()).await?;
+            if record.state == TaskState::Running {
+                service_log::record(
+                    ServiceLogLevel::Info,
+                    "service/task",
+                    "Task started",
+                    Some(service_log::task_detail(&record)),
+                );
+            }
+            self.publish(&record, None);
+            Ok(())
+        };
+        active.changed.notify_waiters();
+        result
+    }
+
+    pub(super) async fn finish_execution(&self, active: &Active, result: Result<(), ApiError>) {
+        let mut task = active.record.lock().await;
+        let persisted = match result {
+            Ok(()) => true,
+            Err(error) if !task.state.is_terminal() => {
+                task.state = TaskState::Failed;
+                task.error = Some(error.message);
+                task.updated_at = crate::now();
+                task.finished_at = Some(task.updated_at.clone());
+                self.persist_finished_task(&mut task, true, Some(&error.code))
+                    .await
+                    .is_ok()
+            }
+            Err(_) => false,
+        };
+        let id = task.id.clone();
+        drop(task);
+        self.0.scheduler.lock().await.release(&id);
+        self.0.schedule_changed.notify_waiters();
+        if persisted {
+            self.0.active.lock().await.remove(&id);
+        } else {
+            active.persistence_failed.store(true, Ordering::Relaxed);
+        }
+        active.changed.notify_waiters();
+    }
+
+    async fn persist_finished_task(
+        &self,
+        task: &mut TaskRecord,
+        cleanup_confirmed: bool,
+        code: Option<&str>,
+    ) -> Result<(), ApiError> {
+        if task.failure.is_none()
+            && let Some(message) = task.error.as_deref()
+        {
+            task.failure = Some(crate::task_failure::from_message(
+                message,
+                TaskFailureSource::Service,
+                TaskFailureCategory::Unknown,
+            ));
+        }
+        let level = match task.state {
+            TaskState::Failed | TaskState::Interrupted => ServiceLogLevel::Warn,
+            _ => ServiceLogLevel::Info,
+        };
+        let mut detail = service_log::task_detail(task);
+        if let Some(exit_code) = task.exit_code {
+            detail.push_str(&format!(" | exit_code={exit_code}"));
+        }
+        if let Some(code) = code {
+            detail.push_str(&format!(" | code={code}"));
+        }
+        service_log::record(
+            level,
+            "service/task",
+            if code == Some("timeout") {
+                "Task timed out"
+            } else {
+                "Task finished"
+            },
+            Some(detail),
+        );
+        let mut result = self.save_finished_task(task, cleanup_confirmed).await;
+        if result.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            result = self.save_finished_task(task, cleanup_confirmed).await;
+        }
+        if let Err(error) = &result {
+            service_log::record(
+                ServiceLogLevel::Error,
+                "service/storage",
+                "Could not save the final task state. The service retained it in memory",
+                Some(format!(
+                    "{} | {}",
+                    service_log::task_detail(task),
+                    error.code
+                )),
+            );
+        }
+        crate::ipc::mark_done(&self.0.data_dir, task);
+        self.publish(task, None);
+        result
+    }
+
+    async fn save_finished_task(
+        &self,
+        task: &TaskRecord,
+        cleanup_confirmed: bool,
+    ) -> Result<(), ApiError> {
+        if cleanup_confirmed {
+            match self.0.store.save_task_and_clear_process(task.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(error) => service_log::record(
+                    ServiceLogLevel::Error,
+                    "service/storage",
+                    "Could not save the final task state and clear the process record",
+                    Some(format!(
+                        "{} | {}",
+                        service_log::task_detail(task),
+                        error.code
+                    )),
+                ),
+            }
+        }
+        self.0.store.save_task(task.clone()).await
+    }
+
+    pub(super) async fn execute(
+        &self,
+        active: &Active,
+        config: &CliConfig,
+        request: &StartTaskRequest,
+        execution_cwd: &Path,
+        environment: &ExecutableEnvironment,
+        registered: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<(), ApiError> {
+        let mut registered = Some(registered);
+        let id = active.record.lock().await.id.clone();
+        loop {
+            let changed = self.0.schedule_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if active.cancel.is_cancelled() {
+                return self.transition(active, TaskState::Cancelled).await;
+            }
+            if self.0.scheduler.lock().await.acquire(&id) {
+                self.0.schedule_changed.notify_waiters();
+                break;
+            }
+            if let Some(registered) = registered.take() {
+                let _ = registered.send(());
+            }
+            tokio::select! {
+                _ = changed => {},
+                _ = active.cancel.cancelled() => return self.transition(active, TaskState::Cancelled).await,
+            }
+        }
+        if let Some(registered) = registered.take() {
+            let _ = registered.send(());
+        }
+        if active.cancel.is_cancelled() {
+            return self.transition(active, TaskState::Cancelled).await;
+        }
+        self.transition(active, TaskState::Starting).await?;
+        let (id, session_id, worktree_path) = {
+            let record = active.record.lock().await;
+            (
+                record.id.clone(),
+                record.provider_session_id.clone(),
+                record.worktree_path.clone(),
+            )
+        };
+        if request.files.is_some()
+            && inputs::resolve_files(
+                request.files.as_deref(),
+                execution_cwd,
+                worktree_path.as_deref().map_or(execution_cwd, Path::new),
+                None,
+            )? != request.files
+        {
+            return Err(ApiError::new(
+                "invalid_request",
+                "A path in files changed while the task was queued",
+            ));
+        }
+        let clis::PreparedCommand {
+            mut command,
+            temporary_file,
+        } = tokio::select! {
+            biased;
+            _ = active.cancel.cancelled() => return self.transition(active, TaskState::Cancelled).await,
+            result = clis::prepare_cli_command(
+                config,
+                request,
+                execution_cwd,
+                session_id.as_deref(),
+                environment,
+                &self.0.data_dir,
+            ) => result?,
+        };
+        command.env("PIVOR_PARENT_TASK_ID", &id);
+        let mut process = ManagedChild::spawn(command).map_err(|error| {
+            service_log::record(
+                ServiceLogLevel::Error,
+                "service/process",
+                "Could not start the managed CLI",
+                Some(format!(
+                    "task_id={id} | cli_id={:?} | code=spawn_failed | {}",
+                    config.id,
+                    service_log::io_detail(&error)
+                )),
+            );
+            ApiError::new(
+                "spawn_failed",
+                format!("Could not start CLI ({}): {error}", config.executable),
+            )
+        })?;
+        let result = async {
+            if let Some(identity) = process.identity() {
+                self.0.store.save_task_process(id.clone(), identity).await?;
+            }
+            let (sender, mut receiver) = tokio::sync::mpsc::channel::<OutputEvent>(4);
+            let stdout = process
+                .child
+                .stdout
+                .take()
+                .ok_or_else(|| ApiError::new("spawn_failed", "Could not read CLI output"))?;
+            let stderr = process
+                .child
+                .stderr
+                .take()
+                .ok_or_else(|| ApiError::new("spawn_failed", "Could not read CLI error output"))?;
+            let _readers = OutputReaders([
+                tokio::spawn(read_lines(stdout, sender.clone(), false)),
+                tokio::spawn(read_lines(stderr, sender.clone(), true)),
+            ]);
+            drop(sender);
+            self.transition(active, TaskState::Running).await?;
+            let mut log =
+                tokio::fs::File::create(self.0.data_dir.join("logs").join(format!("{id}.jsonl")))
+                    .await
+                    .map_err(crate::internal)?;
+            let mut log_bytes = 0usize;
+            let mut parsed = clis::ParsedOutput {
+                output_schema: request.output_schema.is_some(),
+                ..Default::default()
+            };
+            let mut stderr_summary = String::new();
+            let mut sequence = 0u32;
+            let mut output_bytes = 0usize;
+            let mut last_save = Instant::now();
+            let idle_timeout = Duration::from_secs(u64::from(
+                request.timeout_secs.unwrap_or(DEFAULT_TASK_TIMEOUT_SECS),
+            ));
+            let deadline = tokio::time::sleep(idle_timeout);
+            tokio::pin!(deadline);
+            let mut ended = None;
+            let mut output_open = true;
+            let mut stop_reason = None;
+            loop {
+                if ended.is_some() && !output_open {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = active.cancel.cancelled() => { stop_reason = Some("cancelled"); break; }
+                    status = process.wait_for_exit_and_terminate(), if ended.is_none() => {
+                        ended = Some(status.map_err(crate::internal)?);
+                    }
+                    event = receiver.recv(), if output_open => {
+                        let Some(event) = event else {
+                            output_open = false;
+                            continue;
+                        };
+                        let (stderr, line, truncated) = match event {
+                            Ok(event) => event,
+                            Err(error) => {
+                                parsed.failure_detail = Some(crate::task_failure::from_message(
+                                    &error.message,
+                                    TaskFailureSource::Service,
+                                    TaskFailureCategory::Protocol,
+                                ));
+                                parsed.failure = Some(error.message);
+                                stop_reason = Some("output_error");
+                                break;
+                            }
+                        };
+                        deadline.as_mut().reset(Instant::now() + idle_timeout);
+                        if log_bytes < MAX_LOG_BYTES {
+                            let entry = serde_json::to_vec(&serde_json::json!({"stream": if stderr {"stderr"} else {"stdout"}, "text":line, "truncated":truncated})).map_err(crate::internal)?;
+                            let remaining = MAX_LOG_BYTES - log_bytes;
+                            if entry.len() < remaining { log.write_all(&entry).await.map_err(crate::internal)?; log.write_all(b"\n").await.map_err(crate::internal)?; log_bytes += entry.len() + 1; }
+                            else { log_bytes = MAX_LOG_BYTES; }
+                        }
+                        sequence = sequence.saturating_add(1);
+                        if stderr && stderr_summary.len() < 2048 {
+                            let mut text = line.clone();
+                            cap(&mut text, 512);
+                            stderr_summary.push_str(&text);
+                            stderr_summary.push('\n');
+                        }
+                        let kind = if stderr { "stderr".into() } else { parsed.ingest(request.cli_id, &line) };
+                        let mut record = active.record.lock().await;
+                        record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
+                        let bounded_len = parsed.answer.floor_char_boundary(MAX_OUTPUT_BYTES);
+                        record.output = parsed.answer[..bounded_len].to_owned();
+                        record.output_truncated |= truncated || parsed.truncated || parsed.answer.len() > bounded_len;
+                        let mut text = line;
+                        cap(&mut text, 2048);
+                        output_bytes += text.len();
+                        let occurred_at = crate::now();
+                        let steps = if stderr { Vec::new() } else { std::mem::take(&mut parsed.steps) };
+                        output_bytes += steps.iter().map(|step| step.title.len() + step.id.as_ref().map_or(0, String::len)).sum::<usize>();
+                        record.events.push(TaskEvent { sequence, kind, text, occurred_at: Some(occurred_at.clone()), steps });
+                        while record.events.len() > MAX_EVENTS || output_bytes > MAX_OUTPUT_BYTES {
+                            if record.events.is_empty() { break; }
+                            let removed = record.events.remove(0);
+                            output_bytes = output_bytes.saturating_sub(removed.text.len() + removed.steps.iter().map(|step| step.title.len() + step.id.as_ref().map_or(0, String::len)).sum::<usize>());
+                            record.output_truncated = true;
+                        }
+                        record.updated_at = occurred_at.clone();
+                        record.last_activity_at = Some(occurred_at);
+                        if last_save.elapsed() > Duration::from_millis(500) {
+                            self.0.store.save_task(record.clone()).await?;
+                            last_save = Instant::now();
+                        }
+                        self.publish(&record, Some(sequence));
+                        active.changed.notify_waiters();
+                    }
+                    _ = &mut deadline, if ended.is_none() => { stop_reason = Some("timeout"); break; }
+                }
+            }
+            log.flush().await.map_err(crate::internal)?;
+            Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
+        }
+        .await;
+        let cleanup = process.terminate_process_tree().await;
+        drop(temporary_file);
+        let mut record = active.record.lock().await;
+        if let Err(error) = &cleanup {
+            service_log::record(
+                ServiceLogLevel::Error,
+                "service/process",
+                "Could not confirm that the managed process exited",
+                Some(format!(
+                    "{} | {}",
+                    service_log::task_detail(&record),
+                    service_log::io_detail(error)
+                )),
+            );
+        }
+        let result = async {
+            let (ended, stop_reason, mut parsed, stderr_summary) = result?;
+            self.save_task_output(&mut record, std::mem::take(&mut parsed.answer))
+                .await?;
+            Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
+        }
+        .await;
+        let (ended, stop_reason, parsed, stderr_summary) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                record.state = TaskState::Failed;
+                record.error = Some(task_cleanup_error(Some(error.message), &cleanup));
+                record.updated_at = crate::now();
+                record.finished_at = Some(record.updated_at.clone());
+                let persisted = self
+                    .persist_finished_task(&mut record, cleanup.is_ok(), Some(&error.code))
+                    .await;
+                active.changed.notify_waiters();
+                return persisted;
+            }
+        };
+        if cleanup.is_ok()
+            && let Some(reason) = stop_reason
+        {
+            service_log::record(
+                ServiceLogLevel::Info,
+                "service/process",
+                "Managed process reaped",
+                Some(format!("{} | {reason}", service_log::task_detail(&record))),
+            );
+        }
+        record.exit_code = ended.and_then(|status| status.code());
+        record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
+        let unconfirmed = crate::adapters::unconfirmed_execution(config.id)
+            .filter(|_| stop_reason.is_some() || !parsed.completed || parsed.execution_unconfirmed);
+        record.failure = match stop_reason {
+            Some("timeout") => Some(crate::task_failure::from_message(
+                "Task timed out",
+                TaskFailureSource::Service,
+                TaskFailureCategory::Timeout,
+            )),
+            Some("cancelled") => None,
+            _ => parsed.failure_detail,
+        };
+        let failure_category = if unconfirmed.is_some() {
+            TaskFailureCategory::Interrupted
+        } else if record.exit_code != Some(0) {
+            TaskFailureCategory::Process
+        } else {
+            TaskFailureCategory::Protocol
+        };
+        record.error = match stop_reason {
+            Some("timeout") => Some("Task timed out".into()),
+            Some("cancelled") => None,
+            Some("output_error") => parsed.failure,
+            _ if parsed.failure.is_some() => parsed.failure.map(|failure| {
+                if record.exit_code == Some(0) {
+                    failure
+                } else {
+                    format!(
+                        "{failure}. {}",
+                        crate::executables::cli_exit_error(
+                            Path::new(&config.executable),
+                            ended,
+                            &stderr_summary,
+                        )
+                    )
+                }
+            }),
+            _ if record.exit_code != Some(0) => Some(crate::executables::cli_exit_error(
+                Path::new(&config.executable),
+                ended,
+                &stderr_summary,
+            )),
+            _ if !parsed.completed => {
+                Some("The CLI returned no supported completion event. Check the CLI version and output protocol".into())
+            }
+            _ if session_id
+                .as_ref()
+                .zip(parsed.session_id.as_ref())
+                .is_some_and(|(expected, actual)| expected != actual) =>
+            {
+                Some("The CLI returned a different session ID from the one requested. This turn did not resume successfully".into())
+            }
+            _ => None,
+        };
+        if let Some(policy) = unconfirmed {
+            record.error = Some(match record.error.take() {
+                Some(error) => format!("{error}. {}", policy.disconnect_message),
+                None => policy.disconnect_message.into(),
+            });
+        }
+        if cleanup.is_err() {
+            record.error = Some(task_cleanup_error(record.error.take(), &cleanup));
+        }
+        if record.failure.is_none()
+            && let Some(message) = record.error.as_deref()
+        {
+            record.failure = Some(crate::task_failure::from_message(
+                message,
+                if cleanup.is_err() {
+                    TaskFailureSource::Service
+                } else {
+                    TaskFailureSource::Cli
+                },
+                failure_category,
+            ));
+        }
+        record.state = if unconfirmed.is_some() {
+            TaskState::Interrupted
+        } else if cleanup.is_err() {
+            TaskState::Failed
+        } else if stop_reason == Some("cancelled") {
+            TaskState::Cancelled
+        } else if record.error.is_some() {
+            TaskState::Failed
+        } else {
+            TaskState::Succeeded
+        };
+        record.updated_at = crate::now();
+        record.finished_at = Some(record.updated_at.clone());
+        let persisted = self
+            .persist_finished_task(&mut record, cleanup.is_ok(), stop_reason)
+            .await;
+        active.changed.notify_waiters();
+        persisted
+    }
+}
+
+fn task_cleanup_error(
+    error: Option<String>,
+    cleanup: &std::io::Result<std::process::ExitStatus>,
+) -> String {
+    match (error, cleanup) {
+        (Some(error), Err(cleanup)) => {
+            format!("{error}. Could not confirm that the CLI process group exited ({cleanup})")
+        }
+        (_, Err(cleanup)) => {
+            format!("Could not confirm that the CLI process group exited ({cleanup})")
+        }
+        (Some(error), Ok(_)) => error,
+        (None, Ok(_)) => String::new(),
+    }
+}
+
+fn cap(text: &mut String, limit: usize) {
+    text.truncate(text.floor_char_boundary(limit));
+}
+
+pub(in crate::manager) async fn read_lines(
+    mut input: impl AsyncRead + Unpin,
+    sender: tokio::sync::mpsc::Sender<OutputEvent>,
+    stderr: bool,
+) {
+    let line_limit = if stderr {
+        MAX_OUTPUT_BYTES
+    } else {
+        MAX_STDOUT_LINE_BYTES
+    };
+    let mut chunk = [0u8; 8192];
+    let mut line = Vec::new();
+    let mut truncated = false;
+    loop {
+        let count = match input.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) => {
+                let stream = if stderr { "stderr" } else { "stdout" };
+                let _ = sender
+                    .send(Err(ApiError::new(
+                        "cli_output_error",
+                        format!("Could not read CLI {stream}: {error}"),
+                    )))
+                    .await;
+                return;
+            }
+        };
+        for byte in &chunk[..count] {
+            if *byte == b'\n' {
+                let event = output_event(stderr, &line, truncated);
+                let failed = event.is_err();
+                if sender.send(event).await.is_err() || failed {
+                    return;
+                }
+                line.clear();
+                truncated = false;
+            } else if line.len() < line_limit {
+                line.push(*byte);
+            } else {
+                truncated = true;
+            }
+        }
+    }
+    if !line.is_empty() || truncated {
+        let _ = sender.send(output_event(stderr, &line, truncated)).await;
+    }
+}
+
+fn output_event(stderr: bool, line: &[u8], truncated: bool) -> OutputEvent {
+    let text = if stderr {
+        String::from_utf8_lossy(line).into_owned()
+    } else {
+        if truncated {
+            return Err(ApiError::new(
+                "cli_output_error",
+                format!(
+                    "CLI stdout line exceeds the {} KiB limit. The task result could not be verified",
+                    MAX_STDOUT_LINE_BYTES / 1024
+                ),
+            ));
+        }
+        std::str::from_utf8(line)
+            .map_err(|_| {
+                ApiError::new(
+                    "cli_output_error",
+                    "CLI stdout contains invalid UTF-8. The task result could not be verified",
+                )
+            })?
+            .to_owned()
+    };
+    Ok((stderr, text, truncated))
+}

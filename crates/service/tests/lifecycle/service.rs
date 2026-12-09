@@ -1,0 +1,396 @@
+use super::*;
+
+#[tokio::test]
+async fn http_mcp_lists_tools_and_dispatches_into_same_store() {
+    let harness = Harness::new().await;
+    let mut settings = harness.client.settings().await.unwrap();
+    settings.restrict_workspaces = false;
+    settings.workspaces.clear();
+    harness.client.save_settings(&settings).await.unwrap();
+    let service = harness.mcp().await;
+    let tools = service.list_tools(Default::default()).await.unwrap();
+    assert!(tools_match_contract(&tools.tools));
+    for name in ["task_start", "task_resume"] {
+        let tool = tools.tools.iter().find(|tool| tool.name == name).unwrap();
+        assert!(tool.input_schema["properties"]["reasoning_effort"].is_object());
+        assert!(
+            !tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field == "reasoning_effort")
+        );
+    }
+    let catalog = service
+        .call_tool(
+            CallToolRequestParams::new("cli_models").with_arguments(
+                serde_json::json!({"cli_id":"codex"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(catalog.is_error, Some(true));
+    assert_eq!(
+        catalog.structured_content.unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let agents = service
+        .call_tool(CallToolRequestParams::new("cli_list"))
+        .await
+        .unwrap();
+    let agents: Vec<CliStatus> =
+        serde_json::from_str(&agents.content[0].as_text().unwrap().text).unwrap();
+    assert!(
+        agents[0]
+            .capabilities
+            .reasoning_efforts
+            .contains(&"high".to_owned())
+    );
+    let mut request = harness.request("remember:mcp context");
+    request.reasoning_effort = Some("high".to_owned());
+    let mut invalid = serde_json::to_value(&request).unwrap();
+    invalid["reasoning_effort"] = serde_json::json!("invalid");
+    let invalid = service
+        .call_tool(
+            CallToolRequestParams::new("task_start")
+                .with_arguments(invalid.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.is_error, Some(true));
+    assert!(harness.client.tasks().await.unwrap().is_empty());
+    let result = service
+        .call_tool(
+            CallToolRequestParams::new("task_start").with_arguments(
+                serde_json::to_value(request)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let id = result.structured_content.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(harness.finished(&id).await.state, TaskState::Succeeded);
+    assert_eq!(
+        harness.client.task(&id).await.unwrap().reasoning_effort,
+        Some("high".to_owned())
+    );
+    let found = service.call_tool(CallToolRequestParams::new("session_list").with_arguments(
+        serde_json::json!({"cwd":harness.workspace,"cli_id":"codex","query":"mcp context","limit":1}).as_object().unwrap().clone()
+    )).await.unwrap();
+    assert_ne!(found.is_error, Some(true));
+    let found: SessionList = serde_json::from_value(found.structured_content.unwrap()).unwrap();
+    assert_eq!(found.sessions.len(), 1);
+    assert_eq!(found.sessions[0].id, id);
+    let detail = service
+        .call_tool(
+            CallToolRequestParams::new("session_get").with_arguments(
+                serde_json::json!({"session_id":found.sessions[0].id})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(detail.is_error, Some(true));
+    let detail: SessionDetail = serde_json::from_value(detail.structured_content.unwrap()).unwrap();
+    assert_eq!(detail.tasks.len(), 1);
+    assert!(detail.session.has_native_session);
+    let mut request = harness.continuation(&detail.session.latest_task_id, "recall");
+    request.reasoning_effort = Some("low".to_owned());
+    let result = service
+        .call_tool(
+            CallToolRequestParams::new("task_resume").with_arguments(
+                serde_json::to_value(request)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let next = result.structured_content.unwrap();
+    assert_eq!(next["parent_task_id"], id);
+    assert_eq!(next["session_id"], id);
+    assert_eq!(next["reasoning_effort"], "low");
+    assert_eq!(
+        harness.finished(next["id"].as_str().unwrap()).await.output,
+        "mcp context"
+    );
+    let directory = harness
+        .client
+        .sessions(&ListSessionsRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(directory.sessions.len(), 1);
+    assert_eq!(directory.sessions[0].task_count, 2);
+    assert_eq!(
+        directory.sessions[0].latest_task_id,
+        next["id"].as_str().unwrap()
+    );
+    let history = harness.client.connection_history().await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].event.transport, "http");
+    assert!(history[0].event.client_id.is_none());
+    let statuses = harness.client.connections().await.unwrap();
+    let codex = statuses
+        .iter()
+        .find(|client| client.id == CliId::Codex)
+        .unwrap();
+    assert!(codex.diagnostics.connection.is_none());
+    let task = codex.diagnostics.task.as_ref().unwrap();
+    assert_eq!(task.task_id, next["id"].as_str().unwrap());
+    assert_eq!(task.state, TaskState::Succeeded);
+    service.cancel().await.unwrap();
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn service_lock_shutdown_and_restart_preserve_records() {
+    let harness = Harness::new().await;
+    let data = harness.dir.path().join("data");
+    assert_eq!(
+        pivor_service::serve(data.clone()).await.unwrap_err().code,
+        "already_running"
+    );
+    let task = harness
+        .client
+        .start(&harness.request("sleep"))
+        .await
+        .unwrap();
+    harness.client.shutdown().await.unwrap();
+    harness.server.await.unwrap().unwrap();
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    assert_eq!(
+        client.task(&task.id).await.unwrap().state,
+        TaskState::Cancelled
+    );
+    assert_eq!(client.settings().await.unwrap().workspaces.len(), 1);
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn service_controls_require_current_instance_and_active_task_confirmation() {
+    let harness = Harness::new().await;
+    let data = harness.dir.path().join("data");
+    let task = harness
+        .client
+        .start(&harness.request("sleep"))
+        .await
+        .unwrap();
+    let status = harness.client.service_status().await.unwrap();
+    assert!(status.health.started_at.is_some());
+    assert!(
+        status
+            .recent_tasks
+            .iter()
+            .any(|current| current.id == task.id)
+    );
+    let mut request = StopServiceRequest {
+        instance_id: "old-instance".into(),
+        active_task_ids: vec![task.id.clone()],
+    };
+    assert_eq!(
+        harness
+            .client
+            .stop_service(&request)
+            .await
+            .unwrap_err()
+            .code,
+        "instance_mismatch"
+    );
+    request.instance_id = status.health.instance_id.clone();
+    request.active_task_ids.clear();
+    assert_eq!(
+        harness
+            .client
+            .stop_service(&request)
+            .await
+            .unwrap_err()
+            .code,
+        "service_tasks_changed"
+    );
+    let queued = harness
+        .client
+        .start(&harness.request("sleep"))
+        .await
+        .unwrap();
+    request.active_task_ids = vec![task.id.clone()];
+    assert_eq!(
+        harness
+            .client
+            .stop_service(&request)
+            .await
+            .unwrap_err()
+            .code,
+        "service_tasks_changed"
+    );
+    request.active_task_ids.push(queued.id.clone());
+    harness.client.stop_service(&request).await.unwrap();
+    harness.server.await.unwrap().unwrap();
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    assert_ne!(
+        client.service_status().await.unwrap().health.instance_id,
+        status.health.instance_id
+    );
+    for id in [&task.id, &queued.id] {
+        assert_eq!(client.task(id).await.unwrap().state, TaskState::Cancelled);
+    }
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn task_start_and_resume_emit_wait_command_and_atomic_done_file() {
+    let harness = Harness::new().await;
+    #[cfg(unix)]
+    let ipc = &harness.ipc.0;
+    #[cfg(unix)]
+    assert!(ipc.starts_with(format!("/tmp/pivor-ipc-{}", unsafe { libc::geteuid() })));
+    let started = harness
+        .client
+        .start(&harness.request("hello"))
+        .await
+        .unwrap();
+    #[cfg(unix)]
+    {
+        let command = started.wait_command.as_deref().unwrap();
+        assert!(command.contains(ipc.to_str().unwrap()));
+        assert!(command.contains(&format!("{}.done", started.id)));
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new("sh")
+                .args(["-c", command])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(output.status.success());
+        let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["id"], started.id);
+        assert_eq!(payload["state"], "succeeded");
+        assert_eq!(payload["exit_code"], 0);
+        assert!(payload["output"].as_str().is_some());
+    }
+    #[cfg(unix)]
+    let finished = harness.client.task(&started.id).await.unwrap();
+    #[cfg(not(unix))]
+    let finished = {
+        assert!(started.wait_command.is_none());
+        harness.finished(&started.id).await
+    };
+    assert_eq!(finished.state, TaskState::Succeeded);
+    let resumed = harness
+        .client
+        .resume(&harness.continuation(&finished.id, "recall"))
+        .await
+        .unwrap();
+    #[cfg(unix)]
+    {
+        let command = resumed.wait_command.as_deref().unwrap();
+        assert!(command.contains(&format!("{}.done", resumed.id)));
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new("sh")
+                .args(["-c", command])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(output.status.success());
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["id"], resumed.id);
+        assert_eq!(payload["state"], "succeeded");
+    }
+    #[cfg(unix)]
+    let continued = harness.client.task(&resumed.id).await.unwrap();
+    #[cfg(not(unix))]
+    let continued = {
+        assert!(resumed.wait_command.is_none());
+        harness.finished(&resumed.id).await
+    };
+    assert_eq!(continued.state, TaskState::Succeeded);
+    for task in [&finished, &continued] {
+        let payload = harness.completion(&task.id).await;
+        assert_eq!(payload["id"], task.id);
+        assert_eq!(payload["state"], "succeeded");
+        assert_eq!(payload["exit_code"], 0);
+        assert_eq!(payload["output"], task.output);
+    }
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn cancelled_tasks_write_completion_files_and_wait_commands_return_immediately() {
+    let harness = Harness::new().await;
+    let mut settings = harness.client.settings().await.unwrap();
+    settings.max_concurrent_tasks = 1;
+    harness.client.save_settings(&settings).await.unwrap();
+    let running = harness
+        .client
+        .start(&harness.request("sleep"))
+        .await
+        .unwrap();
+    wait_until_running(&harness.client, &running.id).await;
+    let queued = harness
+        .client
+        .start(&harness.request("sleep"))
+        .await
+        .unwrap();
+    assert_eq!(queued.state, TaskState::Queued);
+    for task in [&queued, &running] {
+        harness.client.cancel(&task.id).await.unwrap();
+        let cancelled = harness.finished(&task.id).await;
+        assert_eq!(cancelled.state, TaskState::Cancelled);
+        if task.id == queued.id {
+            assert!(cancelled.started_at.is_none());
+        }
+        #[cfg(unix)]
+        {
+            let output = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::process::Command::new("sh")
+                    .args(["-c", task.wait_command.as_deref().unwrap()])
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(output.status.success());
+            let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(payload["id"], task.id);
+            assert_eq!(payload["state"], "cancelled");
+            assert!(output.stderr.is_empty());
+        }
+        #[cfg(not(unix))]
+        assert!(task.wait_command.is_none());
+        let payload = harness.completion(&task.id).await;
+        assert_eq!(payload["id"], cancelled.id);
+        assert_eq!(payload["state"], "cancelled");
+        assert_eq!(payload["output"], cancelled.output);
+    }
+    harness.close().await;
+}

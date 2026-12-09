@@ -1,0 +1,689 @@
+use super::{Active, TaskManager, inputs};
+use crate::{executables::ExecutableEnvironment, scheduler::ScheduledTask, service_log, worktree};
+use pivor_core::*;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::{Mutex, Notify, oneshot};
+use tokio_util::sync::CancellationToken;
+
+struct Submission {
+    request: StartTaskRequest,
+    previous: Option<TaskRecord>,
+    canonical_request: String,
+    settings: Settings,
+    config: CliConfig,
+    environment: Arc<ExecutableEnvironment>,
+    cwd: PathBuf,
+    execution_cwd: PathBuf,
+    existing_worktree: Option<String>,
+    original_root: Option<PathBuf>,
+    worktree_revision: u64,
+}
+
+impl TaskManager {
+    pub async fn start(&self, request: StartTaskRequest) -> Result<TaskRecord, ApiError> {
+        tokio::select! {
+            biased;
+            _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
+            result = self.start_with_session(request, None, None) => result,
+        }
+    }
+
+    pub async fn resume(&self, request: ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
+        tokio::select! {
+            biased;
+            _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
+            result = self.prepare_resume(request) => result,
+        }
+    }
+
+    async fn prepare_resume(&self, mut request: ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
+        inputs::normalize_files(&mut request.files)?;
+        inputs::validate_schema(request.output_schema.as_ref())?;
+        let canonical_request = serde_json::to_string(&request).map_err(crate::internal)?;
+        if let Some(record) = self
+            .0
+            .store
+            .idempotent_task(request.idempotency_key.clone(), canonical_request.clone())
+            .await?
+        {
+            let task = self.task(&record.id).await?;
+            return Ok(self.attach_wait_command(task));
+        }
+        let previous = self.resumable_task(&request.task_id).await?;
+        self.start_with_session(
+            StartTaskRequest {
+                cli_id: previous.cli_id,
+                cwd: previous.cwd.clone(),
+                worktree: None,
+                prompt: request.prompt,
+                files: request.files,
+                output_schema: request.output_schema,
+                idempotency_key: request.idempotency_key,
+                timeout_secs: request.timeout_secs,
+                model: request.model,
+                reasoning_effort: request.reasoning_effort,
+                permission: request.permission,
+                caller: request.caller,
+            },
+            Some(previous),
+            Some(canonical_request),
+        )
+        .await
+    }
+
+    fn stopping_error() -> ApiError {
+        ApiError::new("service_stopping", "The background service is stopping")
+    }
+
+    async fn resumable_task(&self, task_id: &str) -> Result<TaskRecord, ApiError> {
+        let previous = self.task(task_id).await?;
+        if previous.state == TaskState::Interrupted
+            && let Some(policy) = crate::adapters::unconfirmed_execution(previous.cli_id)
+        {
+            return Err(ApiError::new(
+                "session_outcome_unknown",
+                policy.resume_message,
+            ));
+        }
+        if !previous.state.is_terminal() {
+            return Err(ApiError::new(
+                "session_busy",
+                "Wait for the previous turn to finish before resuming",
+            ));
+        }
+        let session_id = previous
+            .provider_session_id
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError::new(
+                    "session_unavailable",
+                    "This task has no native session ID to resume",
+                )
+            })?;
+        if let Some(latest) = self
+            .0
+            .store
+            .latest_session_task(previous.cli_id, session_id.clone())
+            .await?
+            && latest.id != previous.id
+        {
+            return Err(ApiError::new(
+                if latest.state.is_terminal() {
+                    "session_advanced"
+                } else {
+                    "session_busy"
+                },
+                format!(
+                    "The session has newer turns. Use the latest task ID: {}",
+                    latest.id
+                ),
+            ));
+        }
+        Ok(previous)
+    }
+
+    async fn start_with_session(
+        &self,
+        mut request: StartTaskRequest,
+        previous: Option<TaskRecord>,
+        canonical_request: Option<String>,
+    ) -> Result<TaskRecord, ApiError> {
+        if self.0.stopping.is_cancelled() {
+            return Err(Self::stopping_error());
+        }
+        if previous.is_none() {
+            inputs::normalize_files(&mut request.files)?;
+            inputs::validate_schema(request.output_schema.as_ref())?;
+        }
+        if request.output_schema.is_some()
+            && !crate::adapters::supports_output_schema(request.cli_id)
+        {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                "This Agent does not support output_schema",
+            ));
+        }
+        if request.reasoning_effort.is_some()
+            && !crate::adapters::supports_reasoning_override(request.cli_id)
+        {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                "This Agent does not support per-task reasoning effort. Omit reasoning_effort",
+            ));
+        }
+        if request.model.is_some() && !crate::adapters::supports_model_override(request.cli_id) {
+            return Err(ApiError::new(
+                "unsupported_model_override",
+                "This CLI entry point does not support model overrides",
+            ));
+        }
+        if request
+            .model
+            .as_deref()
+            .is_some_and(|value| !crate::models::valid_override(value))
+            || request
+                .reasoning_effort
+                .as_deref()
+                .is_some_and(|value| !crate::models::valid_override(value))
+        {
+            return Err(ApiError::new(
+                "invalid_request",
+                "Model and reasoning effort must be 1 to 256 bytes long and contain no control characters",
+            ));
+        }
+        if request.prompt.trim().is_empty() || request.prompt.len() > MAX_OUTPUT_BYTES {
+            return Err(ApiError::new(
+                "invalid_request",
+                "The task prompt must be between 1 byte and 64 KiB",
+            ));
+        }
+        if request
+            .timeout_secs
+            .is_some_and(|value| !(1..=3600).contains(&value))
+            || request
+                .idempotency_key
+                .as_ref()
+                .is_some_and(|key| key.is_empty() || key.len() > 128)
+        {
+            return Err(ApiError::new(
+                "invalid_request",
+                "The inactivity timeout must be 1 to 3600 seconds and the idempotency key must be 1 to 128 bytes",
+            ));
+        }
+        if !Path::new(&request.cwd).is_absolute() {
+            return Err(ApiError::new(
+                "invalid_workspace",
+                "The task working directory must be an absolute path",
+            ));
+        }
+        let cwd = std::fs::canonicalize(&request.cwd).map_err(|_| {
+            ApiError::new(
+                "invalid_workspace",
+                "The task working directory does not exist",
+            )
+        })?;
+        if !cwd.is_dir() {
+            return Err(ApiError::new(
+                "invalid_workspace",
+                "The task working path must be a directory",
+            ));
+        }
+        let (settings, worktree_revision) = {
+            let _guard = self.0.starts.lock().await;
+            (
+                self.settings().await?,
+                self.0.worktree_revision.load(Ordering::Relaxed),
+            )
+        };
+        if settings.restrict_workspaces
+            && !settings
+                .workspaces
+                .iter()
+                .any(|root| cwd.starts_with(Path::new(root)))
+        {
+            return Err(ApiError::new(
+                "workspace_denied",
+                "Working directory restrictions are enabled. Add this directory in Settings or turn off the restriction",
+            ));
+        }
+        request.cwd = cwd.to_string_lossy().into_owned();
+        let canonical_request = match canonical_request {
+            Some(value) => value,
+            None => serde_json::to_string(&request).map_err(crate::internal)?,
+        };
+        if let Some(record) = self
+            .0
+            .store
+            .idempotent_task(request.idempotency_key.clone(), canonical_request.clone())
+            .await?
+        {
+            let task = self.task(&record.id).await?;
+            return Ok(self.attach_wait_command(task));
+        }
+        let mut config = settings
+            .agents
+            .iter()
+            .find(|agent| agent.id == request.cli_id && agent.enabled)
+            .cloned()
+            .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is disabled"))?;
+        if let Some(requested) = request.permission {
+            if config.permission == PermissionMode::ReadOnly
+                && requested == PermissionMode::AllowEdits
+            {
+                return Err(ApiError::new(
+                    "permission_escalation_denied",
+                    "A task cannot grant additional permissions. Enable edits for this Agent in Pivor settings first",
+                ));
+            }
+            if requested == PermissionMode::ReadOnly
+                && let Some(restriction) = crate::adapters::read_only_restriction(config.id)
+            {
+                return Err(ApiError::new("unsupported_permission", restriction));
+            }
+            config.permission = requested;
+        }
+        let existing_worktree = previous
+            .as_ref()
+            .and_then(|task| task.worktree_path.clone());
+        let (execution_cwd, original_root) = if let Some(path) = existing_worktree.clone() {
+            let original_cwd = cwd.clone();
+            let (execution_cwd, original_root) = crate::service_log::spawn_blocking(move || {
+                worktree::resolve_existing_worktree(&path, &original_cwd)
+            })
+            .await
+            .map_err(crate::internal)?
+            .inspect_err(|error| {
+                service_log::record(
+                    ServiceLogLevel::Warn,
+                    "service/worktree",
+                    "Could not use the task's Git worktree",
+                    previous
+                        .as_ref()
+                        .map(|task| format!("{} | {}", service_log::task_detail(task), error.code)),
+                );
+            })?;
+            (execution_cwd, Some(original_root))
+        } else {
+            (cwd.clone(), None)
+        };
+        config.model = request.model.clone().or(config.model);
+        request.reasoning_effort = request.reasoning_effort.or(config.reasoning_effort.clone());
+        let environment = self.executable_environment(false).await;
+        if let Some(effort) = &request.reasoning_effort {
+            let catalog = self
+                .0
+                .models
+                .query(config.id, &config.executable, &environment, false)
+                .await?;
+            let selected = config.model.as_deref().or_else(|| {
+                if previous.is_none() {
+                    catalog.default_model.as_deref()
+                } else {
+                    None
+                }
+            });
+            let allowed = selected
+                .and_then(|id| catalog.models.iter().find(|model| model.id == id))
+                .map(|model| &model.reasoning_efforts)
+                .unwrap_or(&catalog.reasoning_efforts);
+            if !allowed.contains(effort) {
+                return Err(ApiError::new(
+                    "unsupported_reasoning_effort",
+                    "The CLI or selected model does not advertise this reasoning effort. Refresh the model list and choose again",
+                ));
+            }
+        }
+        let executable = environment
+            .resolve(config.id, &config.executable)
+            .ok_or_else(|| {
+                ApiError::new(
+                    "agent_unavailable",
+                    format!("Agent CLI not found: {}", config.executable),
+                )
+            })?;
+        environment
+            .check_startup(&executable)
+            .await
+            .map_err(|reason| {
+                service_log::record(
+                    ServiceLogLevel::Warn,
+                    "service/process",
+                    "Agent CLI startup check failed",
+                    Some(format!(
+                        "cli_id={:?} | code=agent_startup_failed",
+                        config.id
+                    )),
+                );
+                ApiError::new(
+                    "agent_startup_failed",
+                    format!(
+                        "CLI startup check failed: {reason}. Executable: {}",
+                        executable.display()
+                    ),
+                )
+            })?;
+        if request.output_schema.is_some() {
+            crate::adapters::check_output_schema(
+                config.id,
+                &executable,
+                &environment,
+                previous.is_some(),
+            )
+            .await?;
+        }
+        config.executable = executable.to_string_lossy().into_owned();
+        if self.active_count().await >= 32 {
+            return Err(ApiError::new(
+                "queue_full",
+                "The limit of 32 queued and running tasks has been reached",
+            ));
+        }
+        let submission = Submission {
+            request,
+            previous,
+            canonical_request,
+            settings,
+            config,
+            environment,
+            cwd,
+            execution_cwd,
+            existing_worktree,
+            original_root,
+            worktree_revision,
+        };
+        let (receipt, submitted) = oneshot::channel();
+        let manager = self.clone();
+        {
+            let _guard = self.0.starts.lock().await;
+            if self.0.stopping.is_cancelled() {
+                return Err(Self::stopping_error());
+            }
+            self.0
+                .submissions
+                .spawn(service_log::CURRENT.scope(self.0.log.clone(), async move {
+                    let result = manager.commit_submission(submission).await;
+                    let _ = receipt.send(result);
+                }));
+        }
+        submitted.await.map_err(crate::internal)?
+    }
+
+    async fn commit_submission(&self, submission: Submission) -> Result<TaskRecord, ApiError> {
+        if self.0.stopping.is_cancelled() {
+            return Err(Self::stopping_error());
+        }
+        let Submission {
+            mut request,
+            previous,
+            canonical_request,
+            settings,
+            config,
+            environment,
+            cwd,
+            execution_cwd,
+            existing_worktree,
+            original_root,
+            worktree_revision,
+        } = submission;
+        let id = uuid::Uuid::new_v4().to_string();
+        let should_use_default_worktree = previous.is_none()
+            && request.worktree.is_none()
+            && settings.default_worktree
+            && config.permission == PermissionMode::AllowEdits;
+        let should_prepare_worktree = request.worktree == Some(true) || should_use_default_worktree;
+        let prepared = if should_prepare_worktree {
+            let data_dir = self.0.data_dir.clone();
+            let session_id = id.clone();
+            let original_cwd = cwd.clone();
+            let use_default = should_use_default_worktree;
+            crate::service_log::spawn_blocking(move || {
+                if use_default && !worktree::has_commit(&original_cwd) {
+                    Ok(None)
+                } else {
+                    worktree::prepare_worktree(&data_dir, &session_id, &original_cwd).map(Some)
+                }
+            })
+            .await
+            .map_err(crate::internal)?
+            .inspect_err(|error| {
+                service_log::record(
+                    ServiceLogLevel::Warn,
+                    "service/worktree",
+                    "Could not create a Git worktree for the task",
+                    Some(format!(
+                        "task_id={id} | cli_id={:?} | {}",
+                        request.cli_id, error.code
+                    )),
+                );
+            })?
+        } else {
+            None
+        };
+        let execution_cwd = prepared
+            .as_ref()
+            .map_or(execution_cwd, |tree| tree.execution_cwd.clone());
+        let (worktree_path, worktree_branch) = match &prepared {
+            Some(tree) => (
+                Some(tree.worktree_root.to_string_lossy().into_owned()),
+                Some(tree.branch.clone()),
+            ),
+            None => (
+                existing_worktree,
+                previous
+                    .as_ref()
+                    .and_then(|task| task.worktree_branch.clone()),
+            ),
+        };
+        let original_root = prepared
+            .as_ref()
+            .map(|tree| &tree.original_root)
+            .or(original_root.as_ref());
+        let discard = |tree| {
+            let data_dir = self.0.data_dir.clone();
+            let cwd = cwd.clone();
+            crate::service_log::spawn_blocking(move || {
+                worktree::discard_worktree(&data_dir, tree, &cwd);
+            })
+        };
+        request.files = match inputs::resolve_files(
+            request.files.as_deref(),
+            &execution_cwd,
+            worktree_path.as_deref().map_or(&execution_cwd, Path::new),
+            original_root.map(PathBuf::as_path),
+        ) {
+            Ok(files) => files,
+            Err(error) => {
+                if let Some(tree) = prepared {
+                    discard(tree).await.map_err(crate::internal)?;
+                }
+                return Err(error);
+            }
+        };
+        let guard = self.0.starts.lock().await;
+        let checked = self
+            .recheck_submission(
+                &request,
+                &canonical_request,
+                &settings,
+                previous.as_ref(),
+                worktree_revision,
+            )
+            .await;
+        let existing = match checked {
+            Ok(existing) => existing,
+            Err(error) => {
+                drop(guard);
+                if let Some(tree) = prepared {
+                    discard(tree).await.map_err(crate::internal)?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(record) = existing {
+            drop(guard);
+            if let Some(tree) = prepared {
+                discard(tree).await.map_err(crate::internal)?;
+            }
+            return Ok(self.attach_wait_command(record));
+        }
+        let now = crate::now();
+        request.caller = request.caller.and_then(|value| {
+            let trimmed: String = value
+                .trim()
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(64)
+                .collect();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        let record = TaskRecord {
+            session_id: previous
+                .as_ref()
+                .map(|task| task.session_id.clone())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| id.clone()),
+            id,
+            parent_task_id: previous.as_ref().map(|task| task.id.clone()),
+            cli_id: request.cli_id,
+            caller: request.caller.clone(),
+            cwd: request.cwd.clone(),
+            worktree_path,
+            worktree_branch,
+            prompt: request.prompt.clone(),
+            files: request.files.clone(),
+            model: config.model.clone(),
+            reasoning_effort: request.reasoning_effort.clone(),
+            state: TaskState::Queued,
+            created_at: now.clone(),
+            updated_at: now,
+            started_at: None,
+            finished_at: None,
+            last_activity_at: None,
+            queue_position: None,
+            provider_session_id: previous.and_then(|task| task.provider_session_id),
+            output: String::new(),
+            output_offset: None,
+            output_total_bytes: None,
+            output_next_offset: None,
+            error: None,
+            failure: None,
+            exit_code: None,
+            output_truncated: false,
+            events: Vec::new(),
+            wait_command: None,
+        };
+        let inserted = self
+            .0
+            .store
+            .insert(record, request.idempotency_key.clone(), canonical_request)
+            .await;
+        let record = match inserted {
+            Ok((record, true)) => record,
+            result => {
+                drop(guard);
+                if let Some(tree) = prepared {
+                    discard(tree).await.map_err(crate::internal)?;
+                }
+                let (record, _) = result?;
+                let task = self.task(&record.id).await?;
+                return Ok(self.attach_wait_command(task));
+            }
+        };
+        let active = Arc::new(Active {
+            record: Mutex::new(record.clone()),
+            cancel: CancellationToken::new(),
+            changed: Notify::new(),
+            persistence_failed: AtomicBool::new(false),
+        });
+        self.0
+            .active
+            .lock()
+            .await
+            .insert(record.id.clone(), active.clone());
+        {
+            let mut scheduler = self.0.scheduler.lock().await;
+            scheduler.limit = settings.max_concurrent_tasks;
+            scheduler.allow_concurrent_directory_writes =
+                settings.allow_concurrent_directory_writes;
+            scheduler.enqueue(ScheduledTask {
+                id: record.id.clone(),
+                cwd: execution_cwd.clone(),
+                permission: config.permission,
+            });
+            service_log::record(
+                ServiceLogLevel::Info,
+                "service/task",
+                "Task queued",
+                Some(service_log::task_detail(&record)),
+            );
+            self.publish(&record, None);
+        }
+        let (registered, ready) = oneshot::channel();
+        let manager = self.clone();
+        tokio::spawn(service_log::CURRENT.scope(self.0.log.clone(), async move {
+            let result = manager
+                .execute(
+                    &active,
+                    &config,
+                    &request,
+                    &execution_cwd,
+                    &environment,
+                    registered,
+                )
+                .await;
+            manager.finish_execution(&active, result).await;
+        }));
+        let _ = ready.await;
+        let task = self.task(&record.id).await?;
+        Ok(self.attach_wait_command(task))
+    }
+
+    async fn recheck_submission(
+        &self,
+        request: &StartTaskRequest,
+        canonical_request: &str,
+        settings: &Settings,
+        previous: Option<&TaskRecord>,
+        worktree_revision: u64,
+    ) -> Result<Option<TaskRecord>, ApiError> {
+        if self.0.stopping.is_cancelled() {
+            return Err(Self::stopping_error());
+        }
+        if let Some(record) = self
+            .0
+            .store
+            .idempotent_task(
+                request.idempotency_key.clone(),
+                canonical_request.to_owned(),
+            )
+            .await?
+        {
+            return self.task(&record.id).await.map(Some);
+        }
+        let current = self.settings().await?;
+        if serde_json::to_value(&current).map_err(crate::internal)?
+            != serde_json::to_value(settings).map_err(crate::internal)?
+        {
+            return Err(ApiError::new(
+                "settings_changed",
+                "Settings changed while preparing this task. Retry with the current settings",
+            ));
+        }
+        if let Some(previous) = previous {
+            self.resumable_task(&previous.id).await?;
+            if previous.worktree_path.is_some()
+                && self.0.worktree_revision.load(Ordering::Relaxed) != worktree_revision
+            {
+                return Err(ApiError::new(
+                    "worktree_changed",
+                    "A session worktree changed while preparing this task. Retry after checking its current state",
+                ));
+            }
+        }
+        if self.active_count().await >= 32 {
+            return Err(ApiError::new(
+                "queue_full",
+                "The limit of 32 queued and running tasks has been reached",
+            ));
+        }
+        Ok(None)
+    }
+
+    fn attach_wait_command(&self, mut record: TaskRecord) -> TaskRecord {
+        record.wait_command = crate::ipc::prepare_task(&self.0.data_dir, &record.id);
+        if record.wait_command.is_some()
+            && record.state.is_terminal()
+            && !crate::ipc::mark_done(&self.0.data_dir, &record)
+        {
+            record.wait_command = None;
+        }
+        record
+    }
+}

@@ -1,0 +1,190 @@
+# Pivor
+
+[简体中文](README.md) | English
+
+[![Release](https://img.shields.io/github/v/release/catbuli/pivor?display_name=tag)](https://github.com/catbuli/pivor/releases)
+[![CI](https://github.com/catbuli/pivor/actions/workflows/check.yml/badge.svg)](https://github.com/catbuli/pivor/actions/workflows/check.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/macOS-13%2B%20Apple%20Silicon-black)](https://github.com/catbuli/pivor/releases)
+
+**Dispatch tasks across local coding Agent CLIs through a single local MCP server — without leaving your primary client.**
+
+Pivor is not another AI chat window. It is a local-first dispatcher for coding Agent CLIs. Keep chatting in the MCP client you already prefer, and delegate code reviews, isolated implementation work, debugging, or long-running tasks to your locally installed **Codex CLI**, **Antigravity CLI**, **Claude Code**, **ZCode CLI**, **DeepSeek Harness**, and **Hermes Agent**, complete with native multi-turn session resume and Git worktree isolation.
+
+---
+
+## Features
+
+- **Unified MCP Entry Point**: Exposes both stdio and Streamable HTTP transports, 10 standard tools, and 3 collaboration prompt templates so your lead agent can dispatch, wait on, cancel, and search tasks directly.
+- **Detached Rust Background Service**: Closing the desktop window or disconnecting a client does not interrupt running tasks. Supports 1–8 concurrent tasks (default 4), same-directory write conflict protection, duplicate-dispatch prevention, paginated output reading, and orphaned process cleanup.
+- **Native Session Resume & Cross-Chat Search**: Continues conversations using each CLI's native session ID. Even after switching chats, you can search past sessions by directory, agent, or keyword and pick up right where you left off.
+- **Git Worktree Isolation**: Create a separate Git worktree and `pivor/*` branch for write tasks, automatically or on demand. Inspect diffs, copy merge commands, and clean up worktrees from the desktop app. For shared directories, Current Workspace Changes shows the entire workspace diff against HEAD.
+- **Task Context and Failure Details**: Reference workspace files when starting or resuming a task. Failed tasks retain the original error and show a cause when one can be identified, such as authentication, permissions, rate limits, or timeouts.
+- **One-Click Client Setup**: Scans, backs up, and safely writes MCP configs and delegation skills (`SKILL.md`) for supported clients, with built-in protocol self-checks and handshake diagnostics.
+- **Lightweight Desktop App**: Built with Tauri 2 + React in a calm, macOS System Settings-inspired layout, featuring English / Simplified Chinese UI, light/dark themes, system tray status, task notifications, and update checks.
+- **Local execution and zero telemetry.** Pivor listens only on the loopback interface and uses a random bearer token for authentication. It never uploads your code or configuration and never stores model provider API keys. Each CLI manages its own credentials and may send task content to its model provider.
+
+---
+
+## Supported Agent CLIs
+
+Pivor receives tasks through MCP and starts a local CLI to execute them.
+
+✅ Integrated · 🚧 Upstream capability or entry point available, not integrated in Pivor · ❌ Unsupported by the current invocation · ❔ Support unconfirmed
+
+| Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
+| Adapter CLI version | `0.176.0-alpha.10` | `1.5.29` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
+| CLI runtime verification | Verified | Verified | Pending | Partial | Verified | Partial |
+| Native account authentication | ✅ | ✅ | ❔ | ❌ | ✅ | ❔ |
+| Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Browse models in Pivor | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Per-task model override | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Per-task reasoning effort | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Output schema constraints | ✅ | ✅ | ✅ | ❔ | ❔ | ❔ |
+| Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Human approval | 🚧 | 🚧 | 🚧 | 🚧 | 🚧 | 🚧 |
+| Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
+| Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
+| Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
+
+### MCP Client Setup
+
+Use Pivor from these clients to dispatch tasks to any available CLI in the table above.
+
+| Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| One-click MCP setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Delegation skill setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| macOS desktop version | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.1.2` | — | — |
+
+---
+
+## Architecture
+
+```text
+Your Primary MCP Client (Antigravity / Codex / etc.)
+    │
+    ├─ stdio ──▶ pivor mcp ──┐
+    │                        ▼
+    └─ HTTP /mcp ──────▶ pivor serve (Detached Rust Service + SQLite)
+                             ├─ Task Queue / Directory Write Lock / Git Worktree
+                             └─ CLI Adapters ──▶ Codex / Antigravity / Claude Code / ZCode / DeepSeek / Hermes
+                             ▲
+                             │ Local Management API + SSE
+                       Tauri 2 Desktop App (Settings & Monitoring Only)
+```
+
+---
+
+## Quick Start
+
+### 1. Install Pivor
+
+Download a release from [GitHub Releases](https://github.com/catbuli/pivor/releases) (prebuilt binaries currently target **macOS 13.0+ Apple Silicon**):
+
+- **Desktop App (includes bundled CLI)**: Download `Pivor_<version>_aarch64.dmg`, open the disk image, and drag `Pivor.app` into Applications.
+- **Standalone CLI**: Download `pivor-aarch64-apple-darwin.tar.gz`, extract it, and place `pivor` on your `PATH`.
+
+> Run `shasum -a 256 <filename>` in your download directory and compare the result with the matching entry in `SHA256SUMS.txt` from the same release. Default builds use ad-hoc signing. If macOS blocks the first launch, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+### 2. Connect Your MCP Client
+
+Install the Agent CLI you want to run tasks with. Sign in or configure an API key as required, then check that the CLI works in your terminal.
+
+Open Pivor and select the client you use for chat under **Local CLIs** in the sidebar. Under **MCP Connection**, click **Install MCP**.
+
+You can also connect from the command line. If you installed only the desktop app, replace `pivor` in the commands below with `/Applications/Pivor.app/Contents/MacOS/pivor`.
+
+```sh
+pivor connect --scan              # Read-only scan of supported local clients
+pivor connect                     # Interactive selection and installation
+pivor connect --client codex      # Install for a specific client (codex / antigravity / claude / zcode / deepseek / hermes)
+pivor connect --client codex --check
+```
+
+Reload MCP or start a new chat in the target client to activate the tools.
+
+### 3. Delegate Tasks from Your Primary Client
+
+Try a read-only review in your chat first. For tasks that modify files, select the CLI that will run the task under **Local CLIs** in Pivor, set **Task permissions** to **Allow edits**, and click **Save settings**.
+
+- `Use Codex in read-only mode to review the current git diff and flag edge cases.`
+- `Dispatch a task to Antigravity in an isolated worktree to investigate and fix the error in src/.`
+- `Find my previous Codex session for this repo and resume it to add unit tests.`
+
+---
+
+## MCP Tools & CLI
+
+### MCP Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `cli_list` | List enabled agents, availability, and capability flags |
+| `cli_models` | Query available models and reasoning efforts for an agent |
+| `session_list` | Search sessions by working directory, agent, and prompt keywords (cursor-paginated) |
+| `session_get` | Inspect session metadata, latest task ID, and paginated turn summaries |
+| `task_start` | Start a task with optional read-only downgrade, model or effort overrides, file references, a worktree, an output schema, and an idempotency key |
+| `task_resume` | Continue a native session from its latest finished turn, with optional file references and an output schema where supported |
+| `task_status` | Read task state, queue position, and incremental execution steps |
+| `task_wait` | Bounded wait for progress (supports MCP progress notifications and background `wait_command`) |
+| `task_result` | Read paginated output, exit information, the original error, and the failure category when available |
+| `task_cancel` | Cancel a queued or running managed task |
+
+Pivor also exposes three native MCP prompt templates: `code-review`, `second-opinion`, and `bug-triage`.
+
+### Common CLI Commands
+
+```sh
+pivor doctor                                          # Check service health and detected CLIs
+pivor sessions --cwd /abs/path --agent codex          # Search past sessions
+pivor session <session-id> --limit 20                 # Show session turn summaries
+pivor update                                          # Check for updates from GitHub Releases
+pivor stop                                            # Stop the background service
+```
+
+For manual stdio MCP configuration, set `command` to the absolute path of `pivor` and `args` to `["mcp"]`. The bridge starts the background service automatically when needed.
+
+---
+
+## Build from Source
+
+### Prerequisites
+
+- Rust `1.92+`
+- Node.js `24` and pnpm `10`
+- Platform-specific [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+### Local Development
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run dev
+```
+
+`pnpm run dev` starts the Rust background service, Vite frontend, and Tauri desktop app together (`Ctrl+C` stops all three).
+
+### Bundle & Install Locally (macOS)
+
+```sh
+pnpm bundle:macos        # Build .app and DMG under target/release/bundle/
+pnpm install:macos       # Build, install to /Applications/Pivor.app, and symlink ~/.local/bin/pivor
+```
+
+---
+
+## Documentation & License
+
+- [Changelog](CHANGELOG.md)
+- [Security Policy](SECURITY.md)
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+
+[CatBuli](https://github.com/catbuli) created Pivor. Its original code is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+
+Third-party product names and brand marks belong to their respective owners.

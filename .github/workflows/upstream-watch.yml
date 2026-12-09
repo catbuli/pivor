@@ -1,0 +1,248 @@
+name: Upstream CLI watch
+run-name: ${{ inputs.mode || 'check' }} · ${{ inputs.agent || 'all' }} · ${{ inputs.mode == 'discover' && 'versions only' || inputs.model || 'glm-5.3-flash' }}${{ inputs.mode == 'check' && inputs.force && ' · forced' || '' }}
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: discover lists versions, check reviews new changes, baseline forces review from README versions
+        type: choice
+        options: [discover, check, baseline]
+        default: discover
+      model:
+        description: Review model (check or baseline)
+        type: choice
+        options: [glm-5.3-flash, glm-5.3, deepseek-flash]
+        default: glm-5.3-flash
+      agent:
+        description: CLI to inspect
+        type: choice
+        options: [all, codex, antigravity, claude, zcode, deepseek, hermes]
+        default: all
+      force:
+        description: Review even without version changes (check only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: upstream-watch-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WATCH_OUTPUT: /tmp/pivor-upstream-watch
+  WATCH_MODEL: ${{ inputs.model || 'glm-5.3-flash' }}
+  WATCH_FORCE: ${{ inputs.force || false }}
+
+jobs:
+  discover:
+    name: Discover versions
+    if: github.event_name == 'workflow_dispatch' || vars.UPSTREAM_WATCH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ inputs.mode || 'check' }}
+      agents: ${{ steps.discover.outputs.assessment_agents }}
+      assessment_required: ${{ steps.discover.outputs.assessment_required }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:upstream
+      - name: Locate previous state
+        id: previous
+        if: inputs.mode != 'baseline'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+              ...context.repo, name: 'upstream-watch-state', per_page: 100,
+            })
+            artifacts.sort((left, right) => right.id - left.id)
+            for (const artifact of artifacts) {
+              if (artifact.expired || artifact.workflow_run?.head_branch !== context.ref.replace('refs/heads/', '')) continue
+              const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: artifact.workflow_run.id })
+              if (!['schedule', 'workflow_dispatch'].includes(run.event) || run.path !== '.github/workflows/upstream-watch.yml') continue
+              core.setOutput('artifact_id', artifact.id)
+              core.setOutput('run_id', run.id)
+              break
+            }
+      - name: Restore state
+        if: steps.previous.outputs.artifact_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.previous.outputs.artifact_id }}
+          run-id: ${{ steps.previous.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ env.WATCH_OUTPUT }}
+          merge-multiple: true
+      - name: Compare upstream versions
+        id: discover
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WATCH_AGENT: ${{ inputs.agent || 'all' }}
+          WATCH_MODE: ${{ inputs.mode || 'check' }}
+        run: |
+          watch_args=(discover --output "$WATCH_OUTPUT" --agent "$WATCH_AGENT" --model "$WATCH_MODEL")
+          if [[ "$WATCH_MODE" == 'baseline' ]]; then watch_args+=(--from-baseline); fi
+          if [[ "$WATCH_MODE" == 'check' && "$WATCH_FORCE" == 'true' ]]; then watch_args+=(--force); fi
+          node scripts/upstream-watch/run.mjs "${watch_args[@]}"
+      - name: Save discovery results
+        if: always() && steps.discover.outputs.plan_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-watch-plan
+          overwrite: true
+          path: |
+            ${{ env.WATCH_OUTPUT }}/results.json
+            ${{ env.WATCH_OUTPUT }}/state.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Report discovery failure
+        if: always() && steps.discover.outcome == 'failure'
+        run: exit 1
+
+  assess:
+    name: Assess ${{ matrix.agent }}
+    needs: discover
+    if: always() && !cancelled() && needs.discover.outputs.mode != 'discover' && needs.discover.outputs.assessment_required == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        agent: ${{ fromJSON(needs.discover.outputs.agents || '[]') }}
+    env:
+      WATCH_INPUT: /tmp/pivor-upstream-plan
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Load discovery results
+        uses: actions/download-artifact@v4
+        with:
+          name: upstream-watch-plan
+          path: ${{ env.WATCH_INPUT }}
+      - name: Inspect upstream changes
+        id: inspect
+        continue-on-error: true
+        env:
+          GLM_API_KEY: ${{ startsWith(env.WATCH_MODEL, 'glm-') && secrets.GLM_API_KEY || '' }}
+          DEEPSEEK_API_KEY: ${{ env.WATCH_MODEL == 'deepseek-flash' && secrets.DEEPSEEK_API_KEY || '' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          WATCH_AGENT: ${{ matrix.agent }}
+        run: node scripts/upstream-watch/run.mjs check --output "$WATCH_OUTPUT" --agent "$WATCH_AGENT" --model "$WATCH_MODEL" --discovery "$WATCH_INPUT/results.json" --install-harness
+      - name: Save assessment result
+        if: always() && steps.inspect.outputs.result_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-watch-assessment-${{ matrix.agent }}
+          overwrite: true
+          path: ${{ env.WATCH_OUTPUT }}/results.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Report assessment failure
+        if: always() && steps.inspect.outcome == 'failure'
+        run: exit 1
+
+  notify:
+    name: Collect reports and notify
+    needs: [discover, assess]
+    if: always() && !cancelled() && needs.discover.result != 'skipped' && inputs.mode != 'discover'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Load discovery results and previous state
+        id: plan
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: upstream-watch-plan
+          path: ${{ env.WATCH_OUTPUT }}
+      - name: Load CLI assessments
+        if: steps.plan.outcome == 'success' && needs.discover.outputs.assessment_required == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: upstream-watch-assessment-*
+          path: ${{ env.WATCH_OUTPUT }}/assessments
+      - name: Collect reports and prepare email
+        id: collect
+        if: steps.plan.outcome == 'success'
+        continue-on-error: true
+        run: node scripts/upstream-watch/run.mjs collect --output "$WATCH_OUTPUT" --discovery "$WATCH_OUTPUT/results.json" --assessments "$WATCH_OUTPUT/assessments"
+      - name: Send assessment email
+        id: mail
+        if: always() && (steps.collect.outputs.mail_required == 'true' || steps.plan.outcome == 'failure' || steps.collect.outcome == 'failure' || needs.discover.result == 'failure' || needs.assess.result == 'failure' || failure())
+        uses: dawidd6/action-send-mail@0ec60bed57d159d26db339af1b99aa454cf5dc23
+        with:
+          server_address: ${{ vars.SMTP_HOST }}
+          server_port: ${{ vars.SMTP_PORT || '465' }}
+          secure: ${{ vars.SMTP_PORT != '' && vars.SMTP_PORT != '465' && 'false' || 'true' }}
+          require_tls: true
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          from: ${{ vars.MAIL_FROM }}
+          to: ${{ secrets.MAIL_TO }}
+          subject: ${{ steps.collect.outputs.mail_subject || 'Pivor CLI 巡检流程失败' }}
+          body: ${{ steps.collect.outputs.mail_required == 'true' && format('file://{0}/mail.md', env.WATCH_OUTPUT) || format('巡检未能完成，请查看运行记录 {0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+      - name: Acknowledge delivered reports
+        if: always() && inputs.mode != 'baseline' && steps.mail.outcome == 'success' && steps.collect.outputs.mail_required == 'true'
+        run: node scripts/upstream-watch/run.mjs acknowledge --output "$WATCH_OUTPUT"
+      - name: Preserve state including pending mail
+        if: always() && inputs.mode != 'baseline' && steps.collect.outputs.state_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-watch-state
+          overwrite: true
+          path: ${{ env.WATCH_OUTPUT }}/state.json
+          retention-days: 90
+          if-no-files-found: error
+      - name: Preserve assessment evidence
+        if: always() && steps.collect.outputs.reports_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-watch-reports
+          overwrite: true
+          path: |
+            ${{ env.WATCH_OUTPUT }}/results.json
+            ${{ env.WATCH_OUTPUT }}/*-report.md
+            ${{ env.WATCH_OUTPUT }}/mail.md
+          retention-days: 30
+          if-no-files-found: error
+      - name: Report inspection failure
+        if: always() && (steps.collect.outcome == 'failure' || needs.discover.result == 'failure' || needs.assess.result == 'failure')
+        run: exit 1

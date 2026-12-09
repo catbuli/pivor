@@ -1,0 +1,274 @@
+use super::merge_json_mcp_config;
+use crate::clis::ParsedOutput;
+use crate::executables::ExecutableEnvironment;
+use pivor_core::{
+    ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+
+pub async fn query_models(command: Command, help: Command) -> Result<CliModelCatalog, ApiError> {
+    let text = crate::models::text_query(command, &["models"]).await?;
+    let help = crate::models::text_query(help, &["--help"]).await?;
+    let reasoning_efforts = help
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some("--effort"))
+        .and_then(|line| line.split_once("--effort"))
+        .and_then(|(_, text)| text.split_once('('))
+        .and_then(|(_, text)| text.split_once(')'))
+        .map(|(range, _)| crate::models::effort_values(range))
+        .unwrap_or_default();
+    let models = text
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            if !crate::models::valid_override(id) {
+                return None;
+            }
+            Some(CliModel {
+                id: id.to_owned(),
+                name: name.trim().to_owned(),
+                reasoning_efforts: reasoning_efforts.clone(),
+                default_reasoning_effort: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    if models.is_empty() {
+        return Err(crate::models::query_error(
+            "Antigravity returned no recognizable model list. Check the CLI login and version",
+        ));
+    }
+    let reasoning_override = !reasoning_efforts.is_empty();
+    Ok(CliModelCatalog {
+        cli_id: CliId::Antigravity,
+        models,
+        default_model: None,
+        reasoning_override,
+        reasoning_efforts,
+        model_override: true,
+        model_list_supported: true,
+        detail: if reasoning_override {
+            "Models come from agy models. The CLI help lists general effort levels, and the CLI validates them for the selected model"
+        } else {
+            "Models come from agy models. This CLI version lists no queryable effort levels. Use the CLI settings"
+        }
+        .into(),
+    })
+}
+
+pub async fn check_output_schema(
+    executable: &Path,
+    environment: &ExecutableEnvironment,
+) -> Result<(), ApiError> {
+    let help = environment
+        .help_output(executable, &["--help"])
+        .await
+        .map_err(|reason| {
+            ApiError::new(
+                "unsupported_capability",
+                format!("Could not check whether Antigravity supports --json-schema: {reason}"),
+            )
+        })?;
+    if !help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("--json-schema"))
+    {
+        return Err(ApiError::new(
+            "unsupported_capability",
+            "This version of Antigravity does not support --json-schema",
+        ));
+    }
+    Ok(())
+}
+
+pub fn configure_command(
+    command: &mut Command,
+    config: &CliConfig,
+    request: &StartTaskRequest,
+    session_id: Option<&str>,
+    output_schema: Option<&Path>,
+) -> Result<(), ApiError> {
+    command
+        .args(["--output-format", "stream-json", "--sandbox", "--mode"])
+        .arg(if config.permission == PermissionMode::ReadOnly {
+            "plan"
+        } else {
+            "accept-edits"
+        });
+    if let Some(model) = config.model.as_deref().filter(|value| !value.is_empty()) {
+        command.args(["--model", model]);
+    }
+    if let Some(effort) = request.reasoning_effort.as_deref() {
+        command.args(["--effort", effort]);
+    }
+    if let Some(path) = output_schema {
+        command.arg("--json-schema").arg(path);
+    }
+    if let Some(session_id) = session_id {
+        command.args(["--conversation", session_id]);
+    }
+    command.arg("--print").arg(&request.prompt);
+    Ok(())
+}
+
+pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
+    if kind == "init" {
+        output.set_session_id(value["conversation_id"].as_str());
+    }
+    if kind == "step_update"
+        && value["step_update"]["step_type"] == "agent_response"
+        && let Some(delta) = value["step_update"]["text_delta"].as_str()
+    {
+        output.append_delta(delta);
+    }
+    if kind == "result" {
+        let result = &value["result"];
+        output.completed = true;
+        output.set_session_id(result["conversation_id"].as_str());
+        if result["status"] != "SUCCESS" {
+            output.report_failure(
+                &result["error"],
+                "Antigravity did not report success. Check the events",
+            );
+        } else if output.output_schema {
+            if let Some(structured) = result.get("structured_output") {
+                output.replace_answer(&structured.to_string());
+            } else {
+                output.report_failure(
+                    &Value::Null,
+                    "Antigravity did not return structured output for the requested schema",
+                );
+            }
+            return;
+        }
+        if let Some(text) = result["response"].as_str() {
+            output.replace_answer(text);
+        }
+    }
+}
+
+pub fn plugin_dir(home: &Path) -> PathBuf {
+    home.join(".gemini/config/plugins/pivor")
+}
+
+pub fn mcp_config_path(home: &Path) -> PathBuf {
+    plugin_dir(home).join("mcp_config.json")
+}
+
+pub fn extra_detection_paths(home: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![plugin_dir(home)];
+    paths.extend(legacy_cleanup_paths(home));
+    paths
+}
+
+pub fn legacy_cleanup_paths(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".gemini/antigravity/mcp_config.json"),
+        home.join(".gemini/config/mcp_config.json"),
+    ]
+}
+
+pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
+    let dir = plugin_dir(home);
+    vec![
+        super::PluginFile {
+            id: "plugin_manifest",
+            label: "Plugin manifest",
+            path: dir.join("plugin.json"),
+            contents: plugin_manifest_bytes(),
+            backup_on_replace: false,
+        },
+        super::PluginFile::delegation_skill(
+            dir.join("skills/pivor/SKILL.md"),
+            SKILL_TEMPLATE,
+            PLUGIN_VERSION,
+            false,
+        ),
+    ]
+}
+
+pub fn obsolete_plugin_files(home: &Path) -> Vec<PathBuf> {
+    vec![plugin_dir(home).join("agents/pivor.md")]
+}
+
+pub fn has_legacy_global_pivor(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|doc| doc.get("mcpServers").and_then(Value::as_object).cloned())
+        .is_some_and(|servers| servers.contains_key("pivor"))
+}
+
+pub fn remove_legacy_global_pivor(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut doc: Value = serde_json::from_slice(bytes).ok()?;
+    let servers = doc.get_mut("mcpServers")?.as_object_mut()?;
+    servers.remove("pivor")?;
+    let mut updated = serde_json::to_vec_pretty(&doc).ok()?;
+    updated.push(b'\n');
+    Some(updated)
+}
+
+const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn plugin_manifest_bytes() -> Vec<u8> {
+    let manifest = serde_json::json!({
+        "name": "pivor",
+        "displayName": "Pivor",
+        "description": "Antigravity skill and MCP integration for Pivor. Delegates tasks directly to local Agent CLIs (Codex, ZCode, DeepSeek, Antigravity, Hermes) with isolated context, multi-turn task_resume follow-ups, cancellation, permission downgrade, and zero-polling wait_command support.",
+        "version": PLUGIN_VERSION,
+        "suggestedPrompts": [
+            "Use Pivor to have Codex review the changes in this workspace",
+            "List available Pivor Agents and Codex models",
+            "Use Pivor to have Codex investigate this issue, then follow up in the same session"
+        ]
+    });
+    let mut bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    bytes.push(b'\n');
+    bytes
+}
+
+const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
+
+pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
+    use pivor_core::ExecutionStepState;
+    if kind == "step_update" && value["step_update"]["step_type"] == "agent_response" {
+        return vec![super::execution_step(
+            Some("agent_response"),
+            "Generating response",
+            ExecutionStepState::Running,
+        )];
+    }
+    if kind == "result" {
+        return vec![super::execution_step(
+            Some("agent_response"),
+            "Generating response",
+            if value["result"]["status"] == "SUCCESS" {
+                ExecutionStepState::Completed
+            } else {
+                ExecutionStepState::Failed
+            },
+        )];
+    }
+    Vec::new()
+}
+
+pub fn merge_mcp_config(
+    bytes: &[u8],
+    server: &Value,
+    replace: bool,
+) -> Result<(Vec<u8>, bool), ApiError> {
+    merge_json_mcp_config(
+        bytes,
+        server,
+        replace,
+        &["mcpServers"],
+        "mcp",
+        Some("pivor"),
+    )
+}

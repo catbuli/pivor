@@ -1,0 +1,337 @@
+use super::{invalid_mcp_config, mcp_conflict};
+use crate::clis::ParsedOutput;
+use crate::executables::ExecutableEnvironment;
+use pivor_core::{
+    ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+use toml_edit::{DocumentMut, Item, Table, value};
+
+const SKILL_VERSION: &str = "1";
+const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
+
+pub fn executable_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let applications = directories::BaseDirs::new()
+            .map(|dirs| dirs.home_dir().join("Applications"))
+            .into_iter()
+            .chain(std::iter::once(PathBuf::from("/Applications")));
+        applications
+            .flat_map(|path| {
+                [
+                    path.join("Codex.app/Contents/Resources/codex"),
+                    path.join("ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+                ]
+            })
+            .collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+pub async fn check_output_schema(
+    executable: &Path,
+    environment: &ExecutableEnvironment,
+    resume: bool,
+) -> Result<(), ApiError> {
+    let subcommand = if resume { "exec resume" } else { "exec" };
+    let args: &[&str] = if resume {
+        &["exec", "resume", "--help"]
+    } else {
+        &["exec", "--help"]
+    };
+    let help = environment
+        .help_output(executable, args)
+        .await
+        .map_err(|reason| {
+            ApiError::new(
+                "unsupported_capability",
+                format!(
+                    "Could not check whether Codex {subcommand} supports --output-schema: {reason}"
+                ),
+            )
+        })?;
+    if !help.lines().any(|line| {
+        let option = line.trim_start().split("  ").next().unwrap_or_default();
+        option.starts_with('-')
+            && option
+                .split(|character: char| {
+                    character.is_whitespace() || matches!(character, '=' | ',')
+                })
+                .any(|part| part == "--output-schema")
+    }) {
+        return Err(ApiError::new(
+            "unsupported_capability",
+            format!("This version of Codex {subcommand} does not support --output-schema"),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn query_models(rpc: &mut crate::models::ModelRpc) -> Result<CliModelCatalog, ApiError> {
+    use crate::models::query_error;
+    use serde_json::json;
+    rpc.request(
+        "initialize",
+        json!({"clientInfo":{"name":"pivor","version":env!("CARGO_PKG_VERSION")}}),
+    )
+    .await?;
+    rpc.notify("initialized", json!({})).await?;
+    let mut models = Vec::new();
+    let mut default_model = None;
+    let mut cursor = None::<String>;
+    for page in 0..32 {
+        let result = rpc.request("model/list", json!({"cursor":cursor})).await?;
+        let data = result["data"]
+            .as_array()
+            .ok_or_else(|| query_error("The Codex model catalog is missing data"))?;
+        for item in data {
+            let Some(id) = item["model"]
+                .as_str()
+                .filter(|value| crate::models::valid_override(value))
+            else {
+                continue;
+            };
+            if item["isDefault"].as_bool() == Some(true) {
+                default_model = Some(id.to_owned())
+            }
+            models.push(CliModel {
+                id: id.to_owned(),
+                name: item["displayName"].as_str().unwrap_or(id).to_owned(),
+                reasoning_efforts: item["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| effort["reasoningEffort"].as_str())
+                    .filter(|value| crate::models::valid_override(value))
+                    .map(str::to_owned)
+                    .collect(),
+                default_reasoning_effort: item["defaultReasoningEffort"]
+                    .as_str()
+                    .map(str::to_owned),
+            });
+        }
+        let next = result["nextCursor"].as_str().map(str::to_owned);
+        if next.is_none() {
+            break;
+        }
+        if next == cursor || page == 31 {
+            return Err(query_error(
+                "The Codex model catalog returned invalid pagination or too many pages",
+            ));
+        }
+        cursor = next;
+    }
+    if let Ok(config) = rpc
+        .request("config/read", json!({"includeLayers":false}))
+        .await
+        && let Some(model) = config["config"]["model"].as_str()
+    {
+        default_model = Some(model.to_owned())
+    }
+    let mut reasoning_efforts = Vec::new();
+    for effort in models.iter().flat_map(|model| &model.reasoning_efforts) {
+        if !reasoning_efforts.contains(effort) {
+            reasoning_efforts.push(effort.clone())
+        }
+    }
+    Ok(CliModelCatalog {
+        cli_id: CliId::Codex,
+        models,
+        default_model,
+        reasoning_efforts,
+        model_override: true,
+        reasoning_override: true,
+        model_list_supported: true,
+        detail: "Models come from Codex model/list. Reasoning effort levels depend on the selected model".into(),
+    })
+}
+
+pub fn configure_command(
+    command: &mut Command,
+    config: &CliConfig,
+    request: &StartTaskRequest,
+    session_id: Option<&str>,
+    output_schema: Option<&Path>,
+) -> Result<(), ApiError> {
+    command
+        .args([
+            "exec",
+            "--json",
+            "--color",
+            "never",
+            "--skip-git-repo-check",
+            "-s",
+        ])
+        .arg(if config.permission == PermissionMode::ReadOnly {
+            "read-only"
+        } else {
+            "workspace-write"
+        })
+        .args(["-c", "approval_policy=\"never\""]);
+    let allow_edits = config.permission == PermissionMode::AllowEdits;
+    command.args([
+        "-c".to_owned(),
+        format!(
+            "sandbox_workspace_write.network_access={}",
+            allow_edits && config.codex_sandbox.network_access
+        ),
+        "-c".to_owned(),
+        format!(
+            "sandbox_workspace_write.writable_roots={}",
+            serde_json::to_string(if allow_edits {
+                config.codex_sandbox.writable_roots.as_slice()
+            } else {
+                &[]
+            })
+            .map_err(crate::internal)?
+        ),
+    ]);
+    if let Some(model) = config.model.as_deref().filter(|value| !value.is_empty()) {
+        command.args(["--model", model]);
+    }
+    if let Some(effort) = request.reasoning_effort.as_deref() {
+        command.args([
+            "-c".to_owned(),
+            format!(
+                "model_reasoning_effort={}",
+                serde_json::to_string(&effort).map_err(crate::internal)?
+            ),
+        ]);
+    }
+    if session_id.is_some() {
+        command.arg("resume");
+    }
+    if let Some(path) = output_schema {
+        command.arg("--output-schema").arg(path);
+    }
+    command.arg("--");
+    if let Some(session_id) = session_id {
+        command.arg(session_id);
+    }
+    command.arg(&request.prompt);
+    Ok(())
+}
+
+pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
+    if kind == "thread.started" {
+        output.set_session_id(value["thread_id"].as_str());
+    }
+    if kind == "item.completed"
+        && value["item"]["type"] == "agent_message"
+        && let Some(text) = value["item"]["text"].as_str()
+    {
+        output.append_answer(text);
+    }
+    if kind == "turn.completed" {
+        output.completed = true;
+    }
+    if kind == "turn.failed" {
+        output.report_failure(&value["error"], "Codex failed");
+    }
+}
+
+pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
+    use pivor_core::ExecutionStepState;
+    if !matches!(kind, "item.started" | "item.updated" | "item.completed") {
+        return Vec::new();
+    }
+    let item = &value["item"];
+    let title = match item["type"].as_str() {
+        Some("command_execution") => format!(
+            "Run command: {}",
+            item["command"].as_str().unwrap_or("No command provided")
+        ),
+        Some("mcp_tool_call") => format!(
+            "Call tool: {} / {}",
+            item["server"].as_str().unwrap_or("MCP"),
+            item["tool"].as_str().unwrap_or("Unnamed tool")
+        ),
+        Some("file_change") => "Editing files".into(),
+        Some("web_search") => "Searching the web".into(),
+        Some("agent_message") => "Generating response".into(),
+        _ => return Vec::new(),
+    };
+    let state =
+        if item["status"] == "failed" || item["exit_code"].as_i64().is_some_and(|code| code != 0) {
+            ExecutionStepState::Failed
+        } else if kind == "item.completed" {
+            ExecutionStepState::Completed
+        } else {
+            ExecutionStepState::Running
+        };
+    vec![super::execution_step(item["id"].as_str(), title, state)]
+}
+
+fn codex_home(home: &Path, isolated: bool) -> PathBuf {
+    super::client_home(home, isolated, "CODEX_HOME", ".codex")
+}
+
+pub fn mcp_config_path(home: &Path, isolated: bool) -> PathBuf {
+    codex_home(home, isolated).join("config.toml")
+}
+
+pub fn plugin_files(home: &Path, isolated: bool) -> Vec<super::PluginFile> {
+    vec![super::PluginFile::delegation_skill(
+        codex_home(home, isolated).join("skills/pivor/SKILL.md"),
+        SKILL_TEMPLATE,
+        SKILL_VERSION,
+        false,
+    )]
+}
+
+pub fn merge_mcp_config(
+    bytes: &[u8],
+    server: &Value,
+    replace: bool,
+) -> Result<(Vec<u8>, bool), ApiError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid_mcp_config())?;
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|_| invalid_mcp_config())?;
+    if doc.get("mcp_servers").is_none() {
+        doc["mcp_servers"] = Item::Table(Table::new());
+    }
+    let servers = doc["mcp_servers"]
+        .as_table_like_mut()
+        .ok_or_else(invalid_mcp_config)?;
+    if let Some(current) = servers.get("pivor") {
+        let same = current.as_table_like().is_some_and(|table| {
+            table.len() == 2
+                && table.get("command").and_then(Item::as_str) == server["command"].as_str()
+                && table
+                    .get("args")
+                    .and_then(Item::as_array)
+                    .is_some_and(|args| {
+                        args.iter().map(|v| v.as_str()).eq(server["args"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(Value::as_str))
+                    })
+        });
+        if same {
+            return Ok((bytes.to_vec(), false));
+        }
+        if !replace {
+            return Err(mcp_conflict());
+        }
+    }
+    let mut table = Table::new();
+    table["command"] = value(server["command"].as_str().unwrap());
+    let mut args = toml_edit::Array::new();
+    for arg in server["args"].as_array().unwrap() {
+        args.push(arg.as_str().unwrap());
+    }
+    table["args"] = value(args);
+    servers.insert("pivor", Item::Table(table));
+    Ok((doc.to_string().into_bytes(), true))
+}
+
+#[cfg(test)]
+mod tests;

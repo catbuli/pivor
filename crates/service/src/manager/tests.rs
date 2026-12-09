@@ -1,0 +1,777 @@
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    manager: TaskManager,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().canonicalize().unwrap();
+        fs::create_dir(data_dir.join("logs")).unwrap();
+        let executable = data_dir.join("fixture-agent");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf '%s\n' 'codex 1.0.0'
+    exit 0
+fi
+printf '%s\n' ran >> executions
+printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
+    '{"type":"item.completed","item":{"type":"agent_message","text":"fixture answer"}}' \
+    '{"type":"turn.completed"}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let store = Store::open(&data_dir.join("pivor.sqlite3")).await.unwrap();
+        let mut settings = Settings {
+            max_concurrent_tasks: 1,
+            ..Settings::default()
+        };
+        let codex = settings
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == CliId::Codex)
+            .unwrap();
+        codex.executable = executable.to_str().unwrap().into();
+        codex.enabled = true;
+        store.save_settings(settings).await.unwrap();
+        let manager =
+            TaskManager::new(store, data_dir.clone(), Arc::new(ServiceLog::new(data_dir)));
+        Self { directory, manager }
+    }
+
+    fn request(&self, prompt: &str) -> StartTaskRequest {
+        StartTaskRequest {
+            cli_id: CliId::Codex,
+            cwd: self.directory.path().to_str().unwrap().into(),
+            worktree: None,
+            prompt: prompt.into(),
+            files: None,
+            output_schema: None,
+            idempotency_key: None,
+            timeout_secs: Some(5),
+            model: None,
+            reasoning_effort: None,
+            permission: None,
+            caller: None,
+        }
+    }
+
+    async fn wait_until_idle(&self) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.manager.active_count().await > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    fn gate(&self, ready: &str, release: &str) -> String {
+        format!(
+            "touch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.01; done\n",
+            self.directory.path().join(ready).display(),
+            self.directory.path().join(release).display(),
+        )
+    }
+
+    fn slow_startup(&self) {
+        let path = self.directory.path().join("fixture-agent");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            original.replacen(
+                "if [ \"$1\" = \"--version\" ]; then\n",
+                &format!(
+                    "if [ \"$1\" = \"--version\" ]; then\n{}",
+                    self.gate("startup-ready", "release-startup")
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+    }
+
+    async fn wait_for(&self, marker: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !self.directory.path().join(marker).exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let dir = crate::ipc::ipc_dir(self.directory.path());
+        let _ = fs::remove_dir_all(&dir).or_else(|_| fs::remove_file(dir));
+    }
+}
+
+#[tokio::test]
+async fn slow_preflight_allows_settings_save_and_rejects_the_stale_configuration() {
+    let fixture = Fixture::new().await;
+    fixture.slow_startup();
+    let request = fixture.request("stale configuration");
+    let submission = tokio::spawn({
+        let manager = fixture.manager.clone();
+        async move { manager.start(request).await }
+    });
+    fixture.wait_for("startup-ready").await;
+    let mut settings = fixture.manager.settings().await.unwrap();
+    settings.agents[0].permission = PermissionMode::AllowEdits;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.manager.save_settings(settings),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    fs::write(fixture.directory.path().join("release-startup"), "").unwrap();
+    assert_eq!(
+        submission.await.unwrap().unwrap_err().code,
+        "settings_changed"
+    );
+    assert!(fixture.manager.0.store.task_ids().await.unwrap().is_empty());
+    assert!(!fixture.directory.path().join("executions").exists());
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_slow_preflight_without_accepting_a_task() {
+    let fixture = Fixture::new().await;
+    fixture.slow_startup();
+    let request = fixture.request("shutdown during preflight");
+    let submission = tokio::spawn({
+        let manager = fixture.manager.clone();
+        async move { manager.start(request).await }
+    });
+    fixture.wait_for("startup-ready").await;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.manager.prepare_shutdown(vec![]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), submission)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "service_stopping"
+    );
+    fixture.manager.shutdown().await;
+    assert!(fixture.manager.0.store.task_ids().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn slow_worktree_preparation_allows_settings_save_and_is_drained_on_shutdown() {
+    let fixture = Fixture::new().await;
+    let repository = fixture.directory.path().join("repository");
+    fs::create_dir(&repository).unwrap();
+    let git = crate::git::Git::new(&repository);
+    git.output(["init"]).unwrap();
+    git.output([
+        "-c",
+        "user.name=Pivor Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ])
+    .unwrap();
+    let hook = repository.join(".git/hooks/post-checkout");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n{}",
+            fixture.gate("worktree-ready", "release-worktree")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let request = StartTaskRequest {
+        cwd: repository.to_string_lossy().into_owned(),
+        worktree: Some(true),
+        ..fixture.request("shutdown during worktree preparation")
+    };
+    let submission = tokio::spawn({
+        let manager = fixture.manager.clone();
+        async move { manager.start(request).await }
+    });
+    fixture.wait_for("worktree-ready").await;
+    let mut settings = fixture.manager.settings().await.unwrap();
+    settings.max_concurrent_tasks = 2;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.manager.save_settings(settings),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.manager.prepare_shutdown(vec![]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        submission.await.unwrap().unwrap_err().code,
+        "service_stopping"
+    );
+    let mut shutdown = tokio::spawn({
+        let manager = fixture.manager.clone();
+        async move { manager.shutdown().await }
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
+            .await
+            .is_err()
+    );
+    fs::write(fixture.directory.path().join("release-worktree"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fixture.manager.0.store.task_ids().await.unwrap().is_empty());
+    assert_eq!(
+        fs::read_dir(fixture.directory.path().join("worktrees"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(
+        git.output(["branch", "--list", "pivor/*"])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn concurrent_continuations_with_different_keys_accept_only_one_new_turn() {
+    let fixture = Fixture::new().await;
+    let first = fixture
+        .manager
+        .start(fixture.request("first"))
+        .await
+        .unwrap();
+    fixture.wait_until_idle().await;
+    let make_request = |key| {
+        serde_json::from_value::<ResumeTaskRequest>(serde_json::json!({
+            "task_id": first.id, "prompt": "next", "idempotency_key": key, "timeout_secs": 5,
+        }))
+        .unwrap()
+    };
+    let left = make_request("left");
+    let right = make_request("right");
+    let (left, right) = tokio::join!(fixture.manager.resume(left), fixture.manager.resume(right));
+    let (accepted, rejected) = match (left, right) {
+        (Ok(task), Err(error)) | (Err(error), Ok(task)) => (task, error),
+        result => panic!("Expected one accepted continuation: {result:?}"),
+    };
+    assert!(matches!(
+        rejected.code.as_str(),
+        "session_busy" | "session_advanced"
+    ));
+    assert_eq!(accepted.parent_task_id.as_deref(), Some(first.id.as_str()));
+    fixture.wait_until_idle().await;
+    assert_eq!(fixture.manager.0.store.task_ids().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn saving_incomplete_agent_sets_is_rejected_without_mutating_settings() {
+    let fixture = Fixture::new().await;
+    let original = fixture.manager.settings().await.unwrap();
+    for count in [3, 4, 5] {
+        let mut incomplete = original.clone();
+        incomplete.agents.truncate(count);
+        assert_eq!(
+            fixture
+                .manager
+                .save_settings(incomplete)
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_settings"
+        );
+        assert_eq!(
+            serde_json::to_value(fixture.manager.settings().await.unwrap()).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn dropping_submission_after_insert_registers_and_runs_once_on_same_key_retry() {
+    let fixture = Fixture::new().await;
+    let repository = fixture.directory.path().join("repository");
+    fs::create_dir(&repository).unwrap();
+    let git = crate::git::Git::new(&repository);
+    git.output(["init"]).unwrap();
+    git.output([
+        "-c",
+        "user.name=Pivor Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ])
+    .unwrap();
+    let request = StartTaskRequest {
+        cwd: repository.to_str().unwrap().into(),
+        worktree: Some(true),
+        idempotency_key: Some("same-key".into()),
+        ..fixture.request("run once")
+    };
+    let manager = &fixture.manager;
+    let scheduler = manager.0.scheduler.lock().await;
+    let mut submission = tokio::spawn({
+        let manager = manager.clone();
+        let request = request.clone();
+        async move { manager.start(request).await }
+    });
+    let registered = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(id) = manager.0.active.lock().await.keys().next().cloned() {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let id = tokio::select! {
+        id = registered => id.unwrap(),
+        result = &mut submission => panic!("Submission returned before registration: {result:?}"),
+    };
+    let queued = manager.0.store.task(id.clone()).await.unwrap();
+    assert_eq!(queued.state, TaskState::Queued);
+    let worktree = Path::new(queued.worktree_path.as_deref().unwrap());
+    assert!(worktree.is_dir());
+    assert!(scheduler.position(&id).is_none());
+    submission.abort();
+    assert!(submission.await.unwrap_err().is_cancelled());
+    assert!(manager.0.starts.try_lock().is_err());
+    drop(scheduler);
+
+    let retried = tokio::time::timeout(Duration::from_secs(5), manager.start(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.id, id);
+    assert_eq!(
+        manager.wait(&id, 5).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+    assert_eq!(manager.0.store.task_ids().await.unwrap().len(), 1);
+    assert_eq!(
+        fs::read_to_string(worktree.join("executions")).unwrap(),
+        "ran\n"
+    );
+    let worktrees = git.output(["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(
+        String::from_utf8(worktrees)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    rusqlite::Connection::open(fixture.directory.path().join("pivor.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_terminal_update BEFORE UPDATE ON tasks
+            WHEN json_extract(NEW.data, '$.prompt') = 'reject terminal write'
+            AND json_extract(NEW.data, '$.state') IN ('succeeded','failed','cancelled','interrupted')
+            BEGIN SELECT RAISE(ABORT, 'terminal write rejected'); END",
+        )
+        .unwrap();
+    let request = StartTaskRequest {
+        idempotency_key: Some("terminal-write-failure".into()),
+        ..fixture.request("reject terminal write")
+    };
+    let task = manager.start(request.clone()).await.unwrap();
+    let terminal = manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(terminal.state, TaskState::Succeeded);
+    assert_eq!(terminal.output, "fixture answer");
+    fixture.wait_until_idle().await;
+    assert_eq!(
+        manager.0.store.task(task.id.clone()).await.unwrap().state,
+        TaskState::Running
+    );
+    assert_eq!(manager.task(&task.id).await.unwrap().state, terminal.state);
+    assert_eq!(manager.tasks().await.unwrap()[0].state, terminal.state);
+    assert!(!manager.0.active.lock().await.is_empty());
+    assert!(manager.active_tasks().await.is_empty());
+    let retried = manager.start(request).await.unwrap();
+    assert_eq!((retried.id, retried.state), (task.id, terminal.state));
+    let sessions = manager
+        .sessions(ListSessionsRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(sessions.sessions[0].state, terminal.state);
+    let detail = manager
+        .session(GetSessionRequest {
+            session_id: task.session_id,
+            limit: None,
+            cursor: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail.session.state, terminal.state);
+    assert_eq!(detail.tasks[0].state, terminal.state);
+    assert_eq!(detail.tasks[0].output_preview, terminal.output);
+
+    let next = manager
+        .start(fixture.request("persist normally"))
+        .await
+        .unwrap();
+    assert_eq!(
+        manager.wait(&next.id, 5).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    tokio::time::timeout(Duration::from_secs(5), manager.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(
+        manager.0.store.task(next.id).await.unwrap().state,
+        TaskState::Succeeded
+    );
+}
+
+#[tokio::test]
+async fn stdout_and_stderr_activity_allow_tasks_to_outlive_the_idle_timeout() {
+    let fixture = Fixture::new().await;
+    let path = fixture.directory.path().join("fixture-agent");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        original.replacen(
+            "printf '%s\\n' ran >> executions",
+            "for argument in \"$@\"; do stream=\"$argument\"; done\nfor index in 1 2 3 4 5 6 7 8; do sleep 0.25; printf '%s\\n' \"activity $index\" >&\"$stream\"; done\nprintf '%s\\n' ran >> executions",
+            1,
+        ),
+    )
+    .unwrap();
+    let mut request = fixture.request("1");
+    request.timeout_secs = Some(1);
+    let started_at = tokio::time::Instant::now();
+    let task = fixture.manager.start(request).await.unwrap();
+    let first = fixture.manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(first.state, TaskState::Succeeded, "{first:?}");
+    assert!(started_at.elapsed() >= Duration::from_millis(1500));
+    assert_eq!(first.output, "fixture answer");
+    assert_eq!(
+        first
+            .events
+            .iter()
+            .filter(|event| event.text.starts_with("activity "))
+            .count(),
+        8
+    );
+    fixture.wait_until_idle().await;
+    let started_at = tokio::time::Instant::now();
+    let task = fixture
+        .manager
+        .resume(
+            serde_json::from_value(serde_json::json!({
+                "task_id": first.id, "prompt": "2", "timeout_secs": 1
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let second = fixture.manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(second.state, TaskState::Succeeded, "{second:?}");
+    assert!(started_at.elapsed() >= Duration::from_millis(1500));
+    assert_eq!(second.output, "fixture answer");
+    assert_eq!(second.provider_session_id, first.provider_session_id);
+    assert_eq!(
+        second
+            .events
+            .iter()
+            .filter(|event| event.kind == "stderr" && event.text.starts_with("activity "))
+            .count(),
+        8
+    );
+    fixture.wait_until_idle().await;
+}
+
+#[tokio::test]
+async fn idle_timeout_fails_the_task_and_cleans_its_process_tree() {
+    let fixture = Fixture::new().await;
+    let path = fixture.directory.path().join("fixture-agent");
+    let original = fs::read_to_string(&path).unwrap();
+    let setup = original
+        .split_once("printf '%s\\n' ran >> executions")
+        .unwrap()
+        .0;
+    fs::write(
+        path,
+        format!("{setup}while :; do printf '.' >> descendant.alive; sleep 0.03; done &\nwhile :; do sleep 1; done\n"),
+    )
+    .unwrap();
+    let mut request = fixture.request("silent process tree");
+    request.timeout_secs = Some(1);
+    let task = fixture.manager.start(request).await.unwrap();
+    let result = fixture.manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(result.state, TaskState::Failed, "{result:?}");
+    assert_eq!(result.error.as_deref(), Some("Task timed out"));
+    let heartbeat = fixture.directory.path().join("descendant.alive");
+    let length = fs::metadata(&heartbeat).unwrap().len();
+    assert!(length > 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fs::metadata(heartbeat).unwrap().len(), length);
+    fixture.wait_until_idle().await;
+    let marker = crate::ipc::ipc_dir(fixture.directory.path()).join(format!("{}.done", task.id));
+    let payload: serde_json::Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+    assert_eq!(payload["state"], "failed");
+    assert_eq!(payload["error"], "Task timed out");
+}
+
+#[tokio::test]
+async fn closed_output_pipes_still_wait_for_exit_or_idle_timeout() {
+    for (delay, expected) in [("0.2", TaskState::Succeeded), ("2", TaskState::Failed)] {
+        let fixture = Fixture::new().await;
+        let path = fixture.directory.path().join("fixture-agent");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{original}\nexec 1>&- 2>&-\nsleep {delay}\n")).unwrap();
+        let mut request = fixture.request("close pipes before exit");
+        request.timeout_secs = Some(1);
+        let task = fixture.manager.start(request).await.unwrap();
+        let result = fixture.manager.wait(&task.id, 5).await.unwrap();
+        assert_eq!(result.state, expected, "{result:?}");
+        assert_eq!(result.output, "fixture answer");
+        assert_eq!(
+            result.error.as_deref(),
+            (expected == TaskState::Failed).then_some("Task timed out")
+        );
+        fixture.wait_until_idle().await;
+    }
+}
+
+#[tokio::test]
+async fn exited_process_drains_buffered_output_and_cleans_inherited_pipes() {
+    let fixture = Fixture::new().await;
+    let path = fixture.directory.path().join("fixture-agent");
+    let original = fs::read_to_string(&path).unwrap();
+    let (setup, completion) = original
+        .split_once("printf '%s\\n' ran >> executions")
+        .unwrap();
+    fs::write(
+        path,
+        format!("{setup}sleep 30 &\nfor index in 1 2 3 4 5 6 7 8 9 10; do printf '%s\\n' buffered; done\nprintf '%s\\n' ran >> executions{completion}"),
+    )
+    .unwrap();
+    let mut request = fixture.request("exit before pipe EOF");
+    request.timeout_secs = Some(1);
+    let task = fixture.manager.start(request).await.unwrap();
+    let result = fixture.manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(result.state, TaskState::Succeeded, "{result:?}");
+    assert_eq!(result.output, "fixture answer");
+    assert_eq!(
+        result
+            .events
+            .iter()
+            .filter(|event| event.text == "buffered")
+            .count(),
+        10
+    );
+    fixture.wait_until_idle().await;
+}
+
+#[tokio::test]
+async fn an_unavailable_marker_directory_still_allows_task_wait() {
+    let fixture = Fixture::new().await;
+    let dir = crate::ipc::ipc_dir(fixture.directory.path());
+    assert!(crate::ipc::prepare_task(fixture.directory.path(), "fixture").is_some());
+    fs::remove_dir(&dir).unwrap();
+    fs::write(&dir, "blocked").unwrap();
+    let manager = &fixture.manager;
+    let task = manager
+        .start(fixture.request("wait through the service"))
+        .await
+        .unwrap();
+    assert!(task.wait_command.is_none());
+    assert_eq!(
+        manager.wait(&task.id, 5).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+    fs::remove_file(dir).unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_running_and_queued_tasks_publish_completion_markers() {
+    let fixture = Fixture::new().await;
+    fs::write(
+        fixture.directory.path().join("fixture-agent"),
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n    printf '%s\\n' 'codex 1.0.0'\n    exit 0\nfi\nsleep 30\n",
+    )
+    .unwrap();
+    let manager = &fixture.manager;
+    let running = manager.start(fixture.request("running")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while manager.task(&running.id).await.unwrap().state != TaskState::Running {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let queued = manager.start(fixture.request("queued")).await.unwrap();
+    assert_eq!(queued.state, TaskState::Queued);
+    for task in [&queued, &running] {
+        manager.cancel(&task.id).await.unwrap();
+        let cancelled = manager.wait(&task.id, 5).await.unwrap();
+        assert_eq!(cancelled.state, TaskState::Cancelled);
+        if task.id == queued.id {
+            assert!(cancelled.started_at.is_none());
+        }
+        let output = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("sh")
+                .args(["-c", task.wait_command.as_deref().unwrap()])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["id"], task.id);
+        assert_eq!(payload["state"], "cancelled");
+        let marker =
+            crate::ipc::ipc_dir(fixture.directory.path()).join(format!("{}.done", task.id));
+        assert_eq!(fs::read(marker).unwrap(), output.stdout);
+    }
+    fixture.wait_until_idle().await;
+}
+
+#[tokio::test]
+async fn history_cleanup_removes_selected_and_old_orphan_markers_only() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let task = manager.start(fixture.request("old task")).await.unwrap();
+    let mut task = manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(task.state, TaskState::Succeeded);
+    fixture.wait_until_idle().await;
+    let data_dir = fixture.directory.path();
+    let ipc_dir = crate::ipc::ipc_dir(data_dir);
+    let directories = [&ipc_dir, &data_dir.join("ipc")];
+    let selected_id = task.id.clone();
+    let orphan_id = uuid::Uuid::new_v4();
+    let recent_id = uuid::Uuid::new_v4();
+    let old_time = "2025-01-01T00:00:00Z";
+    let modified = chrono::DateTime::parse_from_rfc3339(old_time).unwrap();
+    for dir in directories {
+        fs::create_dir_all(dir).unwrap();
+        let selected_marker = dir.join(format!("{selected_id}.done"));
+        if dir != &ipc_dir {
+            fs::copy(
+                ipc_dir.join(format!("{selected_id}.done")),
+                &selected_marker,
+            )
+            .unwrap();
+        }
+        assert!(selected_marker.is_file());
+        let orphan_marker = dir.join(format!("{orphan_id}.done"));
+        fs::write(&orphan_marker, "old orphan").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&orphan_marker)
+            .unwrap()
+            .set_modified(modified.into())
+            .unwrap();
+        fs::write(dir.join(format!("{recent_id}.done")), "recent orphan").unwrap();
+        fs::write(dir.join("unrelated.done"), "unrelated").unwrap();
+    }
+    task.finished_at = Some(old_time.into());
+    manager.0.store.save_task(task).await.unwrap();
+    let retained = manager.start(fixture.request("recent task")).await.unwrap();
+    assert_eq!(
+        manager.wait(&retained.id, 5).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+    fs::copy(
+        ipc_dir.join(format!("{}.done", retained.id)),
+        directories[1].join(format!("{}.done", retained.id)),
+    )
+    .unwrap();
+
+    let result = manager
+        .cleanup_history(CleanupHistoryRequest {
+            before: "2025-01-02T00:00:00Z".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.removed_tasks, 1);
+    for dir in directories {
+        assert!(!dir.join(format!("{selected_id}.done")).exists());
+        assert!(!dir.join(format!("{orphan_id}.done")).exists());
+        assert!(dir.join(format!("{recent_id}.done")).is_file());
+        assert!(dir.join("unrelated.done").is_file());
+        assert!(dir.join(format!("{}.done", retained.id)).is_file());
+    }
+}
+
+#[tokio::test]
+async fn history_cleanup_checks_legacy_markers_when_the_current_directory_is_unavailable() {
+    for blocked in [false, true] {
+        let fixture = Fixture::new().await;
+        let data_dir = fixture.directory.path();
+        let current = crate::ipc::ipc_dir(data_dir);
+        if blocked {
+            assert!(crate::ipc::prepare_task(data_dir, "fixture").is_some());
+            fs::remove_dir(&current).unwrap();
+            fs::write(&current, "blocked").unwrap();
+        }
+        let legacy = data_dir.join("ipc");
+        fs::create_dir(&legacy).unwrap();
+        let marker = legacy.join(format!("{}.done", uuid::Uuid::new_v4()));
+        fs::write(&marker, "old orphan").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(
+                chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+                    .unwrap()
+                    .into(),
+            )
+            .unwrap();
+        fixture
+            .manager
+            .cleanup_history(CleanupHistoryRequest {
+                before: "2025-01-02T00:00:00Z".into(),
+            })
+            .await
+            .unwrap();
+        assert!(!marker.exists());
+    }
+}

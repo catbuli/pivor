@@ -1,0 +1,41 @@
+{
+  "name": "@pivor/desktop",
+  "private": true,
+  "description": "Tauri desktop settings and activity monitor for Pivor",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/catbuli/pivor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/catbuli/pivor.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config vite.dev.config.ts",
+    "build": "tsc --noEmit && vite build --config vite.prod.config.ts",
+    "check": "tsc --noEmit",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
+    "lucide-react": "^0.577.0",
+    "radix-ui": "^1.8.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "10.1.0",
+    "semver": "7.7.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "smol-toml": "1.9.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

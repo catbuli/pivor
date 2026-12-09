@@ -1,0 +1,65 @@
+use crate::{CliId, TaskState};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ListSessionsRequest {
+    pub cwd: Option<String>,
+    pub cli_id: Option<CliId>,
+    pub query: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct GetSessionRequest {
+    pub session_id: String,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionPageRequest {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    pub cli_id: CliId,
+    pub cwd: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub latest_task_id: String,
+    pub state: TaskState,
+    pub task_count: u32,
+    pub has_native_session: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionList {
+    pub sessions: Vec<SessionSummary>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionTaskSummary {
+    pub id: String,
+    pub parent_task_id: Option<String>,
+    pub prompt_preview: String,
+    pub output_preview: String,
+    pub state: TaskState,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionDetail {
+    pub session: SessionSummary,
+    pub tasks: Vec<SessionTaskSummary>,
+    pub next_cursor: Option<String>,
+}

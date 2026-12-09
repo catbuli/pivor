@@ -1,0 +1,124 @@
+name: Release macOS
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+  release:
+    needs: check
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    env:
+      RELEASE_TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.RELEASE_TARGET }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read release version
+        id: version
+        env:
+          IS_VERSION_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -er '.packages[] | select(.name == "pivor-cli") | .version')
+          tag="v$version"
+          if [[ "$IS_VERSION_TAG" == "true" && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Release tag $GITHUB_REF_NAME does not match $tag"
+            exit 1
+          fi
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Bundle Pivor
+        env:
+          PIVOR_RELEASE_REPO: ${{ github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PIVOR_UPDATE_PUBKEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -z "$PIVOR_UPDATE_PUBKEY" ]]; then
+            echo 'Set the TAURI_SIGNING_PUBLIC_KEY repository variable before signing updater artifacts'
+            exit 1
+          fi
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" || -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          elif [[ -z "$APPLE_ID" || -z "$APPLE_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          pnpm bundle --bundles app,dmg --target "$RELEASE_TARGET" --ci
+      - name: Collect artifacts
+        env:
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          bundle_dir="target/$RELEASE_TARGET/release/bundle"
+          archive="pivor-$RELEASE_TARGET.tar.gz"
+          mkdir -p release-assets
+          cp "$bundle_dir"/dmg/*.dmg release-assets/
+          tar -czf "release-assets/$archive" -C "$bundle_dir/macos/Pivor.app/Contents/MacOS" pivor
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            updater="Pivor-$RELEASE_TARGET.app.tar.gz"
+            cp "$bundle_dir/macos/Pivor.app.tar.gz" "release-assets/$updater"
+            cp "$bundle_dir/macos/Pivor.app.tar.gz.sig" "release-assets/$updater.sig"
+          fi
+          (cd release-assets && {
+            checksum_assets=(./*.dmg ./*.tar.gz)
+            if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then checksum_assets+=(./*.sig); fi
+            shasum -a 256 "${checksum_assets[@]}" > SHA256SUMS.txt
+          })
+          node scripts/extract-changelog.mjs --version "$RELEASE_VERSION" --output release-notes.md --optional
+          notes_args=()
+          if [[ -s release-notes.md ]]; then notes_args=(--notes-file release-notes.md); fi
+          node scripts/generate-release-manifest.mjs \
+            --version "$RELEASE_VERSION" \
+            --tag "$RELEASE_TAG" \
+            --repo "$RELEASE_REPO" \
+            --assets-dir release-assets \
+            --target "$RELEASE_TARGET" \
+            "${notes_args[@]}" \
+            --output release-assets/latest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pivor-${{ env.RELEASE_TARGET }}
+          path: release-assets/
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=()
+          for asset in release-assets/*; do
+            if [[ "$(basename "$asset")" != release-notes.md ]]; then assets+=("$asset"); fi
+          done
+          notes_args=(--generate-notes)
+          if [[ -s release-notes.md ]]; then notes_args=(--notes-file release-notes.md); fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+            if [[ -s release-notes.md ]]; then gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md; fi
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag "${notes_args[@]}"
+          fi

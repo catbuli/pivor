@@ -1,0 +1,55 @@
+[package]
+name = "pivor-service"
+version.workspace = true
+description = "Local task scheduler, Agent CLI adapters, and MCP server for Pivor"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[features]
+test-fixtures = []
+
+[[bin]]
+name = "pivor-test-agent"
+path = "tests/fixtures/agent.rs"
+required-features = ["test-fixtures"]
+
+[dependencies]
+pivor-core.workspace = true
+pivor-client.workspace = true
+axum.workspace = true
+chrono.workspace = true
+fs2.workspace = true
+futures-util = "0.3"
+rmcp.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+directories.workspace = true
+dunce = "1"
+tempfile.workspace = true
+toml_edit.workspace = true
+which.workspace = true
+serde_yaml_ng = "0.10"
+yaml-edit = "0.3.6"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+semver = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security"] }
+
+[dev-dependencies]
+semver = "1"
+tempfile.workspace = true
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }

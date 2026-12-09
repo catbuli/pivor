@@ -1,0 +1,50 @@
+---
+name: pivor
+description: Delegate coding, review, debugging, and analysis to local Agent CLIs (Codex, Antigravity, ZCode, DeepSeek Harness, Hermes, Claude Code) through Pivor MCP. Wait in the background without polling, request stricter permissions for a task, and resume the same session. Use when the user requests a specific CLI or subagent, long-running background work, or a separate context.
+user-invocable: true
+---
+
+# Pivor
+
+Delegate execution to a local Agent CLI without repeating the assignment or answering on the Agent's behalf.
+
+## Tools
+
+All tools use the `mcp__pivor__` prefix:
+
+- Read-only queries: `cli_list`, `cli_models`, `session_list`, `session_get`
+- Dispatch and resume: `task_start`, `task_resume`
+- Fallback wait: `task_wait`
+- Retrieve results: `task_result`
+- Cancel: `task_cancel`
+
+## Before dispatching
+
+1. Check that the target Agent is `available` with `cli_list` before dispatching.
+2. Set `cwd` to an absolute path to an existing directory. Registration is optional by default.
+3. Set `cli_id` to the CLI the user requested, or `codex` if no CLI was specified.
+4. Request stricter permissions only. For example, set `permission: read_only` when the Agent allows edits. Requests for additional permissions are rejected.
+5. Use a unique `idempotency_key` per operation and reuse it on retries.
+6. Pass `model` and `reasoning_effort` only when the user requests them. Check valid values with `cli_models`.
+
+## Wait
+
+`timeout_secs` on `task_start` and `task_resume` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+
+`task_start` and `task_resume` return an `id` and may include a `wait_command`.
+
+- If there is a `wait_command`, run it with the `bash` tool and set `run_in_background: true`. End the turn immediately and wait for the completion notification without polling or repeatedly checking status. When notified, call `task_result`.
+- If there is no `wait_command`, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state.
+
+Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. An inactivity timeout is reported as `failed` with `error: "Task timed out"`.
+
+## Summarize results
+
+Only `succeeded` indicates success. Otherwise, report the state, exit code, and original error. Preserve the original code blocks, file paths, and conclusions. Include `cli_id`, `state`, `exit_code`, `task_id`, and `session_id`.
+
+## Resume and cancel
+
+- To continue the same session, call `task_resume` with the previous turn's returned ID as `task_id`. Keep follow-ups in that session.
+- If the user asks to stop, call `task_cancel` and report the returned state.
+
+Template version: {{SKILL_VERSION}}. The Pivor installer maintains this file and overwrites manual edits when you update the connection.

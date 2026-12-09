@@ -1,0 +1,226 @@
+use super::{UnconfirmedExecution, invalid_mcp_config, mcp_conflict};
+use crate::clis::ParsedOutput;
+use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+use tokio::process::Command;
+use yaml_edit::YamlFile;
+
+const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
+const SKILL_VERSION: &str = "1.0.1";
+
+pub const READ_ONLY_RESTRICTION: &str = "Hermes CLI does not support read-only mode";
+pub const UNCONFIRMED_EXECUTION: UnconfirmedExecution = UnconfirmedExecution {
+    disconnect_message: "The Hermes CLI connection ended. The gateway task may still be running. Check the session in Hermes and use /stop if needed",
+    resume_message: "Hermes gateway task completion is unconfirmed. Check the session in Hermes before attempting to resume",
+};
+
+pub async fn query_models(command: Command) -> Result<pivor_core::CliModelCatalog, ApiError> {
+    let help = crate::models::text_query(command, &["--help"]).await?;
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reasoning_efforts = help
+        .split_once("Reasoning effort for this invocation:")
+        .and_then(|(_, text)| text.split_once('.'))
+        .map(|(range, _)| crate::models::effort_values(range))
+        .unwrap_or_default();
+    let reasoning_override = !reasoning_efforts.is_empty();
+    Ok(pivor_core::CliModelCatalog {
+        cli_id: pivor_core::CliId::Hermes,
+        models: Vec::new(),
+        default_model: None,
+        reasoning_override,
+        reasoning_efforts,
+        model_override: true,
+        model_list_supported: false,
+        detail: if reasoning_override {
+            "This Hermes version cannot list models non-interactively. Enter a model ID. The CLI help lists general effort levels"
+        } else {
+            "This Hermes version cannot list models non-interactively. Enter a model ID. The CLI help lists no queryable effort levels, so use the CLI settings"
+        }.into(),
+    })
+}
+
+pub fn configure_command(
+    command: &mut Command,
+    config: &CliConfig,
+    request: &StartTaskRequest,
+    session_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if config.permission == PermissionMode::ReadOnly {
+        return Err(ApiError::new(
+            "unsupported_permission",
+            format!(
+                "{READ_ONLY_RESTRICTION}. Allow edits to run tasks with the permissions configured in Hermes"
+            ),
+        ));
+    }
+    command
+        .args(["chat", "--oneshot", "--format", "stream-json", "--in"])
+        .arg(&request.cwd);
+    let isolated_home = std::env::var_os("PIVOR_CLIENT_HOME").map(PathBuf::from);
+    let base = isolated_home
+        .clone()
+        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+        .ok_or_else(|| {
+            ApiError::new(
+                "client_home_unavailable",
+                "Could not locate the Hermes configuration directory",
+            )
+        })?;
+    let home = hermes_home(&base, isolated_home.is_some());
+    if home
+        .parent()
+        .and_then(Path::file_name)
+        .is_none_or(|name| name != "profiles")
+    {
+        command.args(["--profile", "default"]);
+    }
+    command.env("HERMES_HOME", home);
+    if let Some(effort) = request.reasoning_effort.as_deref() {
+        command.args(["--reasoning", effort]);
+    }
+    if let Some(model) = config
+        .model
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        command.args(["--model", model]);
+    }
+    if let Some(session_id) = session_id {
+        command.args(["--resume", session_id]);
+    }
+    command.arg(format!("--query={}", request.prompt));
+    Ok(())
+}
+
+pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
+    if (kind == "system" && value["subtype"] == "init") || kind == "result" {
+        output.set_session_id(value["session_id"].as_str());
+    }
+    if kind == "text"
+        && let Some(text) = value["text"].as_str()
+    {
+        output.append_delta(text);
+    }
+    if kind == "result" {
+        output.completed = true;
+        output.execution_unconfirmed |=
+            !matches!(value["exit_code"].as_i64(), Some(0 | 1)) || !value["text"].is_string();
+        if value["exit_code"].as_i64() != Some(0)
+            || !value["text"].is_string()
+            || value.get("error").is_some_and(|error| !error.is_null())
+        {
+            output.report_failure(
+                &value["error"],
+                "Hermes did not report a valid successful final state",
+            );
+        }
+        if let Some(text) = value["text"].as_str() {
+            output.replace_answer(text);
+        }
+    }
+}
+
+fn hermes_home(home: &Path, isolated: bool) -> PathBuf {
+    if !isolated && let Some(path) = std::env::var_os("HERMES_HOME").filter(|path| !path.is_empty())
+    {
+        return PathBuf::from(path);
+    }
+    home.join(".hermes")
+}
+
+pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
+    use pivor_core::ExecutionStepState;
+    let (title, state) = match kind {
+        "text" => ("Response text", ExecutionStepState::Information),
+        "result" => (
+            "Agent reported a result",
+            if value["exit_code"] == 0 {
+                ExecutionStepState::Completed
+            } else {
+                ExecutionStepState::Failed
+            },
+        ),
+        _ => return Vec::new(),
+    };
+    vec![super::execution_step(None, title, state)]
+}
+
+pub fn mcp_config_path(home: &Path, isolated: bool) -> PathBuf {
+    hermes_home(home, isolated).join("config.yaml")
+}
+
+pub fn plugin_files(home: &Path, isolated: bool) -> Vec<super::PluginFile> {
+    vec![super::PluginFile::delegation_skill(
+        hermes_home(home, isolated).join("skills/pivor/SKILL.md"),
+        SKILL_TEMPLATE,
+        SKILL_VERSION,
+        true,
+    )]
+}
+
+pub fn merge_mcp_config(
+    bytes: &[u8],
+    server: &Value,
+    replace: bool,
+) -> Result<(Vec<u8>, bool), ApiError> {
+    let text = if bytes.is_empty() {
+        "{}\n"
+    } else {
+        std::str::from_utf8(bytes).map_err(|_| invalid_mcp_config())?
+    };
+    let document: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(text).map_err(|_| invalid_mcp_config())?;
+    let root = document.as_mapping().ok_or_else(invalid_mcp_config)?;
+    let desired = serde_yaml_ng::to_value(server).map_err(crate::internal)?;
+    if let Some(servers) = root.get("mcp_servers") {
+        let servers = servers.as_mapping().ok_or_else(invalid_mcp_config)?;
+        if let Some(current) = servers.get("pivor") {
+            let mut current = current.clone();
+            if current["enabled"] == true
+                && let Some(mapping) = current.as_mapping_mut()
+            {
+                mapping.remove("enabled");
+            }
+            if current == desired {
+                return Ok((bytes.to_vec(), false));
+            }
+            if !replace {
+                return Err(mcp_conflict());
+            }
+        }
+    }
+    let file = YamlFile::from_str(text).map_err(|_| invalid_mcp_config())?;
+    let documents: Vec<_> = file.documents().collect();
+    if documents.len() != 1 {
+        return Err(invalid_mcp_config());
+    }
+    let mapping = documents[0].as_mapping().ok_or_else(invalid_mcp_config)?;
+    let addition = yaml_edit::Document::from_str(
+        &serde_yaml_ng::to_string(&desired).map_err(crate::internal)?,
+    )
+    .map_err(|_| invalid_mcp_config())?;
+    if !mapping.contains_key("mcp_servers") {
+        mapping.set(
+            "mcp_servers",
+            yaml_edit::Document::from_str("{}")
+                .map_err(|_| invalid_mcp_config())?
+                .as_mapping()
+                .ok_or_else(invalid_mcp_config)?,
+        );
+    }
+    mapping
+        .get_mapping("mcp_servers")
+        .ok_or_else(invalid_mcp_config)?
+        .set(
+            "pivor",
+            addition.as_mapping().ok_or_else(invalid_mcp_config)?,
+        );
+    Ok((file.to_string().into_bytes(), true))
+}
+
+#[cfg(test)]
+mod tests;

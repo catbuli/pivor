@@ -1,0 +1,23 @@
+name: Feature Request
+description: Propose a new feature or improvement for Pivor
+title: '[Feature] '
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use Case
+      description: Describe the workflow you want to support and the problem you are currently facing.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Expected Behavior
+      description: Describe how you would like the feature to work.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Versions
+      description: If platform-specific, include your OS, Pivor version, and relevant Agent CLI versions.

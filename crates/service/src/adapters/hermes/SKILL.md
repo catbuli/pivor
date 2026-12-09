@@ -1,0 +1,34 @@
+---
+name: pivor
+description: Delegate and resume local Agent CLI tasks via Pivor MCP.
+version: "{{SKILL_VERSION}}"
+---
+
+# Delegate with Pivor
+
+Call Pivor MCP directly only as the lead agent handling the user's request. If you receive a Pivor assignment, complete it in the current context and return the result. Do not dispatch or resume another Pivor task. Include this restriction in delegated prompts. You can call MCP without starting a Hermes subagent.
+
+## Query and dispatch
+
+Use the tools provided by the `pivor` server in Hermes, such as `mcp__pivor__cli_list`. For read-only queries, call `cli_list`, `cli_models`, `session_list`, or `session_get` directly.
+
+1. Check the target Agent's `available` flag and capabilities with `cli_list`. Honor the user's choice and report why it is unavailable if necessary. If the choice is yours, select another available CLI.
+2. Dispatch with `task_start` and set `cwd` to an absolute path to an existing directory. Provide the goal, context, relevant files, allowed changes, and acceptance criteria in `prompt`. The external CLI uses a separate context.
+3. For read-only tasks, choose an Agent that supports them and pass `permission: read_only` as needed. A task can only request stricter permissions. Override the model or reasoning effort only when the task requires it. Verify support with `cli_models`.
+4. Use a new `idempotency_key` for each operation and reuse it on retries. Record the returned task `id` and stable `session_id`.
+
+## Wait and retrieve results
+
+`timeout_secs` on `task_start` and `task_resume` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+
+- If `task_start` or `task_resume` returns a `wait_command` and the Hermes terminal can reach Pivor's local IPC, pass the command unchanged to `terminal` with `background: true` and `notify_on_complete: true`. Record the task ID and end the turn to wait for the notification. Do not poll `task_wait`, `task_status`, or `process`. When notified, call `task_result` with the task ID.
+- If no command is returned, local IPC is unreachable, or background notifications are unavailable, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state, then call `task_result`. If the background command fails or is interrupted, call `task_status` once with the original task ID and use the state to decide whether to keep waiting or retrieve the result.
+- Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. Only `succeeded` indicates success. Preserve file paths, code blocks, and conclusions and include the Agent, task ID, state, and exit code if available. Verify code changes against the actual diff and test results. Report errors as returned.
+
+## Resume and cancel
+
+Use `task_resume` for follow-ups or corrections in the same session, passing the task `id` of the latest finished turn. Each turn gets a new task ID and keeps the stable `session_id`. In a new chat, use `session_list` to find the session and `session_get` to check `latest_task_id` and the native session status. If resuming fails, report why and let the user decide whether to start a new task.
+
+When the user asks to stop, call `task_cancel` and report the returned state. Ending the wait process only stops the wait. When a task is `interrupted`, the Hermes gateway may still be running it. Verify its state before taking further action.
+
+Pivor maintains this skill and syncs it to the current template when you update the connection.

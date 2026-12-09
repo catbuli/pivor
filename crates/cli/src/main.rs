@@ -1,0 +1,495 @@
+use clap::{Parser, Subcommand};
+use pivor_client::updates::{UpdateTarget, apply_cli_update, check_for_updates};
+use pivor_client::{ServiceClient, app_log, default_data_dir, ensure_service};
+use pivor_core::*;
+use pivor_service::mcp::tools_match_contract;
+use rmcp::ServiceExt;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "pivor",
+    version,
+    about = "Dispatch tasks to local Agent CLIs through a single MCP server"
+)]
+struct Cli {
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    #[command(about = "Run the local service in the foreground")]
+    Serve,
+    #[command(
+        about = "Print the resolved data directory and CLI executable without starting the service"
+    )]
+    Paths,
+    #[command(about = "Run the stdio MCP bridge and start the background service if needed")]
+    Mcp {
+        #[arg(long, value_parser = ["codex", "antigravity", "zcode", "deepseek", "hermes", "claude"], help = "Client identifier included in the installed configuration")]
+        client: Option<String>,
+    },
+    #[command(about = "Scan for MCP clients and install Pivor")]
+    Connect {
+        #[arg(long, help = "Scan only and print the results as JSON")]
+        scan: bool,
+        #[arg(long, value_parser = ["codex", "antigravity", "zcode", "deepseek", "hermes", "claude"], help = "Select a client directly. If omitted, choose interactively")]
+        client: Option<String>,
+        #[arg(long, help = "Replace an existing pivor configuration if it differs")]
+        replace: bool,
+        #[arg(long, requires = "client", conflicts_with_all = ["scan", "replace"], help = "Check the client's MCP configuration and protocol without dispatching an Agent task")]
+        check: bool,
+    },
+    #[command(about = "Check the service connection and supported CLIs")]
+    Doctor,
+    #[command(about = "Read or replace the JSON configuration")]
+    Settings {
+        #[arg(
+            long,
+            help = "Save a JSON file edited from the current settings output"
+        )]
+        file: Option<PathBuf>,
+    },
+    #[command(about = "List the 100 most recent tasks")]
+    Tasks,
+    #[command(about = "Find Agent sessions with pagination")]
+    Sessions {
+        #[arg(long, help = "Match the absolute working directory exactly")]
+        cwd: Option<String>,
+        #[arg(long, value_parser = ["codex", "antigravity", "zcode", "deepseek", "hermes", "claude"])]
+        agent: Option<String>,
+        #[arg(long, help = "Search the initial prompt")]
+        query: Option<String>,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    #[command(about = "Show a session and its paginated turn summaries")]
+    Session {
+        id: String,
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    #[command(about = "Start a task from a JSON file")]
+    Start { file: PathBuf },
+    #[command(about = "Resume an existing task's native session from a JSON file")]
+    Resume { file: PathBuf },
+    #[command(about = "Show a task")]
+    Status { id: String },
+    #[command(about = "Wait up to 20 seconds for a task")]
+    Wait { id: String },
+    #[command(
+        about = "Cancel a managed task. Verify Hermes gateway task completion in the original client"
+    )]
+    Cancel { id: String },
+    #[command(about = "Stop the background service and its managed tasks")]
+    Stop,
+    #[command(about = "Check for client updates and print the results as JSON")]
+    Update {
+        #[arg(long, help = "Check for updates (the default)")]
+        check: bool,
+        #[arg(
+            long,
+            conflicts_with = "check",
+            help = "Download, verify and replace the standalone CLI"
+        )]
+        apply: bool,
+        #[arg(
+            long,
+            requires = "apply",
+            help = "Restart an idle background service after replacing the CLI"
+        )]
+        restart: bool,
+        #[arg(long, value_name = "URL", help = "Specify the release manifest URL")]
+        manifest_url: Option<String>,
+    },
+    #[command(about = "Generate frontend types from the Rust contracts")]
+    Bindings { output: PathBuf },
+    #[command(about = "Verify the stdio MCP connection and optionally run a read-only test task")]
+    McpCheck {
+        #[arg(long)]
+        cwd: Option<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
+    if matches!(cli.command, Action::Paths) {
+        println!(
+            "{}",
+            serde_json::json!({
+                "data_dir": std::path::absolute(data_dir)?,
+                "cli_path": std::env::current_exe()?,
+            })
+        );
+        return Ok(());
+    }
+    let command_name = match &cli.command {
+        Action::Serve => "serve",
+        Action::Paths => unreachable!(),
+        Action::Mcp { .. } => "mcp",
+        Action::Connect { .. } => "connect",
+        Action::Doctor => "doctor",
+        Action::Settings { .. } => "settings",
+        Action::Tasks => "tasks",
+        Action::Sessions { .. } => "sessions",
+        Action::Session { .. } => "session",
+        Action::Start { .. } => "start",
+        Action::Resume { .. } => "resume",
+        Action::Status { .. } => "status",
+        Action::Wait { .. } => "wait",
+        Action::Cancel { .. } => "cancel",
+        Action::Stop => "stop",
+        Action::Update {
+            manifest_url,
+            apply,
+            restart,
+            ..
+        } => {
+            let executable = std::env::current_exe()?;
+            let result = if *apply {
+                apply_cli_update(env!("CARGO_PKG_VERSION"), manifest_url.as_deref()).await
+            } else {
+                check_for_updates(
+                    env!("CARGO_PKG_VERSION"),
+                    manifest_url.as_deref(),
+                    UpdateTarget::Cli,
+                )
+                .await
+            }
+            .map_err(|error| anyhow::anyhow!(error.message))?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            if *apply && result.update_available {
+                restart_updated_service(&data_dir, &executable, *restart).await;
+            }
+            return Ok(());
+        }
+        Action::Bindings { .. } => "bindings",
+        Action::McpCheck { .. } => "mcp-check",
+    };
+    run(data_dir.clone(), cli.command).await.inspect_err(|_| {
+        let _ = app_log::append(
+            &data_dir,
+            ServiceLogLevel::Error,
+            "cli",
+            "Command failed",
+            Some(command_name),
+        );
+    })
+}
+
+async fn restart_updated_service(
+    data_dir: &std::path::Path,
+    executable: &std::path::Path,
+    restart: bool,
+) {
+    let result = async {
+        let client = match ServiceClient::discover(data_dir).await {
+            Ok(client) => client,
+            Err(error) if error.code == "service_unavailable" => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let health = client.health().await?;
+        if !restart || health.active_tasks > 0 {
+            eprintln!("CLI updated. Restart the background service when its active tasks finish: pivor stop, then pivor doctor");
+            return Ok(());
+        }
+        client.stop_service(&StopServiceRequest { instance_id: health.instance_id.clone(), active_task_ids: Vec::new() }).await?;
+        pivor_client::wait_for_service_stop(data_dir, &health.instance_id).await?;
+        ensure_service(data_dir, executable).await?;
+        eprintln!("Background service restarted with the updated CLI");
+        Ok::<(), ApiError>(())
+    }.await;
+    if let Err(error) = result {
+        eprintln!(
+            "CLI updated, but the background service was not restarted: {}. Restart it manually when safe",
+            error.message
+        );
+    }
+}
+
+async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
+    match action {
+        Action::Serve => pivor_service::serve(data_dir).await?,
+        Action::Connect {
+            scan,
+            client,
+            replace,
+            check,
+        } => {
+            connect(&data_dir, scan, client, replace, check).await?;
+        }
+        Action::Bindings { output } => {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(output, pivor_core::typescript_bindings())?;
+        }
+        Action::Mcp { client: source } => {
+            let client = ensure_service(&data_dir, &std::env::current_exe()?).await?;
+            let service =
+                pivor_service::mcp::PivorMcp::new(pivor_service::mcp::Backend::Remote(client))
+                    .with_client(
+                        source
+                            .map(|value| serde_json::from_value(serde_json::Value::String(value)))
+                            .transpose()?,
+                    )
+                    .serve(rmcp::transport::stdio())
+                    .await?;
+            service.waiting().await?;
+        }
+        Action::McpCheck { cwd } => {
+            use rmcp::model::CallToolRequestParams;
+            let mut command = tokio::process::Command::new(std::env::current_exe()?);
+            command.arg("--data-dir").arg(&data_dir).arg("mcp");
+            command.env("PIVOR_MCP_DIAGNOSTIC", "1");
+            command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            let mut child = command.spawn()?;
+            let service =
+                ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
+                    .await?;
+            let tools = service.list_tools(Default::default()).await?;
+            anyhow::ensure!(
+                tools_match_contract(&tools.tools),
+                "The MCP tool list does not match the current contract"
+            );
+            println!("{}", serde_json::to_string_pretty(&tools)?);
+            let agents = service
+                .call_tool(CallToolRequestParams::new("cli_list"))
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&agents)?);
+            if let Some(cwd) = cwd {
+                let started = service.call_tool(CallToolRequestParams::new("task_start").with_arguments(serde_json::json!({"cli_id":"codex","cwd":cwd,"prompt":"Reply with PIVOR_READY only. Do not call any tools.","timeout_secs":60,"idempotency_key":format!("mcp-check-{}", std::process::id())}).as_object().unwrap().clone())).await?;
+                println!("{}", serde_json::to_string_pretty(&started)?);
+                anyhow::ensure!(
+                    started.is_error != Some(true),
+                    "MCP failed to create the task"
+                );
+                if let Some(id) = started
+                    .structured_content
+                    .as_ref()
+                    .and_then(|value| value["id"].as_str())
+                {
+                    loop {
+                        let result = service
+                            .call_tool(
+                                CallToolRequestParams::new("task_wait").with_arguments(
+                                    serde_json::json!({"task_id":id,"timeout_secs":20})
+                                        .as_object()
+                                        .unwrap()
+                                        .clone(),
+                                ),
+                            )
+                            .await?;
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                        if result
+                            .structured_content
+                            .as_ref()
+                            .and_then(|value| value["state"].as_str())
+                            .is_some_and(|state| {
+                                !matches!(state, "queued" | "starting" | "running" | "cancelling")
+                            })
+                        {
+                            anyhow::ensure!(
+                                result
+                                    .structured_content
+                                    .as_ref()
+                                    .is_some_and(|value| value["state"] == "succeeded"),
+                                "The MCP test task failed. See the result above"
+                            );
+                            break;
+                        }
+                    }
+                } else {
+                    anyhow::bail!("MCP did not return a task ID");
+                }
+            }
+            service.cancel().await?;
+            child.wait().await?;
+        }
+        action => {
+            let client = ServiceClient::discover(&data_dir).await?;
+            let value = match action {
+                Action::Doctor => {
+                    serde_json::json!({ "health":client.health().await?, "agents":client.agents().await?, "connections":client.connections().await?, "connection_history":client.connection_history().await? })
+                }
+                Action::Settings { file } => serde_json::to_value(if let Some(file) = file {
+                    client
+                        .save_settings(&serde_json::from_slice::<Settings>(&std::fs::read(file)?)?)
+                        .await?
+                } else {
+                    client.settings().await?
+                })?,
+                Action::Tasks => serde_json::to_value(client.tasks().await?)?,
+                Action::Sessions {
+                    cwd,
+                    agent,
+                    query,
+                    cursor,
+                    limit,
+                } => serde_json::to_value(
+                    client
+                        .sessions(&ListSessionsRequest {
+                            cwd,
+                            cli_id: agent
+                                .map(|value| {
+                                    serde_json::from_value(serde_json::Value::String(value))
+                                })
+                                .transpose()?,
+                            query,
+                            cursor,
+                            limit,
+                        })
+                        .await?,
+                )?,
+                Action::Session { id, cursor, limit } => serde_json::to_value(
+                    client
+                        .session(&GetSessionRequest {
+                            session_id: id,
+                            cursor,
+                            limit,
+                        })
+                        .await?,
+                )?,
+                Action::Start { file } => serde_json::to_value(
+                    client
+                        .start(&serde_json::from_slice::<StartTaskRequest>(
+                            &std::fs::read(file)?,
+                        )?)
+                        .await?,
+                )?,
+                Action::Resume { file } => serde_json::to_value(
+                    client
+                        .resume(&serde_json::from_slice::<ResumeTaskRequest>(
+                            &std::fs::read(file)?,
+                        )?)
+                        .await?,
+                )?,
+                Action::Status { id } => serde_json::to_value(client.task(&id).await?)?,
+                Action::Wait { id } => serde_json::to_value(
+                    client
+                        .wait(&WaitTaskRequest {
+                            task_id: id,
+                            timeout_secs: Some(20),
+                        })
+                        .await?,
+                )?,
+                Action::Cancel { id } => serde_json::to_value(client.cancel(&id).await?)?,
+                Action::Stop => client.shutdown().await?,
+                _ => unreachable!(),
+            };
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        }
+    }
+    Ok(())
+}
+
+async fn connect(
+    data_dir: &std::path::Path,
+    scan: bool,
+    selected: Option<String>,
+    replace: bool,
+    check: bool,
+) -> anyhow::Result<()> {
+    use std::io::{IsTerminal, Write};
+    let client = ensure_service(data_dir, &std::env::current_exe()?).await?;
+    let clients = client.connections().await?;
+    if scan {
+        anyhow::ensure!(
+            selected.is_none() && !replace,
+            "--scan cannot be used with --client or --replace"
+        );
+        println!("{}", serde_json::to_string_pretty(&clients)?);
+        return Ok(());
+    }
+    let target = if let Some(selected) = selected {
+        let id: CliId = serde_json::from_value(serde_json::Value::String(selected))?;
+        clients
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Client not found"))?
+    } else {
+        anyhow::ensure!(
+            std::io::stdin().is_terminal(),
+            "Use --scan or --client <client> in non-interactive mode"
+        );
+        for (index, item) in clients.iter().enumerate() {
+            println!(
+                "{}: {} | {}\n   {}",
+                index + 1,
+                item.id.executable(),
+                item.detail,
+                item.config_path
+            );
+            for check in &item.items {
+                let state = match check.state {
+                    McpCheckItemState::Ready => "Ready",
+                    McpCheckItemState::Outdated => "Update available",
+                    McpCheckItemState::Conflict => "Conflict",
+                    McpCheckItemState::Missing => "Missing",
+                    McpCheckItemState::Invalid => "Invalid",
+                };
+                println!("   {} | {}: {}", check.label, state, check.detail);
+                if let Some(path) = &check.path {
+                    for line in path.lines() {
+                        println!("     {line}");
+                    }
+                }
+            }
+        }
+        print!("Enter a client number to install (press Enter to cancel):");
+        std::io::stdout().flush()?;
+        let mut input = String::new();
+        std::io::stdin().read_line(&mut input)?;
+        if input.trim().is_empty() {
+            return Ok(());
+        }
+        let index: usize = input
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Enter a number from the list"))?;
+        clients
+            .get(index.wrapping_sub(1))
+            .ok_or_else(|| anyhow::anyhow!("The number is not in the list"))?
+    };
+    if check {
+        let result = client
+            .check_mcp(&DiagnoseMcpRequest {
+                target_cli_id: target.id,
+                expected_revision: target.revision.clone(),
+            })
+            .await?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        anyhow::ensure!(
+            result
+                .diagnostics
+                .protocol
+                .is_some_and(|check| check.passed),
+            "MCP protocol check failed"
+        );
+        return Ok(());
+    }
+    let result = client
+        .install_mcp(&InstallMcpRequest {
+            target_cli_id: target.id,
+            expected_revision: target.revision.clone(),
+            replace,
+        })
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    eprintln!(
+        "Configuration verified. Reload MCP in the client or start a new session. The client connection has yet to be verified."
+    );
+    Ok(())
+}

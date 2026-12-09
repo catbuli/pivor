@@ -1,0 +1,498 @@
+export type CliId =
+  'codex' | 'antigravity' | 'zcode' | 'deepseek' | 'hermes' | 'claude'
+
+export type PermissionMode = 'read_only' | 'allow_edits'
+
+export type CodexSandboxConfig = {
+  network_access: boolean
+  writable_roots: Array<string>
+}
+
+export type CliConfig = {
+  id: CliId
+  enabled: boolean
+  executable: string
+  model: string | null
+  reasoning_effort: string | null
+  permission: PermissionMode
+  codex_sandbox: CodexSandboxConfig
+}
+
+export type Settings = {
+  revision: number
+  agents: Array<CliConfig>
+  max_concurrent_tasks: number
+  allow_concurrent_directory_writes: boolean
+  history_retention_days: number | null
+  notifications_enabled: boolean
+  restrict_workspaces: boolean
+  default_worktree: boolean
+  workspaces: Array<string>
+}
+
+export type CliCapabilities = {
+  structured_output: boolean
+  output_schema: boolean
+  cancellation: boolean
+  resume: boolean
+  interactive_approval: boolean
+  model_override: boolean
+  reasoning_override: boolean
+  reasoning_efforts: Array<string>
+}
+
+export type CliStatus = {
+  config: CliConfig
+  available: boolean
+  startup_verified: boolean
+  resolved_path: string | null
+  detail: string
+  capabilities: CliCapabilities
+}
+
+export type CliModelsRequest = { cli_id: CliId; refresh: boolean }
+
+export type DiscoverCliModelsRequest = {
+  cli_id: CliId
+  executable: string
+  refresh: boolean
+}
+
+export type CliModel = {
+  id: string
+  name: string
+  reasoning_efforts: Array<string>
+  default_reasoning_effort: string | null
+}
+
+export type CliModelCatalog = {
+  cli_id: CliId
+  models: Array<CliModel>
+  default_model: string | null
+  reasoning_efforts: Array<string>
+  model_override: boolean
+  reasoning_override: boolean
+  model_list_supported: boolean
+  detail: string
+}
+
+export type DiscoverExecutablesRequest = { cli_id: CliId; executable: string }
+
+export type ExecutableCandidate = {
+  path: string
+  startup_verified: boolean
+  detail: string
+}
+
+export type ExecutableCandidates = {
+  resolved_path: string | null
+  candidates: Array<ExecutableCandidate>
+  truncated: boolean
+}
+
+export type McpCheckItemState =
+  'ready' | 'outdated' | 'conflict' | 'missing' | 'invalid'
+
+export type McpCheckItem = {
+  id: string
+  label: string
+  state: McpCheckItemState
+  path: string | null
+  detail: string
+}
+
+export type McpClientStatus = {
+  id: CliId
+  detected: boolean
+  executable: string | null
+  config_path: string
+  revision: string
+  state: string
+  detail: string
+  items: Array<McpCheckItem>
+  tracks_client: boolean
+  config_key: string | null
+  diagnostics: McpDiagnostics
+}
+
+export type McpDiagnostics = {
+  protocol: McpProtocolCheck | null
+  connection: McpConnectionRecord | null
+  task: TaskVerification | null
+}
+
+export type McpProtocolCheck = {
+  checked_at: string
+  passed: boolean
+  detail: string
+}
+
+export type McpConnectionEvent = {
+  client_id: CliId | null
+  client_name: string
+  client_version: string
+  transport: string
+  config_key: string | null
+}
+
+export type McpConnectionRecord = {
+  event: McpConnectionEvent
+  connected_at: string
+}
+
+export type TaskVerification = {
+  task_id: string
+  state: TaskState
+  finished_at: string
+  error: string | null
+}
+
+export type DiagnoseMcpRequest = {
+  target_cli_id: CliId
+  expected_revision: string
+}
+
+export type InstallMcpRequest = {
+  target_cli_id: CliId
+  expected_revision: string
+  replace: boolean
+}
+
+export type InstallMcpResult = {
+  client: McpClientStatus
+  changed: boolean
+  backup_path: string | null
+}
+
+export type TaskState =
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'cancelling'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+export type TaskStreamEvent = {
+  task_id: string
+  session_id: string
+  state: TaskState
+  updated_at: string
+  sequence: number | null
+}
+
+export type TaskDiffFile = {
+  path: string
+  status: string
+  additions: number
+  deletions: number
+}
+
+export type TaskDiffSummary = {
+  available: boolean
+  detail: string | null
+  branch: string | null
+  files: Array<TaskDiffFile>
+  diff: string
+  truncated: boolean
+}
+
+export type SessionWorktreeStatus = {
+  exists: boolean
+  branch: string | null
+  main_cwd: string
+  main_head: string
+  uncommitted_changes: boolean
+  ahead_commits: number | null
+  merge_command: string | null
+  merge_hint: string | null
+  cleanup_blocked: string | null
+  can_delete_branch: boolean
+}
+
+export type CleanupWorktreeRequest = {
+  force?: boolean
+  delete_branch?: boolean
+}
+
+export type StartTaskRequest = {
+  cli_id: CliId
+  cwd: string
+  worktree?: boolean | null
+  prompt: string
+  files?: Array<string> | null
+  output_schema?: Record<string, unknown> | null
+  idempotency_key: string | null
+  timeout_secs: number | null
+  model?: string | null
+  reasoning_effort?: string | null
+  permission?: PermissionMode | null
+  caller?: string | null
+}
+
+export type ResumeTaskRequest = {
+  task_id: string
+  prompt: string
+  files?: Array<string> | null
+  output_schema?: Record<string, unknown> | null
+  idempotency_key: string | null
+  timeout_secs: number | null
+  model?: string | null
+  reasoning_effort?: string | null
+  permission?: PermissionMode | null
+  caller?: string | null
+}
+
+export type TaskEvent = {
+  sequence: number
+  kind: string
+  text: string
+  occurred_at: string | null
+  steps: Array<ExecutionStep>
+}
+
+export type ExecutionStep = {
+  id: string | null
+  title: string
+  state: ExecutionStepState
+}
+
+export type ExecutionStepState =
+  'running' | 'completed' | 'failed' | 'information'
+
+export type TaskFailureSource = 'cli' | 'service'
+
+export type TaskFailureCategory =
+  | 'rate_limit'
+  | 'quota_exceeded'
+  | 'authentication'
+  | 'permission_denied'
+  | 'network'
+  | 'service_unavailable'
+  | 'timeout'
+  | 'process'
+  | 'protocol'
+  | 'interrupted'
+  | 'unknown'
+
+export type TaskFailure = {
+  source: TaskFailureSource
+  category: TaskFailureCategory
+  message: string
+  http_status: number | null
+  code: string | null
+}
+
+export type TaskRecord = {
+  id: string
+  session_id: string
+  parent_task_id: string | null
+  cli_id: CliId
+  caller?: string | null
+  cwd: string
+  worktree_path?: string | null
+  worktree_branch?: string | null
+  prompt: string
+  files?: Array<string> | null
+  model: string | null
+  reasoning_effort: string | null
+  state: TaskState
+  created_at: string
+  updated_at: string
+  started_at: string | null
+  finished_at: string | null
+  last_activity_at: string | null
+  queue_position: number | null
+  provider_session_id: string | null
+  output: string
+  output_offset?: number | null
+  output_total_bytes?: number | null
+  output_next_offset?: number | null
+  error: string | null
+  failure?: TaskFailure
+  exit_code: number | null
+  output_truncated: boolean
+  events: Array<TaskEvent>
+  wait_command?: string | null
+}
+
+export type ListSessionsRequest = {
+  cwd: string | null
+  cli_id: CliId | null
+  query: string | null
+  cursor: string | null
+  limit: number | null
+}
+
+export type GetSessionRequest = {
+  session_id: string
+  cursor: string | null
+  limit: number | null
+}
+
+export type SessionSummary = {
+  id: string
+  title: string
+  cli_id: CliId
+  cwd: string
+  created_at: string
+  updated_at: string
+  latest_task_id: string
+  state: TaskState
+  task_count: number
+  has_native_session: boolean
+}
+
+export type SessionList = {
+  sessions: Array<SessionSummary>
+  next_cursor: string | null
+}
+
+export type SessionTaskSummary = {
+  id: string
+  parent_task_id: string | null
+  prompt_preview: string
+  output_preview: string
+  state: TaskState
+  created_at: string
+  updated_at: string
+}
+
+export type SessionDetail = {
+  session: SessionSummary
+  tasks: Array<SessionTaskSummary>
+  next_cursor: string | null
+}
+
+export type TaskIdRequest = { task_id: string }
+
+export type TaskStatusRequest = {
+  task_id: string
+  after_sequence?: number | null
+}
+
+export type TaskResultRequest = {
+  task_id: string
+  offset?: number | null
+  limit?: number | null
+}
+
+export type TaskQuery = {
+  after_sequence: number | null
+  offset: number | null
+  limit: number | null
+}
+
+export type WaitTaskRequest = { task_id: string; timeout_secs: number | null }
+
+export type Health = {
+  api_version: number
+  version: string
+  instance_id: string
+  active_tasks: number
+  data_dir: string
+  started_at: string | null
+}
+
+export type UpdateCheckResult = {
+  current_version: string
+  configured: boolean
+  latest_version: string | null
+  update_available: boolean
+  notes: string | null
+  updater_available: boolean
+  tag: string | null
+  published_at: string | null
+  release_url: string | null
+  download_url: string | null
+  sha256: string | null
+  detail: string
+}
+
+export type DownloadUpdateRequest = { version: string }
+
+export type InstallUpdateRequest = {
+  version: string
+  cancel_active_tasks: boolean
+}
+
+export type UpdateInstallStage =
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'stopping_service'
+  | 'installing'
+  | 'restarting'
+
+export type UpdateInstallProgress = {
+  stage: UpdateInstallStage
+  downloaded_bytes: number
+  total_bytes: number | null
+}
+
+export type TaskActivitySummary = {
+  id: string
+  session_id: string
+  cli_id: CliId
+  caller?: string | null
+  is_resume: boolean
+  state: TaskState
+  updated_at: string
+  prompt_preview: string
+}
+
+export type ServiceStatus = {
+  health: Health
+  recent_tasks: Array<TaskActivitySummary>
+}
+
+export type StopServiceRequest = {
+  instance_id: string
+  active_task_ids: Array<string>
+}
+
+export type ServiceLogLevel = 'info' | 'warn' | 'error'
+
+export type ServiceLogEntry = {
+  id: number
+  timestamp: string
+  level: ServiceLogLevel
+  target: string
+  message: string
+  detail: string | null
+}
+
+export type HistoryUsage = {
+  task_count: number
+  session_count: number
+  database_bytes: number
+  log_bytes: number
+}
+
+export type PreviewHistoryCleanupRequest = { older_than_days: number }
+
+export type CleanupHistoryRequest = { before: string }
+
+export type HistoryCleanupPreview = {
+  before: string
+  task_count: number
+  session_count: number
+  skipped_worktree_sessions: number
+  log_count: number
+  log_bytes: number
+}
+
+export type HistoryCleanupResult = {
+  removed_tasks: number
+  removed_sessions: number
+  skipped_worktree_sessions: number
+  removed_logs: number
+  freed_log_bytes: number
+  failed_logs: number
+  log_scan_failed: boolean
+  database_compacted: boolean
+}
+
+export type ApiError = { code: string; message: string }

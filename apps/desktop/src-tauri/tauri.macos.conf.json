@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "icon": ["icons/icon-dev.png", "icons/icon-dev.icns"],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-",
+      "dmg": {
+        "windowSize": { "width": 640, "height": 400 },
+        "appPosition": { "x": 180, "y": 185 },
+        "applicationFolderPosition": { "x": 460, "y": 185 }
+      }
+    }
+  }
+}

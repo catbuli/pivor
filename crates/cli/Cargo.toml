@@ -1,0 +1,29 @@
+[package]
+name = "pivor-cli"
+version.workspace = true
+description = "CLI, stdio MCP bridge, and background service entry for Pivor"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pivor"
+path = "src/main.rs"
+
+[dependencies]
+pivor-core.workspace = true
+pivor-client.workspace = true
+pivor-service.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rmcp.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

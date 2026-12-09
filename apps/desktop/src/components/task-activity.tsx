@@ -1,0 +1,550 @@
+import { useI18n } from '@/i18n'
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from 'react'
+import { Activity, ArrowLeft, Search, Terminal, Monitor } from 'lucide-react'
+import { api } from '@/api'
+import type { SessionSummary, TaskRecord } from '@/bindings'
+import { EmptyState } from '@/components/shared/empty-state'
+import { PageHeader } from '@/components/shared/page-header'
+import { PageShell } from '@/components/shared/page-shell'
+import { TaskActivityFilters } from '@/components/task-activity-filters'
+import {
+  sessionRows,
+  type Filters,
+  type StatusFilter,
+} from '@/lib/session-rows'
+import {
+  HistoryFeedback,
+  HistoryPagination,
+  TaskCancelButton,
+  TaskListRow,
+  taskListTime,
+} from '@/components/task-history-parts'
+import { TaskSessionDetail } from '@/components/task-session-detail'
+import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { isTaskActive } from '@/lib/task-labels'
+import { useTaskQuery } from '@/lib/use-task-query'
+import { useNow } from '@/lib/use-now'
+import { cn } from '@/lib/utils'
+
+const emptyFilters: Filters = { cli_id: null, cwd: null, query: null }
+const firstPage = [null]
+const groupHeadingClass =
+  'sticky top-0 z-10 bg-background px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground'
+type Selection = { sessionId: string; taskId?: string; navigationKey?: number }
+export type TaskActivityHandle = { focusSearch: () => void }
+
+function DelegationPath() {
+  return (
+    <span
+      className="delegation-path mb-2 flex items-center gap-3"
+      aria-hidden="true"
+    >
+      <Monitor className="size-7" strokeWidth={1.5} />
+      <span className="path-link" />
+      <img
+        src="/favicon.svg"
+        className="size-9 shrink-0"
+        alt=""
+        draggable={false}
+      />
+      <span className="path-link" />
+      <Terminal className="size-7" strokeWidth={1.5} />
+    </span>
+  )
+}
+
+export function TaskActivity({
+  ref,
+  tasks,
+  taskError,
+  retryTasks,
+  refreshKey,
+  offline,
+  cancelling,
+  onCancel,
+  onConfigure,
+  openTask,
+  onOpenTaskHandled,
+  feedback,
+  refreshAction,
+}: {
+  ref?: Ref<TaskActivityHandle>
+  tasks: TaskRecord[] | null
+  taskError: string
+  retryTasks: () => void
+  refreshKey: number
+  offline: boolean
+  cancelling: string | null
+  onCancel: (task: TaskRecord) => Promise<void>
+  onConfigure: () => void
+  openTask: (Selection & { key: number }) | null
+  onOpenTaskHandled: (key: number) => void
+  feedback: ReactNode
+  refreshAction: ReactNode
+}) {
+  const { t } = useI18n()
+  const now = useNow()
+  const [filters, setFilters] = useState<Filters>(emptyFilters)
+  const [query, setQuery] = useState('')
+  const [composing, setComposing] = useState(false)
+  const [directoryOpen, setDirectoryOpen] = useState(false)
+  const [status, setStatus] = useState<StatusFilter>('all')
+  const [cursors, setCursors] = useState<(string | null)[]>(firstPage)
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [navigationSession, setNavigationSession] =
+    useState<SessionSummary | null>(null)
+  const [showDetail, setShowDetail] = useState(false)
+  const [workspace, setWorkspace] = useState(
+    () => window.matchMedia('(width >= 53.75rem)').matches,
+  )
+  const selectedRow = useRef<HTMLButtonElement | null>(null)
+  const listHeading = useRef<HTMLHeadingElement | null>(null)
+  const listScroll = useRef<HTMLDivElement | null>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const searchFrame = useRef<number | null>(null)
+
+  useEffect(() => {
+    const media = window.matchMedia('(width >= 53.75rem)')
+    const update = () => setWorkspace(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusSearch: () => {
+        setShowDetail(false)
+        setDirectoryOpen(false)
+        if (searchFrame.current !== null)
+          cancelAnimationFrame(searchFrame.current)
+        searchFrame.current = requestAnimationFrame(() => {
+          search.current?.focus()
+          search.current?.select()
+          searchFrame.current = null
+        })
+      },
+    }),
+    [],
+  )
+
+  useEffect(
+    () => () => {
+      if (searchFrame.current !== null)
+        cancelAnimationFrame(searchFrame.current)
+    },
+    [],
+  )
+  const cursor = cursors.at(-1) ?? null
+  const load = useCallback(
+    () => api.sessions({ ...filters, cursor, limit: 20 }),
+    [filters, cursor],
+  )
+  const {
+    value: history,
+    error,
+    loading,
+    retry,
+  } = useTaskQuery(load, refreshKey, 'all')
+  const activeTurns = (tasks ?? [])
+    .filter((task) => task.parent_task_id && isTaskActive(task.state))
+    .map((task) => `${task.session_id}:${task.id}`)
+    .sort()
+    .join(',')
+  const loadActiveSessions = useCallback(async () => {
+    const ids = activeTurns.split(',').filter(Boolean)
+    const results = await Promise.allSettled(
+      ids.map((entry) =>
+        api.session({
+          session_id: entry.split(':')[0],
+          cursor: null,
+          limit: 1,
+        }),
+      ),
+    )
+    return results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
+    )
+  }, [activeTurns])
+  const activeDetails = useTaskQuery(loadActiveSessions, refreshKey, 'manual')
+  const { activeRows, historyRows, hasFilters, summaryFor } = sessionRows(
+    tasks ?? [],
+    history?.sessions ?? [],
+    activeDetails.value ?? [],
+    filters,
+    navigationSession,
+  )
+  const showActive = !tasks || !!taskError || activeRows.length > 0
+  const showHistory =
+    status === 'all' &&
+    (!history ||
+      !!error ||
+      historyRows.length > 0 ||
+      !!history.next_cursor ||
+      !!cursor)
+  const queryValue = query.trim() || null
+  const hasReset = hasFilters || !!query || status !== 'all'
+  const defaultSessionId =
+    activeRows[0]?.session_id ??
+    (status === 'all' && (tasks || taskError) ? historyRows[0]?.id : undefined)
+  const defaultTaskId = activeRows[0]?.id
+  const empty =
+    tasks &&
+    !taskError &&
+    !(filters.query && activeTurns && activeDetails.loading) &&
+    !activeRows.length &&
+    (status === 'active' ||
+      (history &&
+        !error &&
+        !historyRows.length &&
+        !history.next_cursor &&
+        !cursor)) &&
+    !openTask &&
+    !selection?.navigationKey
+  const current =
+    selection ??
+    (defaultSessionId
+      ? {
+          sessionId: defaultSessionId,
+          taskId: defaultTaskId,
+        }
+      : null)
+
+  useEffect(() => {
+    if (!selection && !openTask && defaultSessionId)
+      setSelection({ sessionId: defaultSessionId, taskId: defaultTaskId })
+  }, [selection, openTask, defaultSessionId, defaultTaskId])
+
+  const clearSelection = useCallback(() => {
+    setSelection(null)
+    setNavigationSession(null)
+    setShowDetail(false)
+  }, [])
+
+  const applyFilters = useCallback(
+    (patch: Partial<Filters>) => {
+      setFilters((current) => ({ ...current, ...patch }))
+      setCursors(firstPage)
+      clearSelection()
+    },
+    [clearSelection],
+  )
+
+  useEffect(() => {
+    if (composing || queryValue === filters.query || openTask) return
+    const timer = window.setTimeout(
+      () => applyFilters({ query: queryValue }),
+      250,
+    )
+    return () => window.clearTimeout(timer)
+  }, [composing, queryValue, filters.query, openTask, applyFilters])
+
+  useEffect(() => {
+    if (!openTask) return
+    setQuery('')
+    setFilters(emptyFilters)
+    setCursors(firstPage)
+    setStatus('all')
+    setDirectoryOpen(false)
+    setNavigationSession(null)
+    selectedRow.current = null
+    setSelection({
+      sessionId: openTask.sessionId,
+      taskId: openTask.taskId,
+      navigationKey: openTask.key,
+    })
+    setShowDetail(true)
+    onOpenTaskHandled(openTask.key)
+  }, [openTask, onOpenTaskHandled])
+
+  useEffect(() => {
+    if (listScroll.current) listScroll.current.scrollTop = 0
+  }, [filters, cursor, status])
+
+  const back = () => {
+    setShowDetail(false)
+    requestAnimationFrame(() => {
+      const button = selectedRow.current?.isConnected
+        ? selectedRow.current
+        : listScroll.current?.querySelector<HTMLButtonElement>(
+            '[aria-current=true]',
+          )
+      const target = button ?? listHeading.current
+      target?.focus()
+    })
+  }
+
+  const reset = () => {
+    setStatus('all')
+    setQuery('')
+    applyFilters(emptyFilters)
+  }
+
+  const select = (next: Selection, button: HTMLButtonElement) => {
+    selectedRow.current = button
+    if (next.sessionId !== navigationSession?.id) setNavigationSession(null)
+    setSelection(next)
+    setShowDetail(true)
+  }
+
+  const showRow = (row: SessionSummary | TaskRecord) => {
+    const task = 'session_id' in row ? row : undefined
+    const session = 'session_id' in row ? summaryFor(row) : row
+    const id = task?.session_id ?? row.id
+    return (
+      <li key={id}>
+        <TaskListRow
+          agent={row.cli_id}
+          title={'prompt' in row ? (session?.title ?? row.prompt) : row.title}
+          state={row.state}
+          cwd={row.cwd}
+          time={taskListTime(row.updated_at, now, task)}
+          metadata={
+            session && session.task_count > 1
+              ? t('history.turnCount', { count: session.task_count })
+              : undefined
+          }
+          selected={id === current?.sessionId}
+          onOpen={(button) =>
+            select({ sessionId: id, taskId: task?.id }, button)
+          }
+          action={
+            task && (
+              <TaskCancelButton
+                task={task}
+                offline={offline}
+                cancelling={cancelling}
+                onCancel={onCancel}
+                compact
+              />
+            )
+          }
+        />
+      </li>
+    )
+  }
+
+  const filterControls = (
+    <TaskActivityFilters
+      searchRef={search}
+      filters={filters}
+      query={query}
+      setQuery={setQuery}
+      setComposing={setComposing}
+      status={status}
+      setStatus={(next) => {
+        setStatus(next)
+        clearSelection()
+      }}
+      activeCount={activeRows.length}
+      directoryOpen={directoryOpen}
+      setDirectoryOpen={setDirectoryOpen}
+      applyFilters={applyFilters}
+      showDetail={showDetail && !empty}
+      reset={reset}
+    />
+  )
+
+  return (
+    <PageShell variant="workspace" data-window-workspace="">
+      <PageHeader
+        title={t('nav.taskHistory')}
+        left={
+          !workspace &&
+          showDetail &&
+          !empty && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              data-tauri-drag-region="false"
+              onClick={back}
+              title={t('session.backToList')}
+              aria-label={t('session.backToList')}
+            >
+              <ArrowLeft />
+            </Button>
+          )
+        }
+        actions={refreshAction}
+        className="gap-x-4 px-4 lg:px-5"
+      >
+        {filterControls}
+      </PageHeader>
+      {feedback && (
+        <div className="max-h-1/3 shrink-0 space-y-2 overflow-y-auto border-b border-border px-4 py-2">
+          {feedback}
+        </div>
+      )}
+      {empty ? (
+        <ScrollArea
+          className="min-h-0 flex-1"
+          viewportClassName="grid grid-cols-1 items-center pb-14"
+        >
+          <EmptyState
+            className="mx-auto max-w-md border-0"
+            variant="panel"
+            title={
+              hasFilters
+                ? t('history.noMatches')
+                : status === 'active'
+                  ? t('history.noActiveTasks')
+                  : t('history.empty')
+            }
+            description={!hasReset ? t('history.firstTask') : undefined}
+            icon={
+              !hasReset ? (
+                <DelegationPath />
+              ) : hasFilters ? (
+                <Search className="size-6" />
+              ) : (
+                <Activity className="size-6" />
+              )
+            }
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant={hasReset ? 'outline' : 'default'}
+                onClick={hasReset ? reset : onConfigure}
+              >
+                {hasReset ? t('filters.reset') : t('history.configureAgents')}
+              </Button>
+            }
+          />
+        </ScrollArea>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <section
+            aria-label={t('history.sessionList')}
+            className={cn(
+              'flex min-h-0 w-76 shrink-0 flex-col border-r border-border bg-background max-workspace:w-full max-workspace:border-r-0 xl:w-84',
+              showDetail && 'max-workspace:hidden',
+            )}
+          >
+            <ScrollArea
+              viewportRef={listScroll}
+              className="min-h-0 flex-1"
+              viewportClassName="scroll-pt-10"
+            >
+              {showActive && (
+                <div>
+                  <h2
+                    ref={listHeading}
+                    tabIndex={-1}
+                    className={groupHeadingClass}
+                  >
+                    {tasks
+                      ? t('history.active', { count: activeRows.length })
+                      : t('dashboard.activeTasks')}
+                  </h2>
+                  {(!tasks || taskError) && (
+                    <div className="px-4 py-2">
+                      <HistoryFeedback
+                        loading={!taskError}
+                        error={taskError}
+                        label={t('dashboard.activeTasks')}
+                        onRetry={retryTasks}
+                      />
+                    </div>
+                  )}
+                  {!!activeRows.length && (
+                    <ul className="space-y-1 px-2 pb-2">
+                      {activeRows.map(showRow)}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {showHistory && (
+                <div>
+                  <h2
+                    ref={showActive ? undefined : listHeading}
+                    tabIndex={-1}
+                    className={groupHeadingClass}
+                  >
+                    {t('history.pastSessions')}
+                  </h2>
+                  {((loading && !history) || error) && (
+                    <div className="px-4 py-2">
+                      <HistoryFeedback
+                        loading={loading && !history}
+                        error={error}
+                        label={t('history.sessions')}
+                        onRetry={retry}
+                      />
+                    </div>
+                  )}
+                  {!!historyRows.length && (
+                    <ul className="space-y-1 px-2 pb-2">
+                      {historyRows.map(showRow)}
+                    </ul>
+                  )}
+                  {tasks && history && !historyRows.length && !error && (
+                    <EmptyState title={t('history.noPastSessions')} />
+                  )}
+                </div>
+              )}
+            </ScrollArea>
+            {status === 'all' &&
+              (cursors.length > 1 || history?.next_cursor) && (
+                <div className="flex shrink-0 justify-center border-t border-border py-2">
+                  <HistoryPagination
+                    page={cursors.length - 1}
+                    nextCursor={history?.next_cursor ?? null}
+                    loading={loading}
+                    label={t('history.sessions')}
+                    onPrevious={() => {
+                      clearSelection()
+                      setCursors((value) => value.slice(0, -1))
+                    }}
+                    onNext={() => {
+                      if (!history?.next_cursor) return
+                      clearSelection()
+                      setCursors((value) => [...value, history.next_cursor])
+                    }}
+                  />
+                </div>
+              )}
+          </section>
+          <div
+            className={cn(
+              'min-h-0 min-w-0 flex-1 bg-surface',
+              !showDetail && 'max-workspace:hidden',
+            )}
+          >
+            {current && (workspace || showDetail) ? (
+              <TaskSessionDetail
+                key={`${current.sessionId}:${current.taskId ?? ''}:${current.navigationKey ?? ''}`}
+                sessionId={current.sessionId}
+                initialTaskId={current.taskId}
+                focusDetail={showDetail}
+                focusNavigation={current.navigationKey !== undefined}
+                refreshKey={refreshKey}
+                offline={offline}
+                cancelling={cancelling}
+                onCancel={onCancel}
+                onSession={
+                  current.navigationKey !== undefined
+                    ? setNavigationSession
+                    : undefined
+                }
+              />
+            ) : (
+              <EmptyState title={t('history.selectSession')} className="p-5" />
+            )}
+          </div>
+        </div>
+      )}
+    </PageShell>
+  )
+}

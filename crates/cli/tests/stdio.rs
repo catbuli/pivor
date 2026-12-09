@@ -1,0 +1,328 @@
+use pivor_client::ServiceClient;
+use pivor_service::mcp::tools_match_contract;
+use rmcp::{ServiceExt, model::CallToolRequestParams};
+
+#[tokio::test]
+async fn initialize_without_initialized_notification_is_not_connection_evidence() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let directory = tempfile::tempdir().unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
+        .arg("--data-dir")
+        .arg(directory.path())
+        .arg("mcp")
+        .env_remove("PIVOR_PARENT_TASK_ID")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"unfinished-client\",\"version\":\"1\"}}}\n").await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        output.read_line(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&response)
+            .unwrap()
+            .get("result")
+            .is_some()
+    );
+    drop(input);
+    child.wait().await.unwrap();
+    let client = ServiceClient::discover(directory.path()).await.unwrap();
+    assert!(client.connection_history().await.unwrap().is_empty());
+    client.shutdown().await.unwrap();
+    for _ in 0..100 {
+        if !directory.path().join("runtime.json").exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("service did not shut down")
+}
+
+#[tokio::test]
+async fn stdio_bridge_autostarts_shared_service_and_disconnect_keeps_it_alive() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"));
+    command
+        .arg("--data-dir")
+        .arg(directory.path())
+        .arg("mcp")
+        .env_remove("PIVOR_PARENT_TASK_ID")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().unwrap();
+    let service =
+        ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
+            .await
+            .unwrap();
+    let tools = service.list_tools(Default::default()).await.unwrap().tools;
+    assert!(tools_match_contract(&tools));
+    for name in ["task_start", "cli_models", "session_list"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        assert!(tool.input_schema["properties"]["cli_id"].is_object());
+        assert!(tool.input_schema["properties"].get("agent_id").is_none());
+    }
+    for name in ["task_start", "task_resume"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        assert!(tool.input_schema["properties"]["reasoning_effort"].is_object());
+        assert!(tool.input_schema["properties"]["files"].is_object());
+        assert!(tool.input_schema["properties"]["output_schema"].is_object());
+    }
+    let result = service
+        .call_tool(CallToolRequestParams::new("cli_list"))
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    let agents: Vec<pivor_core::CliStatus> =
+        serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+    assert!(agents[0].capabilities.reasoning_override);
+    assert!(agents[0].capabilities.reasoning_efforts.is_empty());
+    let sessions = service
+        .call_tool(CallToolRequestParams::new("session_list").with_arguments(Default::default()))
+        .await
+        .unwrap();
+    assert_ne!(sessions.is_error, Some(true));
+    assert_eq!(
+        sessions.structured_content.unwrap()["sessions"],
+        serde_json::json!([])
+    );
+    let missing = service
+        .call_tool(
+            CallToolRequestParams::new("session_get").with_arguments(
+                serde_json::json!({"session_id":"missing"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.is_error, Some(true));
+    assert_eq!(
+        missing.structured_content.unwrap()["code"],
+        "session_not_found"
+    );
+    service.cancel().await.unwrap();
+    child.wait().await.unwrap();
+    let client = ServiceClient::discover(directory.path()).await.unwrap();
+    let history = client.connection_history().await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].event.client_id.is_none());
+    assert_eq!(history[0].event.transport, "stdio");
+    let listed = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
+        .arg("--data-dir")
+        .arg(directory.path())
+        .args(["sessions", "--limit", "1"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let listed: pivor_core::SessionList = serde_json::from_slice(&listed.stdout).unwrap();
+    assert!(listed.sessions.is_empty());
+    assert_eq!(
+        client.agents().await.unwrap().len(),
+        pivor_core::CliId::ALL.len()
+    );
+    client.shutdown().await.unwrap();
+    for _ in 0..100 {
+        if !directory.path().join("runtime.json").exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("service did not shut down")
+}
+
+#[tokio::test]
+async fn delegated_stdio_client_cannot_dispatch_recursively() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"));
+    command
+        .arg("--data-dir")
+        .arg(directory.path())
+        .arg("mcp")
+        .env("PIVOR_PARENT_TASK_ID", "parent-task")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().unwrap();
+    let service =
+        ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
+            .await
+            .unwrap();
+    for (name, arguments) in [
+        (
+            "task_start",
+            serde_json::json!({"cli_id":"codex","cwd":"/workspace","prompt":"test"}),
+        ),
+        (
+            "task_resume",
+            serde_json::json!({"task_id":"parent-task","prompt":"test"}),
+        ),
+    ] {
+        let result = service
+            .call_tool(
+                CallToolRequestParams::new(name)
+                    .with_arguments(arguments.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            result.structured_content.unwrap()["code"],
+            "nested_dispatch_denied"
+        );
+    }
+    service.cancel().await.unwrap();
+    child.wait().await.unwrap();
+    ServiceClient::discover(directory.path())
+        .await
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if !directory.path().join("runtime.json").exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("service did not shut down")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_bridge_delivers_progress_only_for_a_request_token() {
+    use pivor_core::{CliId, StartTaskRequest, TaskState};
+    use serde_json::{Value, json};
+    use std::{os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let fixture = directory.path().join("codex");
+    std::fs::write(
+        &fixture,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf '%s\n' 'codex fixture'
+    exit 0
+fi
+printf '%s\n' '{"type":"thread.started","thread_id":"stdio-fixture"}'
+sleep 0.5
+printf '%s\n' '{"type":"item.started","item":{"id":"stdio-step","type":"command_execution","command":"stdio fixture check"}}'
+sleep 0.6
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"ready"}}'
+printf '%s\n' '{"type":"turn.completed"}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let data = directory.path().join("data");
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("mcp")
+        .env_remove("PIVOR_PARENT_TASK_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = bridge.stdin.take().unwrap();
+    let mut output = BufReader::new(bridge.stdout.take().unwrap()).lines();
+    input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"stdio-progress\",\"version\":\"1\"}}}\n").await.unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), output.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let initialized: Value = serde_json::from_str(&response).unwrap();
+    assert!(initialized["result"]["capabilities"]["prompts"].is_object());
+    input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+
+    let client = ServiceClient::discover(&data).await.unwrap();
+    let mut settings = client.settings().await.unwrap();
+    settings.agents[0].executable = fixture.to_string_lossy().into_owned();
+    client.save_settings(&settings).await.unwrap();
+    let request: StartTaskRequest = serde_json::from_value(json!({
+        "cli_id": CliId::Codex, "cwd": workspace, "prompt":"stdio progress"
+    }))
+    .unwrap();
+    for (id, with_token) in [(2, true), (3, false)] {
+        let task = client.start(&request).await.unwrap();
+        let mut params =
+            json!({"name":"task_wait","arguments":{"task_id":task.id,"timeout_secs":5}});
+        if with_token {
+            params["_meta"] = json!({"progressToken":42});
+        }
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params});
+        input
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .unwrap();
+
+        let (response, progress) = tokio::time::timeout(Duration::from_secs(8), async {
+            let mut progress = Vec::new();
+            while let Some(line) = output.next_line().await.unwrap() {
+                let message: Value = serde_json::from_str(&line).unwrap();
+                if message["id"] == id {
+                    return (message, progress);
+                }
+                assert_eq!(message["method"], "notifications/progress");
+                assert_eq!(message["params"]["progressToken"], 42);
+                assert_eq!(
+                    message["params"]["progress"].as_f64(),
+                    Some((progress.len() + 1) as f64)
+                );
+                assert!(message["params"].get("total").is_none());
+                progress.push(message["params"]["message"].as_str().unwrap().to_owned());
+            }
+            panic!("bridge closed before returning task_wait")
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            response["result"]["structuredContent"]["state"],
+            json!(TaskState::Succeeded)
+        );
+        if with_token {
+            assert!(
+                progress
+                    .iter()
+                    .any(|message| message.contains("stdio fixture check"))
+            );
+            assert_eq!(progress.last().map(String::as_str), Some("Completed"));
+        } else {
+            assert!(progress.is_empty());
+        }
+    }
+    drop(input);
+    bridge.wait().await.unwrap();
+    client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while data.join("runtime.json").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

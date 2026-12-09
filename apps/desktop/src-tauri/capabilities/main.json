@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Lets the main window receive navigation and update progress events, change appearance, drag the title bar and double-click to maximize. Update installation uses the service-aware Rust command",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-theme",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

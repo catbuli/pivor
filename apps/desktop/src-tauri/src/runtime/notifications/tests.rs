@@ -1,0 +1,182 @@
+use super::*;
+use pivor_core::CliId;
+
+fn task(id: &str, state: TaskState, updated_at: &str) -> TaskActivitySummary {
+    TaskActivitySummary {
+        id: id.into(),
+        session_id: id.into(),
+        cli_id: CliId::Codex,
+        caller: None,
+        is_resume: false,
+        state,
+        updated_at: updated_at.into(),
+        prompt_preview: "fixture".into(),
+    }
+}
+
+#[test]
+fn notifications_skip_history_and_track_preexisting_active_tasks() {
+    let mut tracker = TaskTracker::default();
+    let old = task("old", TaskState::Succeeded, "1");
+    assert!(
+        tracker
+            .observe(&[old.clone(), task("running", TaskState::Running, "2")])
+            .is_empty()
+    );
+    let completed = [task("running", TaskState::Failed, "3")];
+    let notifications = tracker.observe(&completed);
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].0.id, "running");
+    assert_eq!(notifications[0].1, TaskNotification::Failed);
+    assert!(tracker.observe(&completed).is_empty());
+    assert!(tracker.observe(&[old]).is_empty());
+}
+
+#[test]
+fn notifications_report_start_and_completion_once() {
+    let mut tracker = TaskTracker::default();
+    assert!(tracker.observe(&[]).is_empty());
+    let queued = [task("new", TaskState::Queued, "1")];
+    let notifications = tracker.observe(&queued);
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].0.id, "new");
+    assert_eq!(notifications[0].1, TaskNotification::Started);
+    assert!(tracker.observe(&queued).is_empty());
+    assert!(
+        tracker
+            .observe(&[task("new", TaskState::Running, "2")])
+            .is_empty()
+    );
+    let completed = [task("new", TaskState::Succeeded, "3")];
+    let notifications = tracker.observe(&completed);
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].1, TaskNotification::Completed);
+    assert!(tracker.observe(&completed).is_empty());
+}
+
+#[test]
+fn notifications_report_resumption_once() {
+    let mut tracker = TaskTracker::default();
+    tracker.observe(&[]);
+    let mut resumed = task("resumed", TaskState::Queued, "1");
+    resumed.is_resume = true;
+    let tasks = [resumed];
+    let notifications = tracker.observe(&tasks);
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].1, TaskNotification::Resumed);
+    assert!(tracker.observe(&tasks).is_empty());
+}
+
+#[test]
+fn notifications_report_fast_tasks_only_at_completion() {
+    let mut tracker = TaskTracker::default();
+    tracker.observe(&[]);
+    let completed = [
+        task("fast", TaskState::Succeeded, "1"),
+        task("interrupted", TaskState::Interrupted, "1"),
+    ];
+    let notifications = tracker.observe(&completed);
+    assert_eq!(notifications.len(), 2);
+    assert_eq!(notifications[0].0.id, "fast");
+    assert_eq!(notifications[0].1, TaskNotification::Completed);
+    assert_eq!(notifications[1].0.id, "interrupted");
+    assert_eq!(notifications[1].1, TaskNotification::Interrupted);
+    assert!(tracker.observe(&completed).is_empty());
+    tracker.observe(&[]);
+    assert!(tracker.observe(&completed).is_empty());
+}
+
+#[test]
+fn notifications_skip_cancellation() {
+    let mut tracker = TaskTracker::default();
+    tracker.observe(&[task("running", TaskState::Running, "1")]);
+    let cancelled = [
+        task("running", TaskState::Cancelled, "2"),
+        task("fast", TaskState::Cancelled, "3"),
+    ];
+    assert!(tracker.observe(&cancelled).is_empty());
+    assert!(tracker.observe(&cancelled).is_empty());
+}
+
+#[test]
+fn notification_titles_use_the_selected_locale_and_optional_caller() {
+    let mut task = task("new", TaskState::Queued, "1");
+    task.cli_id = CliId::Deepseek;
+    let cases = [
+        (
+            TaskNotification::Started,
+            "notification.started",
+            "notification.startedWithCaller",
+        ),
+        (
+            TaskNotification::Resumed,
+            "notification.resumed",
+            "notification.resumedWithCaller",
+        ),
+        (
+            TaskNotification::Completed,
+            "notification.completed",
+            "notification.completedWithCaller",
+        ),
+        (
+            TaskNotification::Failed,
+            "notification.failed",
+            "notification.failedWithCaller",
+        ),
+        (
+            TaskNotification::Interrupted,
+            "notification.interrupted",
+            "notification.interruptedWithCaller",
+        ),
+    ];
+    for (notification, without_caller, with_caller) in cases {
+        for (caller, key) in [(" \t ", without_caller), (" Codex ", with_caller)] {
+            task.caller = Some(caller.into());
+            for locale in [Locale::En, Locale::ZhCn] {
+                let expected = locale
+                    .text(key)
+                    .replace("{{agent}}", "DeepSeek Harness")
+                    .replace("{{caller}}", "Codex");
+                assert_eq!(notification.title(locale, &task), expected);
+            }
+            assert_ne!(
+                notification.title(Locale::En, &task),
+                notification.title(Locale::ZhCn, &task)
+            );
+        }
+    }
+}
+
+#[test]
+fn blank_notification_previews_use_the_selected_locale() {
+    assert_eq!(
+        notification_body(Locale::En, " \n\t "),
+        "Click to view task details"
+    );
+    assert_eq!(
+        notification_body(Locale::ZhCn, ""),
+        Locale::ZhCn.text("notification.emptyPrompt")
+    );
+    assert_ne!(
+        notification_body(Locale::En, ""),
+        notification_body(Locale::ZhCn, "")
+    );
+}
+
+#[test]
+fn notification_body_normalizes_whitespace_and_limits_unicode_characters() {
+    assert_eq!(
+        notification_body(Locale::En, "  Fix\n\ttask\u{2003} details  "),
+        "Fix task details"
+    );
+    assert_eq!(
+        notification_body(Locale::En, &"é".repeat(60)),
+        "é".repeat(60)
+    );
+    let prefix = format!("Fix {}", "é".repeat(55));
+    let preview = format!(" \nFix\t\n{}  task ", "é".repeat(55));
+    assert_eq!(
+        notification_body(Locale::ZhCn, &preview),
+        format!("{prefix}…")
+    );
+}

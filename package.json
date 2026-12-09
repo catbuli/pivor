@@ -1,0 +1,42 @@
+{
+  "name": "pivor",
+  "private": true,
+  "description": "Local MCP server and desktop configuration app for dispatching tasks to coding Agent CLIs",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/catbuli/pivor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/catbuli/pivor.git"
+  },
+  "packageManager": "pnpm@10.19.0",
+  "scripts": {
+    "dev": "concurrently --kill-others --success first --names service,web,desktop \"pnpm run service\" \"pnpm run web\" \"pnpm run desktop\"",
+    "web": "pnpm --filter @pivor/desktop dev",
+    "build": "pnpm --filter @pivor/desktop build",
+    "check": "pnpm --filter @pivor/desktop check",
+    "desktop": "pnpm --filter @pivor/desktop tauri dev",
+    "service": "cargo run -p pivor-cli -- serve",
+    "bindings": "cargo run -p pivor-cli -- bindings apps/desktop/src/bindings.ts && pnpm exec prettier --write apps/desktop/src/bindings.ts",
+    "format": "pnpm exec prettier --write apps/desktop/src \"apps/desktop/vite.*.config.ts\" scripts",
+    "test:rust": "cargo test --workspace --features test-fixtures --locked",
+    "test:preview": "node --test apps/desktop/tests/preview-proxy.test.mjs",
+    "test:desktop": "node --test apps/desktop/tests/latest-request.test.mjs apps/desktop/tests/changelog-markdown.test.mjs apps/desktop/tests/client-updates.test.mjs apps/desktop/tests/desktop-state.test.mjs",
+    "test:release": "node --test scripts/tests/release-scripts.test.mjs",
+    "test:upstream": "node --test \"scripts/upstream-watch/*.test.mjs\"",
+    "test:agent": "cargo test -p pivor-cli --test real_agent --locked -- --ignored --nocapture",
+    "bundle": "node scripts/bundle.mjs",
+    "bundle:macos": "node scripts/install-macos.mjs --skip-install",
+    "install:macos": "node scripts/install-macos.mjs"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "0.9.12",
+    "concurrently": "^10.1.0",
+    "mdast-util-to-string": "4.0.0",
+    "prettier": "^3.8.0",
+    "remark-parse": "11.0.0",
+    "semver": "7.7.3",
+    "tsx": "4.21.0",
+    "unified": "11.0.5",
+    "unzipit": "2.1.1"
+  }
+}

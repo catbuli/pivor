@@ -1,0 +1,419 @@
+use super::*;
+
+#[tokio::test]
+async fn task_stream_requires_auth_and_delivers_states_and_output_events() {
+    let harness = Harness::new().await;
+    let discovery: Discovery = serde_json::from_slice(
+        &std::fs::read(harness.dir.path().join("data/runtime.json")).unwrap(),
+    )
+    .unwrap();
+    let response = reqwest::get(format!("{}/api/v1/tasks/stream", discovery.endpoint))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let client = harness.client.clone();
+    let (connected, ready) = tokio::sync::oneshot::channel();
+    let (updates, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::spawn(async move {
+        client
+            .watch_task_events(
+                || {
+                    connected.send(()).unwrap();
+                },
+                |event| {
+                    updates.send(event).unwrap();
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let task = harness
+        .client
+        .start(&harness.request("progress"))
+        .await
+        .unwrap();
+    let events = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut states = Vec::new();
+        let mut sequence = 0;
+        loop {
+            let event = events.recv().await.unwrap();
+            assert_eq!(event.task_id, task.id);
+            assert_eq!(event.session_id, task.session_id);
+            assert!(!event.updated_at.is_empty());
+            if let Some(next) = event.sequence {
+                assert!(next > sequence);
+                sequence = next;
+            } else {
+                states.push(event.state);
+            }
+            if event.state.is_terminal() {
+                return (states, sequence);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        events.0,
+        [
+            TaskState::Queued,
+            TaskState::Starting,
+            TaskState::Running,
+            TaskState::Succeeded
+        ]
+    );
+    assert!(events.1 > 0);
+    assert_eq!(
+        harness.client.task(&task.id).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    tokio::time::timeout(Duration::from_secs(5), harness.close())
+        .await
+        .unwrap();
+    listener.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn service_logs_exclude_task_prompt_output_and_events() {
+    let harness = Harness::new().await;
+    let secret = "service-log-private-fixture-content";
+    let prompt = format!("remember:{secret}");
+    let task = harness
+        .client
+        .start(&harness.request(&prompt))
+        .await
+        .unwrap();
+    let completed = harness.finished(&task.id).await;
+    assert_eq!(completed.prompt, prompt);
+    assert_eq!(completed.state, TaskState::Succeeded);
+    let continued = harness
+        .client
+        .resume(&harness.continuation(&task.id, "recall"))
+        .await
+        .unwrap();
+    let completed = harness.finished(&continued.id).await;
+    assert_eq!(completed.output, secret);
+    let data = harness.dir.path().join("data");
+    let raw_output =
+        std::fs::read_to_string(data.join("logs").join(format!("{}.jsonl", continued.id))).unwrap();
+    assert!(raw_output.contains(secret));
+    let log = std::fs::read_to_string(pivor_client::app_log::path(&data)).unwrap();
+    assert!(log.contains("[service/settings] Service settings saved"));
+    assert!(!log.contains(secret));
+    assert!(!log.contains("fixture ready"));
+    assert!(!log.contains("item.completed"));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn protocol_failures_preserve_provider_errors_when_the_cli_exits_nonzero() {
+    let harness = Harness::new().await;
+    let mut failures = Vec::new();
+    for (prompt, expected, category, status) in [
+        (
+            "provider-rate-limit",
+            "429 Too Many Requests",
+            TaskFailureCategory::RateLimit,
+            429,
+        ),
+        (
+            "provider-unavailable",
+            "503 Service Unavailable",
+            TaskFailureCategory::ServiceUnavailable,
+            503,
+        ),
+    ] {
+        let task = harness
+            .client
+            .start(&harness.request(prompt))
+            .await
+            .unwrap();
+        let result = harness.finished(&task.id).await;
+        assert_eq!(result.state, TaskState::Failed);
+        assert_eq!(result.exit_code, Some(1));
+        let failure = result.failure.as_ref().unwrap();
+        assert_eq!(failure.category, category);
+        assert_eq!(failure.http_status, Some(status));
+        assert_eq!(failure.source, TaskFailureSource::Cli);
+        assert!(failure.message.contains(expected));
+        let error = result.error.as_deref().unwrap();
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("exit code 1"), "{error}");
+        assert!(error.contains("Executable:"), "{error}");
+        assert!(
+            error.contains("Reading additional input from stdin"),
+            "{error}"
+        );
+        assert_eq!(
+            harness.client.task(&task.id).await.unwrap().error,
+            result.error
+        );
+        failures.push((
+            task.id,
+            result.error,
+            serde_json::to_value(result.failure).unwrap(),
+        ));
+    }
+    harness.client.shutdown().await.unwrap();
+    harness.server.await.unwrap().unwrap();
+    let data = harness.dir.path().join("data");
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    let harness = Harness {
+        client,
+        server,
+        ..harness
+    };
+    for (id, error, failure) in failures {
+        let task = harness.client.task(&id).await.unwrap();
+        assert_eq!(task.state, TaskState::Failed);
+        assert_eq!(task.error, error);
+        assert_eq!(serde_json::to_value(task.failure).unwrap(), failure);
+    }
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn cli_warnings_do_not_fail_tasks_but_damaged_output_cannot_report_success() {
+    let harness = Harness::new().await;
+    for id in CliId::ALL {
+        for prompt in ["runtime-warning", "oversized-protocol", "invalid-utf8"] {
+            let mut request = harness.request(prompt);
+            request.cli_id = id;
+            let task = harness.client.start(&request).await.unwrap();
+            let result = harness.finished(&task.id).await;
+            if prompt == "runtime-warning" {
+                assert_eq!(result.state, TaskState::Succeeded, "{id:?}: {result:?}");
+                assert!(result.error.is_none());
+                assert!(result.failure.is_none());
+                assert!(result.events.iter().any(|event| event.kind == "stderr"
+                    && event.text.contains("fixture runtime diagnostic")));
+            } else {
+                assert_eq!(
+                    result.state,
+                    if id == CliId::Hermes {
+                        TaskState::Interrupted
+                    } else {
+                        TaskState::Failed
+                    },
+                    "{id:?}: {result:?}"
+                );
+                let failure = result.failure.unwrap();
+                assert_eq!(failure.category, TaskFailureCategory::Protocol);
+                assert_eq!(failure.source, TaskFailureSource::Service);
+                assert!(
+                    result
+                        .error
+                        .unwrap()
+                        .contains(if prompt == "oversized-protocol" {
+                            "stdout line exceeds"
+                        } else {
+                            "invalid UTF-8"
+                        })
+                );
+            }
+        }
+    }
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn timeout_invalid_protocol_and_nonzero_are_not_success() {
+    let harness = Harness::new().await;
+    for prompt in ["sleep", "missing-end", "nonzero"] {
+        let mut request = harness.request(prompt);
+        request.timeout_secs = Some(1);
+        let task = harness.client.start(&request).await.unwrap();
+        let result = harness.finished(&task.id).await;
+        assert_eq!(result.state, TaskState::Failed);
+        assert!(result.error.is_some());
+        if prompt == "nonzero" {
+            assert_eq!(result.exit_code, Some(7));
+        }
+    }
+    for id in [CliId::Antigravity, CliId::Zcode, CliId::Deepseek] {
+        let mut request = harness.request("reported-failure");
+        request.cli_id = id;
+        let task = harness.client.start(&request).await.unwrap();
+        assert_eq!(harness.finished(&task.id).await.state, TaskState::Failed);
+    }
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn output_is_bounded_and_disconnect_does_not_cancel() {
+    let harness = Harness::new().await;
+    let temporary_client = ServiceClient::discover(&harness.dir.path().join("data"))
+        .await
+        .unwrap();
+    let task = temporary_client
+        .start(&harness.request("large"))
+        .await
+        .unwrap();
+    drop(temporary_client);
+    let result = harness.finished(&task.id).await;
+    assert_eq!(result.state, TaskState::Succeeded, "{result:?}");
+    assert!(result.output_truncated);
+    assert!(result.output.len() <= MAX_OUTPUT_BYTES);
+    assert_eq!(result.output_total_bytes, Some(MAX_LOG_BYTES as u64));
+    assert!(result.events.len() <= MAX_EVENTS);
+    assert!(
+        std::fs::metadata(
+            harness
+                .dir
+                .path()
+                .join(format!("data/logs/{}.jsonl", task.id))
+        )
+        .unwrap()
+        .len()
+            <= MAX_LOG_BYTES as u64
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn task_result_pages_and_task_status_filters_retained_events() {
+    let harness = Harness::new().await;
+    let task = harness
+        .client
+        .start(&harness.request("long-output"))
+        .await
+        .unwrap();
+    assert_eq!(harness.finished(&task.id).await.state, TaskState::Succeeded);
+    let mcp = harness.mcp().await;
+    let read_task = async |tool, arguments: serde_json::Value| -> TaskRecord {
+        let response = mcp
+            .call_tool(
+                CallToolRequestParams::new(tool)
+                    .with_arguments(arguments.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_ne!(response.is_error, Some(true));
+        serde_json::from_value(response.structured_content.unwrap()).unwrap()
+    };
+    let expected = format!("A{}■", "€✓".repeat(30_000));
+    let total = expected.len() as u64;
+    let initial = read_task("task_result", serde_json::json!({"task_id": task.id})).await;
+    assert_eq!(initial.output.len(), MAX_OUTPUT_BYTES);
+    assert!(initial.output_truncated);
+    assert_eq!(initial.output_offset, Some(0));
+    assert_eq!(initial.output_total_bytes, Some(total));
+    assert_eq!(initial.output_next_offset, Some(MAX_OUTPUT_BYTES as u64));
+
+    let mut combined = initial.output.clone();
+    let mut next = initial.output_next_offset;
+    while let Some(offset) = next {
+        let page = read_task(
+            "task_result",
+            serde_json::json!({"task_id": task.id, "offset": offset, "limit": MAX_OUTPUT_BYTES}),
+        )
+        .await;
+        assert_eq!(page.output_offset, Some(offset));
+        assert_eq!(page.output_total_bytes, Some(total));
+        assert!(!page.output.is_empty() && page.output.len() <= MAX_OUTPUT_BYTES);
+        combined.push_str(&page.output);
+        assert_eq!(page.output_truncated, page.output_next_offset.is_some());
+        assert_eq!(
+            page.output_next_offset,
+            (combined.len() < expected.len()).then_some(combined.len() as u64)
+        );
+        next = page.output_next_offset;
+    }
+    assert_eq!(combined.as_bytes(), expected.as_bytes());
+
+    let sequence = initial.events[0].sequence;
+    let status = read_task(
+        "task_status",
+        serde_json::json!({"task_id": task.id, "after_sequence": sequence}),
+    )
+    .await;
+    let expected_sequences: Vec<_> = initial.events[1..]
+        .iter()
+        .map(|event| event.sequence)
+        .collect();
+    assert!(!expected_sequences.is_empty());
+    assert_eq!(
+        status
+            .events
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        expected_sequences
+    );
+
+    let shifted = harness
+        .client
+        .task_view(
+            &task.id,
+            &TaskQuery {
+                after_sequence: initial.events.last().map(|event| event.sequence),
+                offset: Some(2),
+                limit: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(shifted.events.is_empty());
+    assert_eq!(shifted.output, "✓");
+    assert_eq!(shifted.output_offset, Some(4));
+    assert_eq!(shifted.output_next_offset, Some(7));
+
+    let exhausted = harness
+        .client
+        .task_view(
+            &task.id,
+            &TaskQuery {
+                offset: Some(u64::MAX),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(exhausted.output.is_empty());
+    assert_eq!(exhausted.output_offset, Some(total));
+    assert_eq!(exhausted.output_next_offset, None);
+    assert!(!exhausted.output_truncated);
+    for limit in [0, MAX_OUTPUT_BYTES as u32 + 1] {
+        let error = harness
+            .client
+            .task_view(
+                &task.id,
+                &TaskQuery {
+                    limit: Some(limit),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+    }
+
+    let output_file = harness
+        .dir
+        .path()
+        .join(format!("data/logs/{}.output.txt", task.id));
+    assert_eq!(std::fs::read(&output_file).unwrap(), expected.as_bytes());
+    std::fs::remove_file(output_file).unwrap();
+    let fallback = harness
+        .client
+        .task_view(
+            &task.id,
+            &TaskQuery {
+                offset: Some(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback.output, initial.output[1..]);
+    assert_eq!(fallback.output_total_bytes, Some(MAX_OUTPUT_BYTES as u64));
+    assert_eq!(fallback.output_next_offset, None);
+    mcp.cancel().await.unwrap();
+    harness.close().await;
+}

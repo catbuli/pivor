@@ -1,0 +1,301 @@
+import { useI18n } from '@/i18n'
+import type { ReactNode } from 'react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  CircleStop,
+  Folder,
+  LoaderCircle,
+  Terminal,
+} from 'lucide-react'
+import type { CliId, TaskRecord, TaskState } from '@/bindings'
+import { AgentLogo } from '@/components/agent-logo'
+import { StatusBadge, StatusDot } from '@/components/shared/status-badge'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { cliNames } from '@/lib/cli-labels'
+import {
+  relativeTaskTime,
+  pathName,
+  shortPath,
+  taskStateName,
+  taskStateTones,
+  taskTime,
+} from '@/lib/task-labels'
+import { elapsed } from '@/lib/task-progress'
+import { cn } from '@/lib/utils'
+
+export const taskTextClass =
+  'whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed tabular-nums select-text'
+
+export function CliDefaultBadge() {
+  const { t } = useI18n()
+  return (
+    <span className="flex h-5 w-fit max-w-full items-center gap-1 rounded-md bg-info-subtle px-1.5 text-xs leading-5 font-medium text-info select-text">
+      <Terminal aria-hidden="true" className="size-3 shrink-0" />
+      <span className="truncate">{t('round.cliDefault')}</span>
+    </span>
+  )
+}
+
+export function taskListTime(dateTime: string, now: number, task?: TaskRecord) {
+  const timing = task && elapsed(task, now)
+  return {
+    dateTime,
+    description: timing?.description ?? taskTime(dateTime),
+    label: timing?.label ?? relativeTaskTime(dateTime, now),
+  }
+}
+
+export function TaskListRow({
+  agent,
+  title,
+  state,
+  cwd,
+  time,
+  metadata,
+  action,
+  selected,
+  onOpen,
+}: {
+  agent: CliId
+  title: string
+  state: TaskState
+  cwd: string
+  time: ReturnType<typeof taskListTime>
+  metadata?: ReactNode
+  action?: ReactNode
+  selected?: boolean
+  onOpen: (button: HTMLButtonElement) => void
+}) {
+  const session = selected !== undefined
+  return (
+    <div
+      className={cn(
+        'relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-y-1 transition-interactive',
+        session ? 'rounded-lg px-2.5 py-2.5' : 'px-4 py-3',
+        action && 'gap-x-2',
+        selected
+          ? 'bg-selected ring-1 ring-brand/15 ring-inset'
+          : 'hover:bg-accent',
+      )}
+    >
+      <button
+        type="button"
+        className={cn(
+          'col-span-2 col-start-1 row-span-2 row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid grid-rows-subgrid items-center rounded-sm text-left focus-visible:-outline-offset-2',
+          session && 'before:absolute before:inset-0',
+        )}
+        aria-current={selected ? 'true' : undefined}
+        onClick={(event) => onOpen(event.currentTarget)}
+      >
+        <span className="col-span-2 row-start-1 flex min-w-0 items-start gap-2">
+          <AgentLogo agent={agent} size="sm" />
+          <span className="sr-only">{cliNames[agent]}: </span>
+          <span
+            className="relative line-clamp-2 min-w-0 flex-1 font-medium wrap-anywhere select-text"
+            title={title}
+          >
+            {title}
+          </span>
+          <time
+            className={cn(
+              'relative max-w-26 shrink-0 truncate text-xs tabular-nums',
+              selected ? 'text-foreground' : 'text-muted-foreground',
+            )}
+            dateTime={time.dateTime}
+            title={time.description}
+          >
+            {time.label}
+          </time>
+        </span>
+        <span
+          className={cn(
+            'col-start-1 row-start-2 flex min-h-6 min-w-0 items-center gap-2 pl-6.5 text-xs',
+            selected ? 'text-foreground' : 'text-muted-foreground',
+          )}
+        >
+          <StatusDot
+            tone={taskStateTones[state]}
+            className={cn(
+              session &&
+                (state === 'failed' || state === 'interrupted') &&
+                'text-danger',
+            )}
+          >
+            {taskStateName(state)}
+          </StatusDot>
+          {metadata && <span className="shrink-0">{metadata}</span>}
+          {session ? (
+            <span
+              className="relative inline-flex min-w-0 items-center gap-1"
+              title={cwd}
+            >
+              <Folder aria-hidden="true" className="size-3 shrink-0" />
+              <span className="truncate select-text">
+                {pathName(cwd) || cwd}
+              </span>
+            </span>
+          ) : (
+            <code className="min-w-0 truncate" title={cwd}>
+              {shortPath(cwd)}
+            </code>
+          )}
+        </span>
+      </button>
+      {action && (
+        <div className="relative col-start-2 row-start-2 flex">{action}</div>
+      )}
+    </div>
+  )
+}
+
+export function TaskStatus({ state }: { state: TaskState }) {
+  return (
+    <StatusBadge tone={taskStateTones[state]}>
+      {taskStateName(state)}
+    </StatusBadge>
+  )
+}
+
+export function TaskCancelButton({
+  task,
+  offline,
+  cancelling,
+  compact = false,
+  onCancel,
+}: {
+  task: TaskRecord
+  offline: boolean
+  cancelling: string | null
+  compact?: boolean
+  onCancel: (task: TaskRecord) => Promise<void>
+}) {
+  const { t } = useI18n()
+  const progress =
+    task.state === 'cancelling'
+      ? t('history.cancelling')
+      : cancelling === task.id
+        ? t('history.requesting')
+        : null
+  return (
+    <Button
+      type="button"
+      size={compact ? 'icon-xs' : 'sm'}
+      variant="ghost"
+      className="relative text-muted-foreground hover:bg-danger-subtle hover:text-danger aria-busy:opacity-100"
+      disabled={offline || !!cancelling || task.state === 'cancelling'}
+      aria-busy={!!progress}
+      aria-label={
+        progress ?? t('history.cancelWithPrompt', { prompt: task.prompt })
+      }
+      title={progress ?? t('history.cancelTask')}
+      onClick={() => void onCancel(task)}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'inline-flex items-center gap-1',
+          progress && 'invisible',
+        )}
+      >
+        <CircleStop className="size-4 [&_rect]:fill-current" />
+        {!compact && t('common.cancel')}
+      </span>
+      {progress && (
+        <LoaderCircle aria-hidden="true" className="absolute size-4 spin" />
+      )}
+    </Button>
+  )
+}
+
+export function HistoryFeedback({
+  loading,
+  error,
+  label,
+  onRetry,
+}: {
+  loading: boolean
+  error: string
+  label: string
+  onRetry: () => void
+}) {
+  const { t } = useI18n()
+  if (error) {
+    return (
+      <Alert
+        variant="destructive"
+        className="flex items-start justify-between gap-2"
+      >
+        <div className="min-w-0 wrap-anywhere">
+          <AlertTitle>{t('history.loadFailed', { label })}</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={onRetry}
+          disabled={loading}
+        >
+          {t('common.retry')}
+        </Button>
+      </Alert>
+    )
+  }
+
+  return loading ? (
+    <p className="text-xs text-muted-foreground" role="status">
+      {t('history.loading', { label })}
+    </p>
+  ) : null
+}
+
+export function HistoryPagination({
+  page,
+  nextCursor,
+  loading,
+  label,
+  onPrevious,
+  onNext,
+}: {
+  page: number
+  nextCursor: string | null
+  loading: boolean
+  label: string
+  onPrevious: () => void
+  onNext: () => void
+}) {
+  const { t } = useI18n()
+  if (page === 0 && !nextCursor) return null
+  return (
+    <nav
+      className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground tabular-nums"
+      aria-label={t('history.pagination', { label })}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={loading || page === 0}
+        onClick={onPrevious}
+        aria-label={t('history.previousPage', { label })}
+        title={t('history.previousPage', { label })}
+      >
+        <ChevronLeft />
+      </Button>
+      <span>{t('history.page', { page: page + 1 })}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={loading || !nextCursor}
+        onClick={onNext}
+        aria-label={t('history.nextPage', { label })}
+        title={t('history.nextPage', { label })}
+      >
+        <ChevronRight />
+      </Button>
+    </nav>
+  )
+}

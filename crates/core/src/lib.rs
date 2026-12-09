@@ -1,0 +1,115 @@
+mod clis;
+mod connections;
+mod service;
+mod sessions;
+mod tasks;
+
+pub use clis::*;
+pub use connections::*;
+pub use service::*;
+pub use sessions::*;
+pub use tasks::*;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub const API_VERSION: u32 = 2;
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_EVENTS: usize = 200;
+pub const MAX_CONCURRENT_TASKS: u32 = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error, JsonSchema, TS)]
+#[error("{message}")]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+pub fn typescript_bindings() -> String {
+    [
+        CliId::decl(),
+        PermissionMode::decl(),
+        CodexSandboxConfig::decl(),
+        CliConfig::decl(),
+        Settings::decl(),
+        CliCapabilities::decl(),
+        CliStatus::decl(),
+        CliModelsRequest::decl(),
+        DiscoverCliModelsRequest::decl(),
+        CliModel::decl(),
+        CliModelCatalog::decl(),
+        DiscoverExecutablesRequest::decl(),
+        ExecutableCandidate::decl(),
+        ExecutableCandidates::decl(),
+        McpCheckItemState::decl(),
+        McpCheckItem::decl(),
+        McpClientStatus::decl(),
+        McpDiagnostics::decl(),
+        McpProtocolCheck::decl(),
+        McpConnectionEvent::decl(),
+        McpConnectionRecord::decl(),
+        TaskVerification::decl(),
+        DiagnoseMcpRequest::decl(),
+        InstallMcpRequest::decl(),
+        InstallMcpResult::decl(),
+        TaskState::decl(),
+        TaskStreamEvent::decl(),
+        TaskDiffFile::decl(),
+        TaskDiffSummary::decl(),
+        SessionWorktreeStatus::decl(),
+        CleanupWorktreeRequest::decl(),
+        StartTaskRequest::decl(),
+        ResumeTaskRequest::decl(),
+        TaskEvent::decl(),
+        ExecutionStep::decl(),
+        ExecutionStepState::decl(),
+        TaskFailureSource::decl(),
+        TaskFailureCategory::decl(),
+        TaskFailure::decl(),
+        TaskRecord::decl(),
+        ListSessionsRequest::decl(),
+        GetSessionRequest::decl(),
+        SessionSummary::decl(),
+        SessionList::decl(),
+        SessionTaskSummary::decl(),
+        SessionDetail::decl(),
+        TaskIdRequest::decl(),
+        TaskStatusRequest::decl(),
+        TaskResultRequest::decl(),
+        TaskQuery::decl(),
+        WaitTaskRequest::decl(),
+        Health::decl(),
+        UpdateCheckResult::decl(),
+        DownloadUpdateRequest::decl(),
+        InstallUpdateRequest::decl(),
+        UpdateInstallStage::decl(),
+        UpdateInstallProgress::decl(),
+        TaskActivitySummary::decl(),
+        ServiceStatus::decl(),
+        StopServiceRequest::decl(),
+        ServiceLogLevel::decl(),
+        ServiceLogEntry::decl(),
+        HistoryUsage::decl(),
+        PreviewHistoryCleanupRequest::decl(),
+        CleanupHistoryRequest::decl(),
+        HistoryCleanupPreview::decl(),
+        HistoryCleanupResult::decl(),
+        ApiError::decl(),
+    ]
+    .into_iter()
+    .map(|declaration| format!("export {}", declaration.trim_end_matches(';')))
+    .collect::<Vec<_>>()
+    .join("\n\n")
+        + "\n"
+}
