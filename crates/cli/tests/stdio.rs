@@ -67,6 +67,22 @@ async fn stdio_bridge_autostarts_shared_service_and_disconnect_keeps_it_alive() 
             .unwrap();
     let tools = service.list_tools(Default::default()).await.unwrap().tools;
     assert!(tools_match_contract(&tools));
+    for tool in &tools {
+        let fields = &tool.input_schema["properties"];
+        assert_eq!(
+            fields.get("response_mode").is_some(),
+            tool.name.starts_with("task_")
+        );
+        assert!(fields.get("caller").is_none());
+        assert!(fields.get("request").is_none());
+        if tool.name.starts_with("task_") {
+            assert_eq!(
+                fields["response_mode"]["enum"],
+                serde_json::json!(["full", "compact"])
+            );
+            assert_eq!(fields["response_mode"]["default"], "full");
+        }
+    }
     for name in ["task_start", "task_handoff", "cli_models", "session_list"] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         assert!(tool.input_schema["properties"]["cli_id"].is_object());
@@ -310,6 +326,7 @@ printf '%s\n' '{"type":"turn.completed"}'
             json!({"name":"task_wait","arguments":{"task_id":task.id,"timeout_secs":5}});
         if with_token {
             params["_meta"] = json!({"progressToken":42});
+            params["arguments"]["response_mode"] = "compact".into();
         }
         let call = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params});
         input
@@ -343,12 +360,23 @@ printf '%s\n' '{"type":"turn.completed"}'
         );
         if with_token {
             assert!(
+                response["result"]["structuredContent"]
+                    .get("output")
+                    .is_none()
+            );
+            assert_eq!(
+                response["result"]["structuredContent"]["next"],
+                "task_result"
+            );
+            assert!(response.to_string().len() < 2048);
+            assert!(
                 progress
                     .iter()
                     .any(|message| message.contains("stdio fixture check"))
             );
             assert_eq!(progress.last().map(String::as_str), Some("Completed"));
         } else {
+            assert_eq!(response["result"]["structuredContent"]["output"], "ready");
             assert!(progress.is_empty());
         }
     }

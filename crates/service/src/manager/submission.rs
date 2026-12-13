@@ -692,6 +692,8 @@ impl TaskManager {
             failure: None,
             exit_code: None,
             output_truncated: false,
+            output_source_truncated: None,
+            output_storage_shortfall: None,
             events: Vec::new(),
             wait_command: None,
         };

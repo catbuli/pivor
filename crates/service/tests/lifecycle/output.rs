@@ -261,6 +261,7 @@ async fn output_is_bounded_and_disconnect_does_not_cancel() {
     assert!(result.output_truncated);
     assert!(result.output.len() <= MAX_OUTPUT_BYTES);
     assert_eq!(result.output_total_bytes, Some(MAX_LOG_BYTES as u64));
+    assert_eq!(result.output_source_truncated, Some(true));
     assert!(result.events.len() <= MAX_EVENTS);
     assert!(
         std::fs::metadata(
@@ -300,6 +301,57 @@ async fn task_result_pages_and_task_status_filters_retained_events() {
     let expected = format!("A{}■", "€✓".repeat(30_000));
     let total = expected.len() as u64;
     let initial = read_task("task_result", serde_json::json!({"task_id": task.id})).await;
+    for (name, args, budget) in [
+        ("task_status", json!({"after_sequence":9999}), 2048),
+        ("task_wait", json!({}), 2048),
+        ("task_result", json!({"limit":1024}), 4096),
+        ("task_result", json!({"offset":179980, "limit":100}), 2048),
+        ("task_result", json!({}), 18432),
+    ] {
+        let mut args = args;
+        args["task_id"] = json!(task.id);
+        args["response_mode"] = "compact".into();
+        let response = mcp
+            .call_tool(
+                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        let frame = json!({"jsonrpc":"2.0","id":10,"result":response});
+        let content = &frame["result"]["structuredContent"];
+        let text: Value =
+            serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(*content, text);
+        assert_eq!(content["id"], task.id);
+        assert_eq!(content["permission"], "read_only");
+        for key in [
+            "events",
+            "prompt",
+            "files",
+            "cwd",
+            "provider_session_id",
+            "permission_context",
+        ] {
+            assert!(content.get(key).is_none());
+        }
+        assert!(
+            frame.to_string().len() < budget,
+            "{name} exceeded {budget} bytes"
+        );
+        if name == "task_result" {
+            assert_eq!(content["output_incomplete"], false);
+            assert_eq!(content["output_total_bytes"], total);
+            let output = content["output"].as_str().unwrap();
+            let offset = content["output_offset"].as_u64().unwrap() as usize;
+            assert_eq!(output, &expected[offset..offset + output.len()]);
+            if args.get("limit").is_none() {
+                assert!((8189..=8192).contains(&output.len()));
+                assert_eq!(content["output_next_offset"], output.len());
+            }
+        } else {
+            assert!(content.get("output").is_none());
+        }
+    }
     assert_eq!(initial.output.len(), MAX_OUTPUT_BYTES);
     assert!(initial.output_truncated);
     assert_eq!(initial.output_offset, Some(0));
@@ -412,6 +464,23 @@ async fn task_result_pages_and_task_status_filters_retained_events() {
         .await
         .unwrap();
     assert_eq!(fallback.output, initial.output[1..]);
+    assert_eq!(fallback.output_storage_shortfall, Some(true));
+    assert_eq!(fallback.output_source_truncated, Some(false));
+    let compact = mcp
+        .call_tool(
+            CallToolRequestParams::new("task_result").with_arguments(
+                json!({"task_id":task.id,"response_mode":"compact","offset":MAX_OUTPUT_BYTES})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(compact["output_incomplete"], true);
+    assert!(compact.get("output_next_offset").is_none());
     assert_eq!(fallback.output_total_bytes, Some(MAX_OUTPUT_BYTES as u64));
     assert_eq!(fallback.output_next_offset, None);
     mcp.cancel().await.unwrap();

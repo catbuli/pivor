@@ -322,6 +322,8 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         failure: None,
         exit_code: None,
         output_truncated: false,
+        output_source_truncated: None,
+        output_storage_shortfall: None,
         events: vec![],
         wait_command: None,
     };
@@ -387,6 +389,8 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
         failure: None,
         exit_code: None,
         output_truncated: false,
+        output_source_truncated: None,
+        output_storage_shortfall: None,
         events: vec![],
         wait_command: None,
     };
@@ -545,6 +549,8 @@ fn session_task(id: &str, session_id: &str) -> TaskRecord {
         failure: None,
         exit_code: Some(0),
         output_truncated: false,
+        output_source_truncated: None,
+        output_storage_shortfall: None,
         events: vec![],
         wait_command: None,
     }

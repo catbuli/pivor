@@ -33,6 +33,12 @@ Provide the goal, relevant context and files, allowed changes, and acceptance cr
 
 Dispatch with `task_start`. Use a unique `idempotency_key` for each operation and reuse it on retries. Record the returned task `id` and stable `session_id`. Use the task ID for follow-up queries. Dispatch independent tasks in parallel. Give concurrent write tasks separate directories or worktrees.
 
+## Task responses
+
+For each `task_*` tool that advertises `response_mode`, prefer `"compact"`. Omit it on older tools. Check the returned `permission` and `uses_worktree`. For continued read-only reviews, explicitly send `permission: read_only` on every turn. Never dispatch again just to change response mode.
+
+Compact `wait_command` prints only `{"ready":true}`. Call `task_result` with the original task ID after wake-up. For full text or JSON, use `limit: 65536` on `task_result` and pass each `output_next_offset` as `offset` until absent. Report known missing content when `output_incomplete` is true. A null value means unknown. For raw retained events use `task_status` in full mode. If `hermes_stop_unconfirmed` appears, check Hermes before continuing.
+
 ## Hand off a finished task
 
 For an authorized independent review or transfer, the lead agent calls `task_handoff` with the latest finished `source_task_id`, target `cli_id`, a new `prompt` and a fresh `idempotency_key`. It starts a separate session in the same live workspace, including any worktree. Use `workspace: original` only when the user wants the original directory instead. The new session and its resumes default to read-only. Set `permission: allow_edits` only for an authorized write turn when the target allows edits.
@@ -47,9 +53,9 @@ The target CLI can read files and send data to its provider. Share only user-aut
 
 - If a nonempty `wait_command` is returned, pass it unchanged to `run_command` with `BypassSandbox: false` and `WaitMsBeforeAsync: 10000`. If it goes into the background after 10 seconds, stop calling tools and end the turn. Wait for the system notification without polling `task_wait` or `manage_task`.
 - Do not derive `NotificationTimeoutSeconds` from `timeout_secs` or an estimated runtime. Use an unbounded notification wait if the tool supports it; otherwise use its longest supported notification wait. A notification timeout only ends the wait: check the original task with `task_status` once and continue with `task_wait` if it is still active.
-- When notified, read the `wait_command` JSON from stdout. It includes `id`, `session_id`, `cli_id`, `state`, `exit_code`, `provider_session_id`, `output`, `output_truncated`, and `error`. Call `task_result` if you did not use `wait_command`, stdout is missing or truncated, or you need event details to diagnose a failure.
+- When notified, call `task_result` for the compact ready marker. In full mode the `wait_command` JSON includes `id`, `session_id`, `cli_id`, `state`, `exit_code`, `provider_session_id`, `output`, `output_truncated`, and `error`. Call `task_result` if you did not use `wait_command`, stdout is missing or truncated, or you need event details to diagnose a failure.
 - If no `wait_command` is returned, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state, then call `task_result`.
-- An interrupted wait, a timeout, or empty output can leave the task running. Check `task_status` with the original task ID and use the returned `wait_command` to wait again if it is still running. If `wait_command` reports an inaccessible IPC directory, check `task_status` and use `task_wait` instead. Do not dispatch a duplicate task.
+- An interrupted wait, a timeout, or empty output can leave the task running. Check `task_status` with the original task ID and resume waiting with the original `wait_command` if available or use `task_wait` if it is still running. If `wait_command` reports an inaccessible IPC directory, check `task_status` and use `task_wait` instead. Do not dispatch a duplicate task.
 
 Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. Only `succeeded` indicates success. For failures, timeouts, or cancellations, report `state`, `exit_code`, `error`, and relevant details. Treat incomplete output as provisional.
 

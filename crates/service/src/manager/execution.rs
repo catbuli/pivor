@@ -415,6 +415,7 @@ impl TaskManager {
             let (ended, stop_reason, mut parsed, stderr_summary) = result?;
             self.save_task_output(&mut record, std::mem::take(&mut parsed.answer))
                 .await?;
+            record.output_source_truncated = Some(parsed.truncated);
             Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
         }
         .await;

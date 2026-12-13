@@ -27,6 +27,12 @@ All tools use the `mcp__pivor__` prefix:
 5. Use a unique `idempotency_key` per operation and reuse it on retries.
 6. Pass `model` and `reasoning_effort` only when the user requests them. Check valid values with `cli_models`.
 
+## Task responses
+
+For each `task_*` tool that advertises `response_mode`, prefer `"compact"`. Omit it on older tools. Check the returned `permission` and `uses_worktree`. For continued read-only reviews, explicitly send `permission: read_only` on every turn. Never dispatch again just to change response mode.
+
+Compact `wait_command` prints only `{"ready":true}`. Call `task_result` with the original task ID after wake-up. For full text or JSON, use `limit: 65536` on `task_result` and pass each `output_next_offset` as `offset` until absent. Report known missing content when `output_incomplete` is true. A null value means unknown. For raw retained events use `task_status` in full mode. If `hermes_stop_unconfirmed` appears, check Hermes before continuing.
+
 ## Hand off a finished task
 
 For an authorized independent review or transfer, the lead agent calls `task_handoff` with the latest finished `source_task_id`, target `cli_id`, a new `prompt` and a fresh `idempotency_key`. It starts a separate session in the same live workspace, including any worktree. Use `workspace: original` only when the user wants the original directory instead. The new session and its resumes default to read-only. Set `permission: allow_edits` only for an authorized write turn when the target allows edits.

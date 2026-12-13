@@ -235,6 +235,7 @@ printf '%s\n' '{"type":"turn.completed"}'
             json!({"name":"task_wait","arguments":{"task_id":task.id,"timeout_secs":5}});
         if with_token {
             params["_meta"] = json!({"progressToken":"http-test"});
+            params["arguments"]["response_mode"] = "compact".into();
         }
         let messages = rpc("tools/call", params).await;
         assert_eq!(
@@ -243,6 +244,10 @@ printf '%s\n' '{"type":"turn.completed"}'
         );
         let notifications = &messages[..messages.len() - 1];
         if with_token {
+            let result = &messages.last().unwrap()["result"];
+            assert_eq!(result["structuredContent"]["next"], "task_result");
+            assert!(result["structuredContent"].get("output").is_none());
+            assert!(result.to_string().len() < 2048);
             assert!(notifications.len() >= 2, "{messages:?}");
             for (index, notification) in notifications.iter().enumerate() {
                 assert_eq!(notification["method"], "notifications/progress");
@@ -407,6 +412,18 @@ printf '%s\n' '{"type":"turn.completed"}'
     assert_eq!(handoff["session_id"], handoff["id"]);
     assert_ne!(handoff["session_id"], next.session_id);
     assert!(handoff["parent_task_id"].is_null());
+    let mut compact = arguments.clone();
+    compact["response_mode"] = "compact".into();
+    let replay = rpc(
+        "tools/call",
+        json!({"name":"task_handoff","arguments":compact}),
+    )
+    .await;
+    let receipt = &replay.last().unwrap()["result"]["structuredContent"];
+    assert_eq!(receipt["id"], handoff["id"]);
+    assert_eq!(receipt["source_task_id"], next.id);
+    assert_eq!(receipt["permission_source"], "handoff_default");
+    assert!(receipt.get("prompt").is_none());
     let reviewed = manager
         .wait(handoff["id"].as_str().unwrap(), 5)
         .await

@@ -28,6 +28,10 @@ impl TaskManager {
         };
         let output = full_output.as_deref().unwrap_or(&record.output);
         let total = output.len();
+        record.output_storage_shortfall = record
+            .output_total_bytes
+            .map(|stored| stored > total as u64)
+            .or_else(|| (record.output_source_truncated.is_some() && total == 0).then_some(false));
         let start = output.ceil_char_boundary(query.offset.unwrap_or(0).min(total as u64) as usize);
         let mut end = output.floor_char_boundary(start + limit);
         if end == start && start < total {

@@ -396,6 +396,8 @@ export type TaskRecord = {
   failure?: TaskFailure
   exit_code: number | null
   output_truncated: boolean
+  output_source_truncated?: boolean
+  output_storage_shortfall?: boolean
   events: Array<TaskEvent>
   wait_command?: string | null
 }

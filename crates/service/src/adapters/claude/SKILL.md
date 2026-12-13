@@ -26,6 +26,12 @@ Provide the goal, relevant context and files, allowed changes, and acceptance cr
 
 Dispatch with `task_start`. Use a unique `idempotency_key` for each operation and reuse it on retries. Record the returned task `id` and stable `session_id`. Use the task ID for follow-up queries. Dispatch independent tasks in parallel and wait for each one separately.
 
+## Task responses
+
+For each `task_*` tool that advertises `response_mode`, prefer `"compact"`. Omit it on older tools. Check the returned `permission` and `uses_worktree`. For continued read-only reviews, explicitly send `permission: read_only` on every turn. Never dispatch again just to change response mode.
+
+Compact `wait_command` prints only `{"ready":true}`. Call `task_result` with the original task ID after wake-up. For full text or JSON, use `limit: 65536` on `task_result` and pass each `output_next_offset` as `offset` until absent. Report known missing content when `output_incomplete` is true. A null value means unknown. For raw retained events use `task_status` in full mode. If `hermes_stop_unconfirmed` appears, check Hermes before continuing.
+
 ## Hand off a finished task
 
 For an authorized independent review or transfer, the lead agent calls `task_handoff` with the latest finished `source_task_id`, target `cli_id`, a new `prompt` and a fresh `idempotency_key`. It starts a separate session in the same live workspace, including any worktree. Use `workspace: original` only when the user wants the original directory instead. The new session and its resumes default to read-only. Set `permission: allow_edits` only for an authorized write turn when the target allows edits.
@@ -40,7 +46,7 @@ The target CLI can read files and send data to its provider. Share only user-aut
 
 - If a `wait_command` is returned, pass it unchanged to the `Bash` tool with `run_in_background: true` and end the turn immediately. The command exits when the task ends. When you receive the completion notification, call `task_result`. While waiting, do not call `task_wait` or `task_status`.
 - If no `wait_command` is returned, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state.
-- An interrupted wait, a timeout, or empty output can leave the task running. Call `task_status` with the original task ID. If it is still running, use the returned `wait_command` to wait again in the background. Do not dispatch a duplicate task.
+- An interrupted wait, a timeout, or empty output can leave the task running. Call `task_status` with the original task ID. If it is still running, resume waiting with the original `wait_command` if available or use `task_wait`. Do not dispatch a duplicate task.
 
 Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. Only `succeeded` indicates success. For failures, report the exit code and error. Treat incomplete output as provisional.
 

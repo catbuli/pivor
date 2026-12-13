@@ -332,6 +332,12 @@ pub struct TaskRecord {
     pub failure: Option<TaskFailure>,
     pub exit_code: Option<i32>,
     pub output_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_source_truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_storage_shortfall: Option<bool>,
     pub events: Vec<TaskEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_command: Option<String>,

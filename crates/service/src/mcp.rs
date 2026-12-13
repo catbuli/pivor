@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 
+mod responses;
+use responses::{ResponseMode, TaskInput, View};
+
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -225,11 +228,11 @@ impl PivorMcp {
         self
     }
 
-    async fn task_view(&self, id: &str, query: TaskQuery) -> Result<CallToolResult, McpError> {
-        result(match &self.backend {
+    async fn task_view(&self, id: &str, query: TaskQuery) -> Result<TaskRecord, ApiError> {
+        match &self.backend {
             Backend::Local(manager) => manager.with_service_log(manager.task_view(id, query)).await,
             Backend::Remote(client) => client.task_view(id, &query).await,
-        })
+        }
     }
 
     async fn wait_task(&self, request: &WaitTaskRequest) -> Result<TaskRecord, ApiError> {
@@ -250,7 +253,7 @@ impl PivorMcp {
         request: &WaitTaskRequest,
         token: ProgressToken,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<TaskRecord, ApiError> {
         let wait = self.wait_task(request);
         tokio::pin!(wait);
         let mut interval = tokio::time::interval(Duration::from_millis(150));
@@ -273,14 +276,14 @@ impl PivorMcp {
                     if let Ok(task) = &settled {
                         progress.notify(task, &token, &context).await;
                     }
-                    return result(settled);
+                    return settled;
                 }
                 update = poll => update,
             };
             if let Ok(task) = update
                 && !progress.notify(&task, &token, &context).await
             {
-                return result(wait.await);
+                return wait.await;
             }
         }
     }
@@ -359,23 +362,30 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Start a task with a local CLI. Set cli_id to the CLI's config.id from cli_list. Returns a task ID immediately and may include a local wait_command that requires no network. cwd must be an absolute path to an existing directory. With working directory restrictions enabled, it must be within an allowed directory. Registration is otherwise optional. When worktree is omitted and the global default is enabled, tasks that allow edits in Git repositories with at least one commit use a separate worktree. Other tasks use the original directory. worktree: true requires a worktree and returns invalid_worktree if one cannot be created. worktree: false uses the original directory. Session lookup uses the original cwd, while isolated worktrees let write tasks in the same repository run concurrently. task_resume reuses the worktree. Optional model and reasoning_effort override saved Pivor values for the CLI, which take precedence over CLI settings. Optional permission can only make permissions stricter, for example read_only when allow_edits is configured. Use a unique idempotency_key per operation and reuse it for retries. timeout_secs is an inactivity timeout in seconds (default 300, range 1..=3600). Each stdout or stderr output event resets it. There is no hard limit on total task duration. Usually omit timeout_secs. Conflicting write tasks in the same or nested directories are queued. Separate worktrees can run concurrently. Optional files must refer to files within the task directory or worktree. Pass output_schema only if the CLI advertises support."
+        description = "Start a task with a local CLI. Set cli_id to the CLI's config.id from cli_list. Returns a task ID immediately and may include a local wait_command that requires no network. cwd must be an absolute path to an existing directory. With working directory restrictions enabled, it must be within an allowed directory. Registration is otherwise optional. When worktree is omitted and the global default is enabled, tasks that allow edits in Git repositories with at least one commit use a separate worktree. Other tasks use the original directory. worktree: true requires a worktree and returns invalid_worktree if one cannot be created. worktree: false uses the original directory. Session lookup uses the original cwd, while isolated worktrees let write tasks in the same repository run concurrently. task_resume reuses the worktree. Optional model and reasoning_effort override saved Pivor values for the CLI, which take precedence over CLI settings. Optional permission can only make permissions stricter, for example read_only when allow_edits is configured. Use a unique idempotency_key per operation and reuse it for retries. timeout_secs is an inactivity timeout in seconds (default 300, range 1..=3600). Each stdout or stderr output event resets it. There is no hard limit on total task duration. Usually omit timeout_secs. Conflicting write tasks in the same or nested directories are queued. Separate worktrees can run concurrently. Optional files must refer to files within the task directory or worktree. Pass output_schema only if the CLI advertises support. Prefer response_mode=compact for a receipt with permission and workspace information."
     )]
     async fn task_start(
         &self,
-        Parameters(mut request): Parameters<StartTaskRequest>,
+        Parameters(input): Parameters<TaskInput<StartTaskRequest>>,
     ) -> Result<CallToolResult, McpError> {
+        let TaskInput {
+            response_mode,
+            mut request,
+        } = input;
         if let Err(error) = self.prepare_dispatch(&mut request.caller) {
             return result(Err::<TaskRecord, _>(error));
         }
-        result(match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.start(request)).await,
-            Backend::Remote(client) => client.start(&request).await,
-        })
+        response_mode.respond(
+            match &self.backend {
+                Backend::Local(manager) => manager.with_service_log(manager.start(request)).await,
+                Backend::Remote(client) => client.start(&request).await,
+            },
+            View::Start,
+        )
     }
 
     #[tool(
-        description = "Get the task state and recent events. Use after_sequence to return only retained events with a sequence greater than the highest one already read. Disconnecting the client does not cancel the task.",
+        description = "Get the task state and recent events. Use after_sequence to return only retained events with a sequence greater than the highest one already read. Disconnecting the client does not cancel the task. Prefer response_mode=compact for step summaries only. Pass next_after_sequence as after_sequence. has_more indicates pending summaries and events_gap indicates lost history.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -384,52 +394,72 @@ impl PivorMcp {
     )]
     async fn task_status(
         &self,
-        Parameters(request): Parameters<TaskStatusRequest>,
+        Parameters(input): Parameters<TaskInput<TaskStatusRequest>>,
     ) -> Result<CallToolResult, McpError> {
-        self.task_view(
-            &request.task_id,
-            TaskQuery {
-                after_sequence: request.after_sequence,
-                ..Default::default()
-            },
-        )
-        .await
+        let TaskInput {
+            response_mode,
+            request,
+        } = input;
+        let task = self
+            .task_view(
+                &request.task_id,
+                TaskQuery {
+                    after_sequence: request.after_sequence,
+                    ..Default::default()
+                },
+            )
+            .await;
+        response_mode.respond(task, View::Status(request.after_sequence.unwrap_or(0)))
     }
 
     #[tool(
-        description = "Append a prompt to the native session of the latest finished task, reusing its CLI and working directory. Returns a new task ID and may include a local wait_command that requires no network. If the previous turn used worktree: true, the new turn uses the same worktree path and branch. A removed worktree returns worktree_missing. Optional permission can only make permissions stricter. Optional model and reasoning_effort override the CLI's current values in Pivor, which take precedence over CLI defaults or native session behavior. Overrides from the previous turn are not copied. timeout_secs is an inactivity timeout in seconds (default 300, range 1..=3600). Each stdout or stderr output event resets it. There is no hard limit on total task duration. Usually omit timeout_secs. Set task_id to the id returned for the latest turn and reuse the same idempotency_key for retries. For sessions created by task_handoff, permission defaults to read_only on every turn. A missing native session ID or a busy session returns an error without starting a new session. Prefer wait_command when available, or call task_wait and task_result. Set files and output_schema for this turn as needed."
+        description = "Append a prompt to the native session of the latest finished task, reusing its CLI and working directory. Returns a new task ID and may include a local wait_command that requires no network. If the previous turn used worktree: true, the new turn uses the same worktree path and branch. A removed worktree returns worktree_missing. Optional permission can only make permissions stricter. Optional model and reasoning_effort override the CLI's current values in Pivor, which take precedence over CLI defaults or native session behavior. Overrides from the previous turn are not copied. timeout_secs is an inactivity timeout in seconds (default 300, range 1..=3600). Each stdout or stderr output event resets it. There is no hard limit on total task duration. Usually omit timeout_secs. Set task_id to the id returned for the latest turn and reuse the same idempotency_key for retries. For sessions created by task_handoff, permission defaults to read_only on every turn. A missing native session ID or a busy session returns an error without starting a new session. Prefer wait_command when available, or call task_wait and task_result. Set files and output_schema for this turn as needed. Ordinary turns use the current CLI permission if omitted. Handoff sessions default to read_only on every turn. Set read_only explicitly for continued reviews. Prefer response_mode=compact to compare permission with previous_permission."
     )]
     async fn task_resume(
         &self,
-        Parameters(mut request): Parameters<ResumeTaskRequest>,
+        Parameters(input): Parameters<TaskInput<ResumeTaskRequest>>,
     ) -> Result<CallToolResult, McpError> {
+        let TaskInput {
+            response_mode,
+            mut request,
+        } = input;
         if let Err(error) = self.prepare_dispatch(&mut request.caller) {
             return result(Err::<TaskRecord, _>(error));
         }
-        result(match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.resume(request)).await,
-            Backend::Remote(client) => client.resume(&request).await,
-        })
+        response_mode.respond(
+            match &self.backend {
+                Backend::Local(manager) => manager.with_service_log(manager.resume(request)).await,
+                Backend::Remote(client) => client.resume(&request).await,
+            },
+            View::Resume,
+        )
     }
 
     #[tool(
-        description = "Start an independent session for review or continuation. Pass source_task_id (the latest finished turn), target cli_id and a new prompt. No native session ID is needed or transferred. workspace defaults to source, sharing the live working directory including any managed worktree. Choose original explicitly for the original cwd without that worktree. The target can read workspace files and may send content to its provider. With user authorization, opt in to include_prompt (up to 4 KiB of the source turn), include_output (up to 8 KiB) or include_changes (Git base and up to 32 changed paths at execution time, requires source and Git). Sharing the prompt or output includes the source turn’s final state. All three default to false. This session and its resumes default to read_only. Set permission to allow_edits explicitly on each authorized write turn if the target allows it. Use a unique idempotency_key and reuse it on retries. Other task options follow task_start. Wait for the new task id with wait_command when available or task_wait, then retrieve task_result."
+        description = "Start an independent session for review or continuation. Pass source_task_id (the latest finished turn), target cli_id and a new prompt. No native session ID is needed or transferred. workspace defaults to source, sharing the live working directory including any managed worktree. Choose original explicitly for the original cwd without that worktree. The target can read workspace files and may send content to its provider. With user authorization, opt in to include_prompt (up to 4 KiB of the source turn), include_output (up to 8 KiB) or include_changes (Git base and up to 32 changed paths at execution time, requires source and Git). Sharing the prompt or output includes the source turn’s final state. All three default to false. This session and its resumes default to read_only. Set permission to allow_edits explicitly on each authorized write turn if the target allows it. Use a unique idempotency_key and reuse it on retries. Other task options follow task_start. Wait for the new task id with wait_command when available or task_wait, then retrieve task_result. Prefer response_mode=compact for a receipt with source_task_id and permission."
     )]
     async fn task_handoff(
         &self,
-        Parameters(mut request): Parameters<HandoffTaskRequest>,
+        Parameters(input): Parameters<TaskInput<HandoffTaskRequest>>,
     ) -> Result<CallToolResult, McpError> {
+        let TaskInput {
+            response_mode,
+            mut request,
+        } = input;
         if let Err(error) = self.prepare_dispatch(&mut request.caller) {
             return result(Err::<TaskRecord, _>(error));
         }
-        result(match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.handoff(request)).await,
-            Backend::Remote(client) => client.handoff(&request).await,
-        })
+        response_mode.respond(
+            match &self.backend {
+                Backend::Local(manager) => manager.with_service_log(manager.handoff(request)).await,
+                Backend::Remote(client) => client.handoff(&request).await,
+            },
+            View::Handoff,
+        )
     }
 
     #[tool(
-        description = "Wait up to 20 seconds for a task to finish. If it is still running, this returns the current state and you can call again. A wait timeout leaves the task running. Include progressToken in MCP metadata to receive progress notifications.",
+        description = "Wait up to 20 seconds for a task to finish. If it is still running, this returns the current state and you can call again. A wait timeout leaves the task running. Include progressToken in MCP metadata to receive progress notifications. Prefer response_mode=compact for state and next without output. Use task_result when finished.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -438,17 +468,22 @@ impl PivorMcp {
     )]
     async fn task_wait(
         &self,
-        Parameters(request): Parameters<WaitTaskRequest>,
+        Parameters(input): Parameters<TaskInput<WaitTaskRequest>>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        match context.meta.get_progress_token() {
+        let TaskInput {
+            response_mode,
+            request,
+        } = input;
+        let task = match context.meta.get_progress_token() {
             Some(token) => self.wait_with_progress(&request, token, context).await,
-            None => result(self.wait_task(&request).await),
-        }
+            None => self.wait_task(&request).await,
+        };
+        response_mode.respond(task, View::Wait)
     }
 
     #[tool(
-        description = "Get task output, errors, and exit status. Returns up to 64 KiB of output by default. Optional offset and limit page through UTF-8 bytes. limit ranges from 1 to 65536 bytes. Use output_next_offset as the next offset until the field is omitted. Only succeeded indicates task success.",
+        description = "Get task output, errors, and exit status. Returns up to 64 KiB of output by default. Optional offset and limit page through UTF-8 bytes. limit ranges from 1 to 65536 bytes. Use output_next_offset as the next offset until the field is omitted. Only succeeded indicates task success. Use response_mode=compact for output and diagnostics only (default page 8 KiB). output_incomplete is true for known missing content, null when unknown. Check output_next_offset independently.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -457,34 +492,49 @@ impl PivorMcp {
     )]
     async fn task_result(
         &self,
-        Parameters(request): Parameters<TaskResultRequest>,
+        Parameters(input): Parameters<TaskInput<TaskResultRequest>>,
     ) -> Result<CallToolResult, McpError> {
-        self.task_view(
-            &request.task_id,
-            TaskQuery {
-                offset: request.offset,
-                limit: request.limit,
-                ..Default::default()
-            },
-        )
-        .await
+        let TaskInput {
+            response_mode,
+            request,
+        } = input;
+        let task = self
+            .task_view(
+                &request.task_id,
+                TaskQuery {
+                    offset: request.offset,
+                    limit: request
+                        .limit
+                        .or_else(|| (response_mode == ResponseMode::Compact).then_some(8192)),
+                    ..Default::default()
+                },
+            )
+            .await;
+        response_mode.respond(task, View::Result)
     }
 
     #[tool(
-        description = "Cancel a queued or running task. cancelling means the managed CLI process tree is being stopped. cancelled means cleanup is complete. For a running Hermes task, Pivor disconnects the CLI and marks it interrupted. The gateway task may still be running. Check Hermes and use /stop if needed."
+        description = "Cancel a queued or running task. cancelling means the managed CLI process tree is being stopped. cancelled means cleanup is complete. For a running Hermes task, Pivor disconnects the CLI and marks it interrupted. The gateway task may still be running. Check Hermes and use /stop if needed. Prefer response_mode=compact for state and next. Check Hermes if warning is hermes_stop_unconfirmed."
     )]
     async fn task_cancel(
         &self,
-        Parameters(request): Parameters<TaskIdRequest>,
+        Parameters(input): Parameters<TaskInput<TaskIdRequest>>,
     ) -> Result<CallToolResult, McpError> {
-        result(match &self.backend {
-            Backend::Local(manager) => {
-                manager
-                    .with_service_log(manager.cancel(&request.task_id))
-                    .await
-            }
-            Backend::Remote(client) => client.cancel(&request.task_id).await,
-        })
+        let TaskInput {
+            response_mode,
+            request,
+        } = input;
+        response_mode.respond(
+            match &self.backend {
+                Backend::Local(manager) => {
+                    manager
+                        .with_service_log(manager.cancel(&request.task_id))
+                        .await
+                }
+                Backend::Remote(client) => client.cancel(&request.task_id).await,
+            },
+            View::Cancel,
+        )
     }
 }
 

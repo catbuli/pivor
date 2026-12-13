@@ -163,6 +163,16 @@ Try a read-only review in your chat first. For tasks that modify files, select t
 
 Pivor also exposes three native MCP prompt templates: `code-review`, `second-opinion`, and `bug-triage`.
 
+### Per-turn permissions and compact responses
+
+Task details show the effective `permission` for each turn. Metadata includes its source, the CLI setting at submission, native mode, and execution directory. This records the policy Pivor selected at queue time. Missing historical values appear as “Not recorded”. Ordinary resumes use the current CLI setting when permission is omitted and keep the existing execution directory. For continued read-only reviews, pass `"permission": "read_only"` on every turn.
+
+All `task_*` tools accept `"response_mode": "compact"`. Omit it or use `"full"` for the full task record. Select the mode per call without affecting idempotency.
+
+- Compact receipts include the task ID, permission, and worktree status. A compact `wait_command` prints only `{"ready":true}`. Call `task_result` with the same task ID to check the outcome.
+- `task_wait` returns state and the next action. For step summaries, call `task_status` and pass `next_after_sequence` as the next `after_sequence`. Check `has_more` for pending summaries and `events_gap` for evicted events.
+- `task_result` defaults to 8 KiB per compact page and 64 KiB in full mode. Follow `output_next_offset` until absent. Compact `output_incomplete` is `true` for known missing content, `false` for no detected loss, and `null` when unknown. Use full mode for raw retained events.
+
 ### Hand off an implementation for independent review
 
 The lead agent uses `session_get` to verify that the latest turn has finished, then passes its `latest_task_id` as `source_task_id`. Call `task_handoff` directly or save these arguments in `handoff.json` and run `pivor handoff handoff.json`.

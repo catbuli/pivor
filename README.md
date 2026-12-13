@@ -163,6 +163,16 @@ pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
 
 同时提供 `code-review`、`second-opinion`、`bug-triage` 三个原生 MCP Prompt 模板。
 
+### 每轮权限与精简返回
+
+任务详情显示本轮生效的 `permission`。元信息记录来源、当时配置、原生模式和执行位置。权限在入队时确定，代表 Pivor 选择的执行策略。旧记录缺少的内容显示为「未记录」。普通续接省略权限时使用该 CLI 当前配置，并沿用原执行目录。继续只读审查时，每轮都传 `"permission": "read_only"`。
+
+所有 `task_*` 工具支持可选的 `"response_mode": "compact"`。省略或传 `"full"` 保留完整任务记录。每次调用可以单独选择，切换格式不会改变幂等键的含义。
+
+- 精简派发回执提供任务 ID、权限和 Worktree 状态。精简 `wait_command` 只输出 `{"ready":true}`，再用原任务 ID 调用 `task_result` 确认结果。
+- `task_wait` 返回状态与下一步。`task_status` 只带步骤摘要，将 `next_after_sequence` 作为下次的 `after_sequence`。`has_more` 表示还有摘要，`events_gap` 表示部分早期事件已被淘汰。
+- `task_result` 精简模式默认每页 8 KiB，完整模式默认 64 KiB。按 `output_next_offset` 续读，直到该字段消失。精简结果的 `output_incomplete` 为 `true` 表示已知有缺失，`false` 表示未发现缺失，`null` 表示无法确认。需要原始事件时切回完整模式。
+
 ### 把实现交给另一个 Agent 复核
 
 主 Agent 用 `session_get` 确认来源会话的最新一轮已结束，将 `latest_task_id` 填入 `source_task_id`。可直接调用 `task_handoff`，也可将下面的参数保存为 `handoff.json` 并执行 `pivor handoff handoff.json`。
