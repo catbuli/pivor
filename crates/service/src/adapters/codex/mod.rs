@@ -161,6 +161,23 @@ pub async fn query_models(rpc: &mut crate::models::ModelRpc) -> Result<CliModelC
     })
 }
 
+pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
+    match permission {
+        PermissionMode::ReadOnly => "read-only",
+        PermissionMode::AllowEdits => "workspace-write",
+    }
+}
+
+pub(super) fn sandbox_options(config: &CliConfig) -> (bool, &[String]) {
+    match config.permission {
+        PermissionMode::ReadOnly => (false, &[]),
+        PermissionMode::AllowEdits => (
+            config.codex_sandbox.network_access,
+            &config.codex_sandbox.writable_roots,
+        ),
+    }
+}
+
 pub fn configure_command(
     command: &mut Command,
     config: &CliConfig,
@@ -177,28 +194,16 @@ pub fn configure_command(
             "--skip-git-repo-check",
             "-s",
         ])
-        .arg(if config.permission == PermissionMode::ReadOnly {
-            "read-only"
-        } else {
-            "workspace-write"
-        })
+        .arg(native_mode(config.permission))
         .args(["-c", "approval_policy=\"never\""]);
-    let allow_edits = config.permission == PermissionMode::AllowEdits;
+    let (network_access, writable_roots) = sandbox_options(config);
     command.args([
         "-c".to_owned(),
-        format!(
-            "sandbox_workspace_write.network_access={}",
-            allow_edits && config.codex_sandbox.network_access
-        ),
+        format!("sandbox_workspace_write.network_access={network_access}"),
         "-c".to_owned(),
         format!(
             "sandbox_workspace_write.writable_roots={}",
-            serde_json::to_string(if allow_edits {
-                config.codex_sandbox.writable_roots.as_slice()
-            } else {
-                &[]
-            })
-            .map_err(crate::internal)?
+            serde_json::to_string(writable_roots).map_err(crate::internal)?
         ),
     ]);
     if let Some(model) = config.model.as_deref().filter(|value| !value.is_empty()) {

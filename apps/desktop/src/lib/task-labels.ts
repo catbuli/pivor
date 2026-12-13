@@ -1,5 +1,11 @@
 import { getLocale, translate, type MessageKey } from '@/i18n/locale'
-import type { TaskHandoff, TaskRecord, TaskState } from '@/bindings'
+import type {
+  PermissionMode,
+  PermissionSource,
+  TaskHandoff,
+  TaskRecord,
+  TaskState,
+} from '@/bindings'
 
 const taskStateLabels: Record<TaskState, MessageKey> = {
   queued: 'taskState.queued',
@@ -14,6 +20,41 @@ const taskStateLabels: Record<TaskState, MessageKey> = {
 
 export function taskStateName(state: TaskState) {
   return translate(taskStateLabels[state])
+}
+
+export function taskPermission(permission?: PermissionMode) {
+  if (!permission) return translate('round.notRecorded')
+  return translate(
+    permission === 'read_only' ? 'agent.readOnly' : 'agent.allowEdits',
+  )
+}
+
+const permissionSources: Record<PermissionSource, MessageKey> = {
+  request: 'round.permissionRequest',
+  settings: 'round.permissionSettings',
+  handoff_default: 'round.permissionHandoff',
+}
+
+export function permissionSource(task: TaskRecord) {
+  const source = task.permission_context?.source
+  return translate(source ? permissionSources[source] : 'round.notRecorded')
+}
+
+export function permissionChange(task: TaskRecord) {
+  if (
+    task.permission !== 'allow_edits' ||
+    task.permission_context?.previous_permission !== 'read_only'
+  )
+    return null
+  const workspace = task.handoff?.worktree_owner_session_id
+    ? 'handoff.shared'
+    : task.worktree_path
+      ? 'round.managedWorkspace'
+      : 'round.originalWorkspace'
+  return translate('round.permissionChange', {
+    source: permissionSource(task),
+    workspace: translate(workspace),
+  })
 }
 
 export function handoffContext(handoff: TaskHandoff) {

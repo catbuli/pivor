@@ -82,6 +82,13 @@ pub async fn check_output_schema(
     Ok(())
 }
 
+pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
+    match permission {
+        PermissionMode::ReadOnly => "plan",
+        PermissionMode::AllowEdits => "accept-edits",
+    }
+}
+
 pub fn configure_command(
     command: &mut Command,
     config: &CliConfig,
@@ -91,11 +98,7 @@ pub fn configure_command(
 ) -> Result<(), ApiError> {
     command
         .args(["--output-format", "stream-json", "--sandbox", "--mode"])
-        .arg(if config.permission == PermissionMode::ReadOnly {
-            "plan"
-        } else {
-            "accept-edits"
-        });
+        .arg(native_mode(config.permission));
     if let Some(model) = config.model.as_deref().filter(|value| !value.is_empty()) {
         command.args(["--model", model]);
     }

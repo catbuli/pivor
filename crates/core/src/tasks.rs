@@ -241,6 +241,35 @@ pub enum TaskFailureCategory {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionSource {
+    Request,
+    Settings,
+    HandoffDefault,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CodexSandboxSummary {
+    pub network_access: bool,
+    pub writable_root_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct PermissionContext {
+    pub configured: PermissionMode,
+    pub requested: Option<PermissionMode>,
+    pub source: PermissionSource,
+    pub settings_revision: u32,
+    pub native_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub previous_permission: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub codex_sandbox: Option<CodexSandboxSummary>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TaskRecord {
     pub id: String,
@@ -254,6 +283,12 @@ pub struct TaskRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub permission: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission_context: Option<PermissionContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub execution_cwd: Option<String>,
     pub cli_id: CliId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,

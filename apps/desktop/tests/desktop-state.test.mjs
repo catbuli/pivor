@@ -13,9 +13,14 @@ const { elapsed } = await load('../src/lib/task-progress.ts')
 const { dashboardAlerts, dismissAlert, readDismissedAlerts } = await load(
   '../src/lib/dashboard-alerts.ts',
 )
-const { handoffContext, handoffWorkspace, worktreeDetail } = await load(
-  '../src/lib/task-labels.ts',
-)
+const {
+  handoffContext,
+  handoffWorkspace,
+  taskPermission,
+  permissionChange,
+  permissionSource,
+  worktreeDetail,
+} = await load('../src/lib/task-labels.ts')
 const { setLocale, getLocale } = await load('../src/i18n/locale.ts')
 const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
 const { checkExecutable, scanExecutables } = await load(
@@ -46,6 +51,38 @@ const task = {
   prompt: 'Follow-up',
 }
 const session = { id: task.session_id, state: task.state }
+
+test('permission labels follow the selected turn and never infer missing history', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  assert.equal(taskPermission(), '未记录')
+  assert.equal(permissionSource(task), '未记录')
+  const writable = { ...task, permission: 'allow_edits' }
+  assert.equal(permissionChange(writable), null)
+  const changed = {
+    ...writable,
+    permission_context: {
+      source: 'settings',
+      previous_permission: 'read_only',
+    },
+  }
+  assert.match(permissionChange(changed), /上轮只读.*CLI 配置.*原目录/)
+  assert.equal(permissionChange({ ...changed, permission: 'read_only' }), null)
+  setLocale('en')
+  assert.match(
+    permissionChange({ ...changed, worktree_path: '/repo' }),
+    /Managed worktree/,
+  )
+  assert.equal(
+    permissionSource({ permission_context: { source: 'handoff_default' } }),
+    'Read-only handoff default',
+  )
+  assert.equal(
+    permissionSource({ permission_context: { source: 'request' } }),
+    'Explicit request',
+  )
+})
 
 test('the dashboard prioritizes unconfirmed stops and expires failures after 24 hours', () => {
   const now = Date.parse('2026-01-02T12:00:00Z')
@@ -189,7 +226,7 @@ test('finished tasks without an end timestamp do not show a running clock', () =
   assert.equal(elapsed({ ...started, state: 'failed' }, now).label, null)
 })
 
-test('handoff labels reflect the selected first-turn context', (context) => {
+test('handoff labels reflect the selected first-turn context and current permissions', (context) => {
   const previous = getLocale()
   context.after(() => setLocale(previous))
   setLocale('zh-CN')
@@ -227,12 +264,15 @@ test('handoff labels reflect the selected first-turn context', (context) => {
     }),
     '共用 Worktree',
   )
+  assert.equal(taskPermission('read_only'), '只读')
+  assert.equal(taskPermission('allow_edits'), '允许修改')
   setLocale('en')
   assert.match(
     handoffContext({ ...source, include_prompt: true }),
     /source prompt/,
   )
   assert.doesNotMatch(handoffContext(selected), /source prompt/)
+  assert.equal(taskPermission('read_only'), 'Read only')
 })
 
 test('shared worktree messages distinguish the owner and active tasks', (context) => {

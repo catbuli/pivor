@@ -1,4 +1,4 @@
-use crate::{CliId, TaskHandoff, TaskState};
+use crate::{CliId, PermissionMode, TaskHandoff, TaskState};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,9 @@ pub struct SessionList {
 pub struct SessionTaskSummary {
     pub id: String,
     pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission: Option<PermissionMode>,
     pub prompt_preview: String,
     pub output_preview: String,
     pub state: TaskState,

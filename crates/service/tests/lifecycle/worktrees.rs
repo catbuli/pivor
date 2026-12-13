@@ -12,6 +12,7 @@ async fn task_diff_reads_worktree_instead_of_original_workspace() {
     let task = harness.client.start(&request).await.unwrap();
     let task = harness.finished(&task.id).await;
     let worktree = std::path::Path::new(task.worktree_path.as_deref().unwrap());
+    assert_eq!(task.execution_cwd, task.worktree_path);
     std::fs::write(worktree.join("README.md"), "worktree content\n").unwrap();
     std::fs::write(worktree.join("new.txt"), "new in worktree\n").unwrap();
     std::fs::write(harness.workspace.join("original-only.txt"), "original\n").unwrap();

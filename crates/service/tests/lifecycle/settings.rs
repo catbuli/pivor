@@ -298,6 +298,18 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         .unwrap();
     let second = harness.finished(&second.id).await;
     assert_eq!(second.output, "sandbox");
+    let context = second.permission_context.as_ref().unwrap();
+    assert_eq!(context.settings_revision, saved.revision);
+    assert_eq!(context.source, PermissionSource::Settings);
+    assert_eq!(context.requested, None);
+    assert_eq!(context.native_mode.as_deref(), Some("workspace-write"));
+    assert_eq!(
+        context.codex_sandbox,
+        Some(CodexSandboxSummary {
+            network_access: true,
+            writable_root_count: 1
+        })
+    );
     assert!(
         read_arguments()
             .iter()
@@ -309,6 +321,18 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
     let task = harness.client.start(&request).await.unwrap();
     assert_eq!(harness.finished(&task.id).await.state, TaskState::Succeeded);
     let args = read_arguments();
+    let context = task.permission_context.as_ref().unwrap();
+    assert_eq!(context.native_mode.as_deref(), Some("read-only"));
+    assert_eq!(context.configured, PermissionMode::AllowEdits);
+    assert_eq!(context.requested, Some(PermissionMode::ReadOnly));
+    assert_eq!(context.source, PermissionSource::Request);
+    assert_eq!(
+        context.codex_sandbox,
+        Some(CodexSandboxSummary {
+            network_access: false,
+            writable_root_count: 0
+        })
+    );
     assert!(args.windows(2).any(|pair| pair == ["-s", "read-only"]));
     assert!(
         args.iter()
@@ -333,12 +357,29 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         .unwrap();
     assert_eq!(queued.state, TaskState::Queued);
     limited.agents[0].codex_sandbox = CodexSandboxConfig::default();
+    assert_eq!(
+        queued
+            .permission_context
+            .as_ref()
+            .unwrap()
+            .settings_revision,
+        limited.revision
+    );
     limited = harness.client.save_settings(&limited).await.unwrap();
     harness.client.cancel(&blocker.id).await.unwrap();
     harness.finished(&blocker.id).await;
     assert_eq!(
         harness.finished(&queued.id).await.state,
         TaskState::Succeeded
+    );
+    assert_eq!(
+        harness
+            .client
+            .task(&queued.id)
+            .await
+            .unwrap()
+            .permission_context,
+        queued.permission_context
     );
     assert!(
         read_arguments()

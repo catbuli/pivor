@@ -49,6 +49,10 @@ async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_r
     assert_eq!(target.state, TaskState::Succeeded);
     assert_eq!(target.cli_id, CliId::Claude);
     assert_eq!(target.permission, Some(PermissionMode::ReadOnly));
+    let context = target.permission_context.as_ref().unwrap();
+    assert_eq!(context.source, PermissionSource::HandoffDefault);
+    assert_eq!(context.previous_permission, None);
+    assert_eq!(context.requested, None);
     assert_eq!(target.session_id, target.id);
     assert_ne!(target.session_id, source.session_id);
     assert_ne!(target.provider_session_id, source.provider_session_id);
@@ -92,6 +96,13 @@ async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_r
         assert_eq!(next.parent_task_id.as_ref(), Some(&original.id));
         assert_eq!(next.provider_session_id, original.provider_session_id);
         assert_eq!(next.permission, original.permission);
+        assert_eq!(
+            next.permission_context
+                .as_ref()
+                .unwrap()
+                .previous_permission,
+            original.permission
+        );
         assert_eq!(next.output, answer);
         assert_eq!(next.handoff.is_some(), original.handoff.is_some());
     }

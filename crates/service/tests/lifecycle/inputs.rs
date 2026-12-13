@@ -366,6 +366,20 @@ async fn claude_passes_inline_schema_overrides_and_resumes_without_temporary_fil
     assert_eq!(next.provider_session_id, finished.provider_session_id);
     assert_eq!(next.session_id, finished.session_id);
     assert_eq!(next.model.as_deref(), Some("opus"));
+    let context = next.permission_context.as_ref().unwrap();
+    assert_eq!(context.previous_permission, Some(PermissionMode::ReadOnly));
+    assert_eq!(context.source, PermissionSource::Settings);
+    assert_eq!(context.native_mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(next.permission, Some(PermissionMode::AllowEdits));
+    assert_eq!(
+        finished
+            .permission_context
+            .as_ref()
+            .unwrap()
+            .native_mode
+            .as_deref(),
+        Some("plan")
+    );
     assert_eq!(next.reasoning_effort.as_deref(), Some("low"));
     let args = fixture_arguments(&harness.workspace);
     assert!(args.windows(2).any(|args| args[0] == "--resume"

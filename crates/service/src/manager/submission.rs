@@ -42,7 +42,45 @@ impl Origin {
     }
 }
 
+fn resolve_permissions(
+    config: &mut CliConfig,
+    requested: Option<PermissionMode>,
+    origin: &Origin,
+    settings_revision: u32,
+) -> Result<PermissionContext, ApiError> {
+    let configured = config.permission;
+    let (permission, source) = match requested {
+        Some(value) => (value, PermissionSource::Request),
+        None if origin.handoff().is_some() => {
+            (PermissionMode::ReadOnly, PermissionSource::HandoffDefault)
+        }
+        None => (configured, PermissionSource::Settings),
+    };
+    if configured == PermissionMode::ReadOnly && permission == PermissionMode::AllowEdits {
+        return Err(ApiError::new(
+            "permission_escalation_denied",
+            "A task cannot grant additional permissions. Enable edits for this Agent in Pivor settings first",
+        ));
+    }
+    if permission == PermissionMode::ReadOnly
+        && let Some(restriction) = crate::adapters::read_only_restriction(config.id)
+    {
+        return Err(ApiError::new("unsupported_permission", restriction));
+    }
+    config.permission = permission;
+    Ok(PermissionContext {
+        configured,
+        requested,
+        source,
+        settings_revision,
+        previous_permission: origin.previous_turn().and_then(|task| task.permission),
+        native_mode: crate::adapters::native_mode(config),
+        codex_sandbox: crate::adapters::sandbox_summary(config),
+    })
+}
+
 struct Submission {
+    permission_context: PermissionContext,
     request: StartTaskRequest,
     origin: Origin,
     canonical_request: String,
@@ -351,25 +389,8 @@ impl TaskManager {
             .find(|agent| agent.id == request.cli_id && agent.enabled)
             .cloned()
             .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is disabled"))?;
-        let requested = request
-            .permission
-            .or_else(|| origin.handoff().map(|_| PermissionMode::ReadOnly));
-        if let Some(requested) = requested {
-            if config.permission == PermissionMode::ReadOnly
-                && requested == PermissionMode::AllowEdits
-            {
-                return Err(ApiError::new(
-                    "permission_escalation_denied",
-                    "A task cannot grant additional permissions. Enable edits for this Agent in Pivor settings first",
-                ));
-            }
-            if requested == PermissionMode::ReadOnly
-                && let Some(restriction) = crate::adapters::read_only_restriction(config.id)
-            {
-                return Err(ApiError::new("unsupported_permission", restriction));
-            }
-            config.permission = requested;
-        }
+        let permission_context =
+            resolve_permissions(&mut config, request.permission, &origin, settings.revision)?;
         let existing_worktree = origin
             .workspace_source()
             .and_then(|task| task.worktree_path.clone());
@@ -475,6 +496,7 @@ impl TaskManager {
             ));
         }
         let submission = Submission {
+            permission_context,
             request,
             origin,
             canonical_request,
@@ -509,6 +531,7 @@ impl TaskManager {
             return Err(Self::stopping_error());
         }
         let Submission {
+            permission_context,
             mut request,
             origin,
             canonical_request,
@@ -642,6 +665,8 @@ impl TaskManager {
             parent_task_id: previous.map(|task| task.id.clone()),
             handoff: origin.handoff().cloned(),
             permission: Some(config.permission),
+            permission_context: Some(permission_context),
+            execution_cwd: Some(execution_cwd.to_string_lossy().into_owned()),
             cli_id: request.cli_id,
             caller: request.caller.clone(),
             cwd: request.cwd.clone(),

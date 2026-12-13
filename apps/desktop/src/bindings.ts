@@ -3,6 +3,23 @@ export type CliId =
 
 export type PermissionMode = 'read_only' | 'allow_edits'
 
+export type PermissionSource = 'request' | 'settings' | 'handoff_default'
+
+export type CodexSandboxSummary = {
+  network_access: boolean
+  writable_root_count: number
+}
+
+export type PermissionContext = {
+  configured: PermissionMode
+  requested: PermissionMode | null
+  source: PermissionSource
+  settings_revision: number
+  native_mode: string | null
+  previous_permission?: PermissionMode
+  codex_sandbox?: CodexSandboxSummary
+}
+
 export type CodexSandboxConfig = {
   network_access: boolean
   writable_roots: Array<string>
@@ -352,6 +369,8 @@ export type TaskRecord = {
   parent_task_id: string | null
   handoff?: TaskHandoff
   permission?: PermissionMode
+  permission_context?: PermissionContext
+  execution_cwd?: string
   cli_id: CliId
   caller?: string | null
   cwd: string
@@ -417,6 +436,7 @@ export type SessionList = {
 export type SessionTaskSummary = {
   id: string
   parent_task_id: string | null
+  permission?: PermissionMode
   prompt_preview: string
   output_preview: string
   state: TaskState

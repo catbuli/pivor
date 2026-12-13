@@ -40,6 +40,9 @@ pub fn typescript_bindings() -> String {
     [
         CliId::decl(),
         PermissionMode::decl(),
+        PermissionSource::decl(),
+        CodexSandboxSummary::decl(),
+        PermissionContext::decl(),
         CodexSandboxConfig::decl(),
         CliConfig::decl(),
         Settings::decl(),

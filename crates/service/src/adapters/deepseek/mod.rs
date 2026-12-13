@@ -170,6 +170,13 @@ fn runtime_config(web: &[u8], headless: &[u8]) -> Result<Vec<u8>, ApiError> {
     Ok(result.to_string().into_bytes())
 }
 
+pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
+    match permission {
+        PermissionMode::ReadOnly => "read-only",
+        PermissionMode::AllowEdits => "workspace-write",
+    }
+}
+
 pub fn configure_command(
     command: &mut Command,
     config: &CliConfig,
@@ -191,11 +198,7 @@ pub fn configure_command(
         .args(["--profile", "headless", "--patch"])
         .arg(runtime_config)
         .args(["--json", "--permission-mode"])
-        .arg(if config.permission == PermissionMode::ReadOnly {
-            "read-only"
-        } else {
-            "workspace-write"
-        })
+        .arg(native_mode(config.permission))
         .args(["--approval-policy", "never"]);
     if let Some(session_id) = session_id {
         command.args(["--session-id", session_id]);

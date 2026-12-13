@@ -23,7 +23,9 @@ import {
   handoffContext,
   handoffWorkspace,
   isTaskActive,
+  permissionChange,
   shortPath,
+  taskPermission,
 } from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { cn } from '@/lib/utils'
@@ -110,7 +112,8 @@ export function TaskSessionDetail({
   const taskQuery = useTaskQuery(loadTask, refreshKey, {
     taskId: selectedId ?? '',
   })
-  const task = taskQuery.value
+  const task = taskQuery.value?.id === selectedId ? taskQuery.value : null
+  const permissionNotice = task && permissionChange(task)
   const handoff = task?.handoff
   const ownerId = handoff?.worktree_owner_session_id
   const readError = error || taskQuery.error
@@ -237,13 +240,17 @@ export function TaskSessionDetail({
                 </span>
               )}
             </div>
-            <dl className="flex min-h-5 min-w-0 items-center gap-3 leading-5 @lg:max-w-2/3 @xl:gap-4">
+            <dl className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 leading-5 @lg:max-w-2/3 @xl:gap-x-4">
               {task &&
                 [
                   { label: t('round.model'), value: task.model },
                   {
                     label: t('session.effort'),
                     value: task.reasoning_effort,
+                  },
+                  {
+                    label: t('round.permission'),
+                    value: taskPermission(task.permission),
                   },
                 ].map(({ label, value }) => (
                   <div
@@ -264,6 +271,11 @@ export function TaskSessionDetail({
                 ))}
             </dl>
           </div>
+          {permissionNotice && (
+            <p className="wrap-anywhere text-xs leading-5 text-warning select-text">
+              {permissionNotice}
+            </p>
+          )}
           {task && handoff && (
             <div className="space-y-0.5 text-xs text-muted-foreground">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

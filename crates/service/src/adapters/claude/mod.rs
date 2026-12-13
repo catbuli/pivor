@@ -243,6 +243,13 @@ pub async fn check_output_schema(
     Ok(())
 }
 
+pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
+    match permission {
+        PermissionMode::ReadOnly => "plan",
+        PermissionMode::AllowEdits => "acceptEdits",
+    }
+}
+
 pub fn configure_command(
     command: &mut Command,
     config: &CliConfig,
@@ -257,11 +264,7 @@ pub fn configure_command(
         "--permission-prompts",
         "none",
         "--permission-mode",
-        if config.permission == PermissionMode::ReadOnly {
-            "plan"
-        } else {
-            "acceptEdits"
-        },
+        native_mode(config.permission),
     ]);
     if let Some(model) = config
         .model

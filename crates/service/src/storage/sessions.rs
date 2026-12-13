@@ -249,6 +249,7 @@ impl Store {
 SELECT json_object(
   'id', id,
   'parent_task_id', json_extract(data, '$.parent_task_id'),
+  'permission', json_extract(data, '$.permission'),
   'prompt_preview', substr(json_extract(data, '$.prompt'), 1, 1024),
   'output_preview', substr(json_extract(data, '$.output'), 1, 1024),
   'state', json_extract(data, '$.state'),

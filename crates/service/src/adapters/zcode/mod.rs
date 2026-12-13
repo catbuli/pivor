@@ -28,6 +28,13 @@ pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     }
 }
 
+pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
+    match permission {
+        PermissionMode::ReadOnly => "plan",
+        PermissionMode::AllowEdits => "edit",
+    }
+}
+
 pub fn configure_command(
     command: &mut Command,
     executable: &Path,
@@ -48,11 +55,7 @@ pub fn configure_command(
     }
     command
         .args(["--output-format", "stream-json", "--no-color", "--mode"])
-        .arg(if config.permission == PermissionMode::ReadOnly {
-            "plan"
-        } else {
-            "edit"
-        })
+        .arg(native_mode(config.permission))
         .arg("--cwd")
         .arg(&request.cwd);
     if let Some(session_id) = session_id {

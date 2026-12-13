@@ -23,7 +23,12 @@ import {
   readDismissedAlerts,
   type DashboardAlert,
 } from '@/lib/dashboard-alerts'
-import { isTaskActive, taskTime } from '@/lib/task-labels'
+import {
+  isTaskActive,
+  permissionSource,
+  taskPermission,
+  taskTime,
+} from '@/lib/task-labels'
 import { cn } from '@/lib/utils'
 
 export type TaskActions = {
@@ -99,6 +104,8 @@ function PromptCard({ prompt }: { prompt: string }) {
 
 function TaskMetadata({ task }: { task: TaskRecord }) {
   const { t } = useI18n()
+  const context = task.permission_context
+  const sandbox = context?.codex_sandbox
   return (
     <>
       <Section headingLevel="h3" title={t('round.identity')}>
@@ -143,6 +150,42 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
           items={[
             { label: t('round.caller'), value: task.caller ?? '—' },
             {
+              label: t('agent.permissions'),
+              value: taskPermission(task.permission),
+            },
+            {
+              label: t('round.permissionSource'),
+              value: permissionSource(task),
+            },
+            ...(context
+              ? [
+                  {
+                    label: t('round.configuredPermission'),
+                    value: taskPermission(context.configured),
+                  },
+                  {
+                    label: t('round.nativeMode'),
+                    value: context.native_mode ?? t('round.hermesMode'),
+                  },
+                ]
+              : []),
+            ...(sandbox
+              ? [
+                  {
+                    label: t('round.networkAccess'),
+                    value: t(
+                      sandbox.network_access
+                        ? 'round.networkOn'
+                        : 'round.networkOff',
+                    ),
+                  },
+                  {
+                    label: t('round.writableRoots'),
+                    value: String(sandbox.writable_root_count),
+                  },
+                ]
+              : []),
+            {
               label: t('round.created'),
               value: (
                 <time dateTime={task.created_at}>
@@ -181,6 +224,13 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
               copy: task.cwd,
             },
             ...[
+              {
+                label: t('round.executionCwd'),
+                value:
+                  task.execution_cwd !== task.cwd
+                    ? task.execution_cwd
+                    : undefined,
+              },
               { label: t('round.worktreeBranch'), value: task.worktree_branch },
               { label: t('round.worktreePath'), value: task.worktree_path },
             ].flatMap(({ label, value }) =>

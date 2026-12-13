@@ -160,6 +160,28 @@ pub async fn query_stream_models(
     }
 }
 
+pub(crate) fn native_mode(config: &CliConfig) -> Option<String> {
+    let mode = match config.id {
+        CliId::Codex => codex::native_mode(config.permission),
+        CliId::Claude => claude::native_mode(config.permission),
+        CliId::Zcode => zcode::native_mode(config.permission),
+        CliId::Antigravity => antigravity::native_mode(config.permission),
+        CliId::Deepseek => deepseek::native_mode(config.permission),
+        CliId::Hermes => return None,
+    };
+    Some(mode.to_owned())
+}
+
+pub(crate) fn sandbox_summary(config: &CliConfig) -> Option<pivor_core::CodexSandboxSummary> {
+    (config.id == CliId::Codex).then(|| {
+        let (network_access, writable_roots) = codex::sandbox_options(config);
+        pivor_core::CodexSandboxSummary {
+            network_access,
+            writable_root_count: writable_roots.len() as u32,
+        }
+    })
+}
+
 pub(crate) async fn prepare_command(
     config: &CliConfig,
     request: &StartTaskRequest,
