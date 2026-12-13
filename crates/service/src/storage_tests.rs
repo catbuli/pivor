@@ -548,12 +548,27 @@ async fn projected_task_activity_matches_full_task_summary() {
     let mut resumed = session_task("resumed", "first");
     resumed.caller = Some("claude".into());
     resumed.prompt = format!("先\0{}", "测试🌍".repeat(50));
+    resumed.state = TaskState::Failed;
+    resumed.failure = Some(crate::task_failure::from_message(
+        "sensitive error detail",
+        pivor_core::TaskFailureSource::Service,
+        pivor_core::TaskFailureCategory::Timeout,
+    ));
     for task in [&first, &resumed] {
         store.insert(task.clone(), None, "{}".into()).await.unwrap();
     }
 
     let activities = store.task_activity().await.unwrap();
     assert_eq!(activities.len(), 2);
+    assert_eq!(
+        activities[0].1.failure_category,
+        Some(pivor_core::TaskFailureCategory::Timeout)
+    );
+    assert!(
+        !serde_json::to_string(&activities)
+            .unwrap()
+            .contains("sensitive error detail")
+    );
     for ((created_at, summary), task) in activities.into_iter().zip([&resumed, &first]) {
         assert_eq!(created_at, task.created_at);
         assert_eq!(
@@ -561,6 +576,48 @@ async fn projected_task_activity_matches_full_task_summary() {
             serde_json::to_value(TaskActivitySummary::from(task)).unwrap(),
         );
     }
+}
+
+#[tokio::test]
+async fn task_activity_only_flags_unconfirmed_stops() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    let mut task = session_task("task", "task");
+    task.cli_id = CliId::Hermes;
+    task.state = TaskState::Interrupted;
+    store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+
+    task.started_at = Some(crate::now());
+    store.save_task(task.clone()).await.unwrap();
+    assert!(store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+
+    task.cli_id = CliId::Codex;
+    store.save_task(task.clone()).await.unwrap();
+    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+
+    store
+        .save_task_process(
+            task.id.clone(),
+            crate::process::ProcessIdentity {
+                pid: std::process::id(),
+                pgid: None,
+                started_at_us: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    task.state = TaskState::Running;
+    store.save_task(task.clone()).await.unwrap();
+    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    task.state = TaskState::Failed;
+    store.save_task(task.clone()).await.unwrap();
+    assert!(store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    store.save_task_and_clear_process(task).await.unwrap();
+    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
 }
 
 #[tokio::test]

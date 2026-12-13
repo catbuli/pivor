@@ -30,6 +30,7 @@ import {
   detectedCliIds,
 } from '@/lib/cli-labels'
 import { isTaskActive } from '@/lib/task-labels'
+import type { DashboardAlert, TaskTarget } from '@/lib/dashboard-alerts'
 import { useServiceSettings } from '@/lib/use-service-settings'
 import { useDesktopShortcuts } from '@/lib/use-desktop-shortcuts'
 import { startTaskUpdates } from '@/lib/task-updates'
@@ -68,6 +69,7 @@ export function App() {
   const [openTask, setOpenTask] = useState<{
     sessionId: string
     taskId?: string
+    alert?: DashboardAlert
     key: number
   } | null>(null)
   const {
@@ -253,11 +255,16 @@ export function App() {
       field?.scrollIntoView({ block: 'center' })
     })
   }
-  const openActivity = (task?: TaskRecord) => {
+  const openActivity = (task?: TaskTarget) => {
     setPage('activity')
     setOpenTask(
       task
-        ? { sessionId: task.session_id, taskId: task.id, key: Date.now() }
+        ? {
+            sessionId: task.session_id,
+            taskId: task.id,
+            alert: task.alert,
+            key: Date.now(),
+          }
         : null,
     )
   }

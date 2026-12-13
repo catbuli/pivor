@@ -9,6 +9,8 @@ fn task(id: &str, state: TaskState, updated_at: &str) -> TaskActivitySummary {
         caller: None,
         is_resume: false,
         state,
+        failure_category: None,
+        stop_unconfirmed: false,
         updated_at: updated_at.into(),
         prompt_preview: "fixture".into(),
     }

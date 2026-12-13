@@ -470,6 +470,8 @@ export type TaskActivitySummary = {
   caller?: string | null
   is_resume: boolean
   state: TaskState
+  failure_category?: TaskFailureCategory | null
+  stop_unconfirmed: boolean
   updated_at: string
   prompt_preview: string
 }

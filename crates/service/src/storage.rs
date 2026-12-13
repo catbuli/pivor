@@ -257,17 +257,33 @@ impl Store {
                         'caller', data -> '$.caller',
                         'is_resume', json(CASE WHEN json_extract(data,'$.parent_task_id') IS NULL THEN 'false' ELSE 'true' END),
                         'state', json_extract(data,'$.state'),
+                        'failure_category', json_extract(data,'$.failure.category'),
                         'updated_at', json_extract(data,'$.updated_at'),
                         'prompt_preview', data -> '$.prompt'
-                    ) FROM tasks ORDER BY rowid DESC LIMIT 100",
+                    ), json_extract(data,'$.started_at') IS NOT NULL,
+                    EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id)
+                    FROM tasks ORDER BY rowid DESC LIMIT 100",
                 )
                 .map_err(failure)?;
             let rows = statement
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                })
                 .map_err(failure)?;
             rows.map(|row| {
-                let (created_at, data) = row.map_err(failure)?;
+                let (created_at, data, started, process_pending) = row.map_err(failure)?;
                 let mut activity: TaskActivitySummary = serde_json::from_str(&data).map_err(failure)?;
+                activity.stop_unconfirmed = crate::adapters::stop_unconfirmed(
+                    activity.cli_id,
+                    activity.state,
+                    started,
+                    process_pending,
+                );
                 if let Some((offset, _)) = activity
                     .prompt_preview
                     .char_indices()

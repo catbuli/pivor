@@ -18,6 +18,7 @@ import { TaskTurnPicker } from '@/components/task-turn-picker'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cliNames } from '@/lib/cli-labels'
+import type { DashboardAlert } from '@/lib/dashboard-alerts'
 import { isTaskActive, shortPath } from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { cn } from '@/lib/utils'
@@ -34,6 +35,7 @@ const tabs = [
 export function TaskSessionDetail({
   sessionId,
   initialTaskId,
+  initialAlert,
   refreshKey,
   offline,
   cancelling,
@@ -44,6 +46,7 @@ export function TaskSessionDetail({
 }: TaskActions & {
   sessionId: string
   initialTaskId?: string
+  initialAlert?: DashboardAlert
   refreshKey: number
   focusDetail: boolean
   focusNavigation: boolean
@@ -305,6 +308,7 @@ export function TaskSessionDetail({
         {task && (
           <TaskRound
             key={task.id}
+            alert={task.id === initialTaskId ? initialAlert : undefined}
             task={task}
             offline={offline}
             onProgress={openProgress}

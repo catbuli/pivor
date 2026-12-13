@@ -31,6 +31,7 @@ import { TaskSessionDetail } from '@/components/task-session-detail'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { isTaskActive } from '@/lib/task-labels'
+import type { DashboardAlert } from '@/lib/dashboard-alerts'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
@@ -39,7 +40,12 @@ const emptyFilters: Filters = { cli_id: null, cwd: null, query: null }
 const firstPage = [null]
 const groupHeadingClass =
   'sticky top-0 z-10 bg-background px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground'
-type Selection = { sessionId: string; taskId?: string; navigationKey?: number }
+type Selection = {
+  sessionId: string
+  taskId?: string
+  navigationKey?: number
+  alert?: DashboardAlert
+}
 export type TaskActivityHandle = { focusSearch: () => void }
 
 function DelegationPath() {
@@ -211,7 +217,7 @@ export function TaskActivity({
         !cursor)) &&
     !openTask &&
     !selection?.navigationKey
-  const current =
+  const current: Selection | null =
     selection ??
     (defaultSessionId
       ? {
@@ -262,6 +268,7 @@ export function TaskActivity({
       sessionId: openTask.sessionId,
       taskId: openTask.taskId,
       navigationKey: openTask.key,
+      alert: openTask.alert,
     })
     setShowDetail(true)
     onOpenTaskHandled(openTask.key)
@@ -527,6 +534,7 @@ export function TaskActivity({
                 key={`${current.sessionId}:${current.taskId ?? ''}:${current.navigationKey ?? ''}`}
                 sessionId={current.sessionId}
                 initialTaskId={current.taskId}
+                initialAlert={current.alert}
                 focusDetail={showDetail}
                 focusNavigation={current.navigationKey !== undefined}
                 refreshKey={refreshKey}

@@ -17,7 +17,6 @@ import { cliNames } from '@/lib/cli-labels'
 import {
   relativeTaskTime,
   pathName,
-  shortPath,
   taskStateName,
   taskStateTones,
   taskTime,
@@ -65,15 +64,14 @@ export function TaskListRow({
   time: ReturnType<typeof taskListTime>
   metadata?: ReactNode
   action?: ReactNode
-  selected?: boolean
+  selected: boolean
   onOpen: (button: HTMLButtonElement) => void
 }) {
-  const session = selected !== undefined
   return (
     <div
       className={cn(
         'relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-y-1 transition-interactive',
-        session ? 'rounded-lg px-2.5 py-2.5' : 'px-4 py-3',
+        'rounded-lg px-2.5 py-2.5',
         action && 'gap-x-2',
         selected
           ? 'bg-selected ring-1 ring-brand/15 ring-inset'
@@ -82,10 +80,7 @@ export function TaskListRow({
     >
       <button
         type="button"
-        className={cn(
-          'col-span-2 col-start-1 row-span-2 row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid grid-rows-subgrid items-center rounded-sm text-left focus-visible:-outline-offset-2',
-          session && 'before:absolute before:inset-0',
-        )}
+        className="col-span-2 col-start-1 row-span-2 row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid grid-rows-subgrid items-center rounded-sm text-left before:absolute before:inset-0 focus-visible:-outline-offset-2"
         aria-current={selected ? 'true' : undefined}
         onClick={(event) => onOpen(event.currentTarget)}
       >
@@ -118,29 +113,19 @@ export function TaskListRow({
           <StatusDot
             tone={taskStateTones[state]}
             className={cn(
-              session &&
-                (state === 'failed' || state === 'interrupted') &&
-                'text-danger',
+              (state === 'failed' || state === 'interrupted') && 'text-danger',
             )}
           >
             {taskStateName(state)}
           </StatusDot>
           {metadata && <span className="shrink-0">{metadata}</span>}
-          {session ? (
-            <span
-              className="relative inline-flex min-w-0 items-center gap-1"
-              title={cwd}
-            >
-              <Folder aria-hidden="true" className="size-3 shrink-0" />
-              <span className="truncate select-text">
-                {pathName(cwd) || cwd}
-              </span>
-            </span>
-          ) : (
-            <code className="min-w-0 truncate" title={cwd}>
-              {shortPath(cwd)}
-            </code>
-          )}
+          <span
+            className="relative inline-flex min-w-0 items-center gap-1"
+            title={cwd}
+          >
+            <Folder aria-hidden="true" className="size-3 shrink-0" />
+            <span className="truncate select-text">{pathName(cwd) || cwd}</span>
+          </span>
         </span>
       </button>
       {action && (
@@ -169,7 +154,7 @@ export function TaskCancelButton({
   offline: boolean
   cancelling: string | null
   compact?: boolean
-  onCancel: (task: TaskRecord) => Promise<void>
+  onCancel: (task: TaskRecord, button: HTMLButtonElement) => void
 }) {
   const { t } = useI18n()
   const progress =
@@ -190,7 +175,7 @@ export function TaskCancelButton({
         progress ?? t('history.cancelWithPrompt', { prompt: task.prompt })
       }
       title={progress ?? t('history.cancelTask')}
-      onClick={() => void onCancel(task)}
+      onClick={(event) => onCancel(task, event.currentTarget)}
     >
       <span
         aria-hidden="true"

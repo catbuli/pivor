@@ -12,7 +12,7 @@ use crate::{
 };
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModelCatalog, ExecutionStep, ExecutionStepState, McpCheckItem,
-    McpCheckItemState, StartTaskRequest,
+    McpCheckItemState, StartTaskRequest, TaskState,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -386,6 +386,16 @@ pub fn unconfirmed_execution(id: CliId) -> Option<&'static UnconfirmedExecution>
     match id {
         CliId::Hermes => Some(&hermes::UNCONFIRMED_EXECUTION),
         _ => None,
+    }
+}
+
+pub fn stop_unconfirmed(id: CliId, state: TaskState, started: bool, process_pending: bool) -> bool {
+    match state {
+        TaskState::Interrupted => {
+            process_pending || (started && unconfirmed_execution(id).is_some())
+        }
+        TaskState::Failed => process_pending,
+        _ => false,
     }
 }
 

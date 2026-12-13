@@ -18,6 +18,11 @@ import { TaskProgress, TaskActivityLink } from '@/components/task-progress'
 import { TaskDiffPanel } from '@/components/task-diff-panel'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  dismissAlert,
+  readDismissedAlerts,
+  type DashboardAlert,
+} from '@/lib/dashboard-alerts'
 import { isTaskActive, taskTime } from '@/lib/task-labels'
 import { cn } from '@/lib/utils'
 
@@ -191,16 +196,22 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
 
 export const TaskRound = memo(function TaskRound({
   task,
+  alert,
   offline,
   sessionActive,
   onProgress,
 }: {
   task: TaskRecord
+  alert?: DashboardAlert
   offline: boolean
   sessionActive: boolean
   onProgress: () => void
 }) {
   const { t } = useI18n()
+  const [dismissed, setDismissed] = useState(
+    () => !!alert && readDismissedAlerts().includes(task.id),
+  )
+  const failureHeading = useRef<HTMLDivElement>(null)
   const [pages, setPages] = useState<{
     text: string
     nextOffset: number | null
@@ -271,7 +282,11 @@ export const TaskRound = memo(function TaskRound({
             className="border-transparent bg-danger-subtle"
           >
             <CircleAlert aria-hidden="true" />
-            <AlertTitle className="flex flex-wrap items-baseline gap-x-2">
+            <AlertTitle
+              ref={failureHeading}
+              tabIndex={-1}
+              className="flex flex-wrap items-baseline gap-x-2"
+            >
               {failureTitle}
               {failure && (
                 <span className="text-xs font-normal select-text">
@@ -286,6 +301,15 @@ export const TaskRound = memo(function TaskRound({
               )}
             </AlertTitle>
             <AlertDescription className="whitespace-pre-wrap">
+              {alert === 'stop' && (
+                <p className="font-medium">
+                  {t(
+                    task.cli_id === 'hermes'
+                      ? 'service.verifyHermes'
+                      : 'dashboard.verifyStop',
+                  )}
+                </p>
+              )}
               {task.error || failure?.message || fallbackError}
               {task.error &&
                 failure?.message &&
@@ -293,6 +317,21 @@ export const TaskRound = memo(function TaskRound({
                 !task.error.includes(failure.message) && (
                   <p>{failure.message}</p>
                 )}
+              {alert && !dismissed && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="mt-1"
+                  onClick={() => {
+                    dismissAlert(task.id)
+                    setDismissed(true)
+                    failureHeading.current?.focus({ preventScroll: true })
+                  }}
+                >
+                  {t('dashboard.dismiss')}
+                </Button>
+              )}
             </AlertDescription>
           </Alert>
         )}

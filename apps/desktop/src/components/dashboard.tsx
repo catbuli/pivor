@@ -14,17 +14,14 @@ import {
 import { api, type Snapshot } from '@/api'
 import type { CliConfig, CliId, Settings, TaskRecord } from '@/bindings'
 import { AgentLogo } from '@/components/agent-logo'
-import type { ReactNode } from 'react'
+import { DashboardTasks } from '@/components/dashboard-tasks'
+import type { TaskTarget } from '@/lib/dashboard-alerts'
+import { useRef, type ReactNode } from 'react'
 import { EmptyState } from '@/components/shared/empty-state'
 import { Section } from '@/components/shared/section'
 import { StatusDot } from '@/components/shared/status-badge'
 import { SurfaceCard } from '@/components/shared/surface-card'
-import {
-  HistoryFeedback,
-  TaskCancelButton,
-  TaskListRow,
-  taskListTime,
-} from '@/components/task-history-parts'
+import { HistoryFeedback } from '@/components/task-history-parts'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -56,7 +53,7 @@ type DashboardProps = {
   onAgentChange: (id: CliId, patch: Partial<CliConfig>) => void
   onAgentSelect: (id: CliId) => void
   onSettings: (tab: 'service' | 'tasks') => void
-  onActivity: (task?: TaskRecord) => void
+  onActivity: (task?: TaskTarget) => void
   onCancel: (task: TaskRecord) => Promise<void>
 }
 
@@ -80,6 +77,7 @@ export function Dashboard({
 }: DashboardProps) {
   const { t } = useI18n()
   const history = useTaskQuery(api.historyUsage, refreshKey)
+  const agentsHeading = useRef<HTMLHeadingElement>(null)
   const now = useNow()
   const health = snapshot.health
   const online = !offline
@@ -96,7 +94,7 @@ export function Dashboard({
   const queued = activeTasks.filter((task) => task.state === 'queued').length
 
   return (
-    <div className="@container space-y-6">
+    <div className="@container space-y-6 [@media(height<40rem)]:space-y-4">
       <SurfaceCard
         className="grid grid-cols-2 p-0 @2xl:grid-cols-4"
         role="group"
@@ -104,7 +102,7 @@ export function Dashboard({
       >
         <button
           type="button"
-          className="service-summary group relative flex min-w-0 cursor-pointer flex-col items-start justify-center gap-1.5 px-5 py-4 text-left @max-2xl:px-3.5"
+          className="service-summary group relative flex min-w-0 cursor-pointer flex-col items-start justify-center gap-1.5 px-5 py-4 text-left @max-2xl:px-3.5 @max-2xl:py-2.5"
           onClick={() => onSettings('service')}
         >
           <span className="flex w-full items-center gap-1.5 text-xs font-medium">
@@ -177,6 +175,19 @@ export function Dashboard({
         />
       </SurfaceCard>
 
+      <DashboardTasks
+        agentsHeading={agentsHeading}
+        activeTasks={activeTasks}
+        loading={tasks === null}
+        taskError={taskError}
+        retryTasks={retryTasks}
+        now={now}
+        refreshKey={refreshKey}
+        offline={offline}
+        cancelling={cancelling}
+        onActivity={onActivity}
+        onCancel={onCancel}
+      />
       {connections.scanError && !offline && (
         <HistoryFeedback
           loading={connections.scanning}
@@ -187,6 +198,7 @@ export function Dashboard({
       )}
       <Section
         icon={Terminal}
+        headingRef={agentsHeading}
         title={t('nav.localAgents')}
         actions={
           connections.scanning
@@ -301,66 +313,6 @@ export function Dashboard({
           />
         )}
       </Section>
-
-      <Section
-        icon={Activity}
-        title={t('dashboard.activeTasks')}
-        actions={
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={() => onActivity()}
-          >
-            {t('dashboard.historyLink')}
-            <ArrowUpRight />
-          </Button>
-        }
-      >
-        {(!tasks || taskError) && (
-          <HistoryFeedback
-            loading={!taskError}
-            error={taskError}
-            label={t('dashboard.activeTasks')}
-            onRetry={retryTasks}
-          />
-        )}
-        {activeTasks.length ? (
-          <SurfaceCard padding="none">
-            {activeTasks.map((task) => (
-              <TaskListRow
-                key={task.id}
-                agent={task.cli_id}
-                title={task.prompt}
-                state={task.state}
-                cwd={task.cwd}
-                time={taskListTime(task.updated_at, now, task)}
-                metadata={
-                  <span aria-hidden="true">{cliNames[task.cli_id]}</span>
-                }
-                onOpen={() => onActivity(task)}
-                action={
-                  <TaskCancelButton
-                    task={task}
-                    offline={offline}
-                    cancelling={cancelling}
-                    onCancel={onCancel}
-                    compact
-                  />
-                }
-              />
-            ))}
-          </SurfaceCard>
-        ) : (
-          tasks &&
-          !taskError && (
-            <EmptyState
-              className="py-0 pl-6.5"
-              title={t('dashboard.noActiveTasks')}
-            />
-          )
-        )}
-      </Section>
     </div>
   )
 }
@@ -440,7 +392,7 @@ function Metric({
     </>
   )
   const layout =
-    'overview-metric group flex min-h-24 min-w-0 flex-col justify-center gap-1.5 px-5 py-4 wrap-anywhere @max-2xl:px-3.5'
+    'overview-metric group flex min-h-24 min-w-0 flex-col justify-center gap-1.5 px-5 py-4 wrap-anywhere @max-2xl:min-h-22 @max-2xl:px-3.5 @max-2xl:py-2.5'
   if (onClick) {
     return (
       <button

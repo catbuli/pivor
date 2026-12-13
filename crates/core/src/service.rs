@@ -1,4 +1,4 @@
-use crate::{CliId, TaskRecord, TaskState};
+use crate::{CliId, TaskFailureCategory, TaskRecord, TaskState};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -71,6 +71,11 @@ pub struct TaskActivitySummary {
     #[serde(default)]
     pub is_resume: bool,
     pub state: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub failure_category: Option<TaskFailureCategory>,
+    #[serde(default)]
+    pub stop_unconfirmed: bool,
     pub updated_at: String,
     pub prompt_preview: String,
 }
@@ -90,6 +95,8 @@ impl From<&TaskRecord> for TaskActivitySummary {
             caller: task.caller.clone(),
             is_resume: task.parent_task_id.is_some(),
             state: task.state,
+            failure_category: task.failure.as_ref().map(|failure| failure.category),
+            stop_unconfirmed: false,
             updated_at: task.updated_at.clone(),
             prompt_preview: task
                 .prompt
@@ -189,4 +196,24 @@ pub struct Discovery {
     pub instance_id: String,
     pub pid: u32,
     pub api_version: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_activity_accepts_legacy_summaries() {
+        let activity: TaskActivitySummary = serde_json::from_value(serde_json::json!({
+            "id": "task",
+            "session_id": "session",
+            "cli_id": "hermes",
+            "state": "interrupted",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "prompt_preview": "preview"
+        }))
+        .unwrap();
+        assert_eq!(activity.failure_category, None);
+        assert!(!activity.stop_unconfirmed);
+    }
 }

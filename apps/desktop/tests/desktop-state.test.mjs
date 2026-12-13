@@ -10,6 +10,9 @@ const loader = register({
 const load = (path) => loader.import(path, import.meta.url)
 const { sessionRows } = await load('../src/lib/session-rows.ts')
 const { elapsed } = await load('../src/lib/task-progress.ts')
+const { dashboardAlerts, dismissAlert, readDismissedAlerts } = await load(
+  '../src/lib/dashboard-alerts.ts',
+)
 const { setLocale, getLocale } = await load('../src/i18n/locale.ts')
 const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
 const { checkExecutable, scanExecutables } = await load(
@@ -40,6 +43,122 @@ const task = {
   prompt: 'Follow-up',
 }
 const session = { id: task.session_id, state: task.state }
+
+test('the dashboard prioritizes unconfirmed stops and expires failures after 24 hours', () => {
+  const now = Date.parse('2026-01-02T12:00:00Z')
+  const day = 24 * 60 * 60 * 1000
+  const failure = (id, age) => ({
+    id,
+    session_id: id,
+    state: 'failed',
+    updated_at: new Date(now - age).toISOString(),
+  })
+  const latest = failure('latest', 1000)
+  const older = failure('older', day - 1)
+  const pending = {
+    ...failure('pending', day * 2),
+    state: 'interrupted',
+    stop_unconfirmed: true,
+  }
+  const cleanup = { ...failure('cleanup', day), stop_unconfirmed: true }
+  const recent = [
+    older,
+    { ...failure('restart', 100), state: 'interrupted' },
+    latest,
+    failure('expired', day),
+    pending,
+    cleanup,
+  ]
+  assert.deepEqual(dashboardAlerts(recent, [], [], now), [
+    cleanup,
+    pending,
+    latest,
+    older,
+  ])
+  assert.deepEqual(dashboardAlerts(recent, [], [], now + day), [
+    cleanup,
+    pending,
+  ])
+})
+
+test('only the newest turn can raise a reminder, even after dismissal or a resume', () => {
+  const now = Date.parse('2026-01-02T12:00:00Z')
+  const latest = {
+    ...task,
+    state: 'failed',
+    updated_at: new Date(now).toISOString(),
+  }
+  const previous = { ...latest, id: 'first', stop_unconfirmed: true }
+  const recent = [latest, previous]
+  assert.deepEqual(dashboardAlerts(recent, [], ['first'], now), [latest])
+  assert.deepEqual(dashboardAlerts(recent, [], ['second'], now), [])
+  assert.deepEqual(
+    dashboardAlerts(recent, [{ ...task, id: 'third' }], [], now),
+    [],
+  )
+  for (const state of ['succeeded', 'running', 'queued', 'cancelled']) {
+    assert.deepEqual(
+      dashboardAlerts([{ ...latest, state }, previous], [], [], now),
+      [],
+    )
+  }
+})
+
+test('dashboard dismissals keep a bounded local list and handle invalid or unavailable storage', (t) => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  t.after(() => {
+    if (saved) Object.defineProperty(globalThis, 'localStorage', saved)
+    else delete globalThis.localStorage
+  })
+  let data = '{'
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: () => data,
+      setItem: (_, value) => {
+        data = value
+      },
+    },
+  })
+  assert.deepEqual(readDismissedAlerts(), [])
+  data = '[null, 4, "previous"]'
+  assert.deepEqual(dismissAlert('failed'), ['previous', 'failed'])
+  assert.deepEqual(readDismissedAlerts(), ['previous', 'failed'])
+  dismissAlert(
+    'latest',
+    Array.from({ length: 100 }, (_, i) => String(i)),
+  )
+  assert.equal(readDismissedAlerts().length, 100)
+  assert.equal(readDismissedAlerts().at(-1), 'latest')
+  assert.equal(readDismissedAlerts().includes('0'), false)
+  delete globalThis.localStorage
+  assert.deepEqual(dismissAlert('pending'), ['pending'])
+})
+
+test('the queue timer uses the time of submission until execution starts', () => {
+  const created_at = '2026-01-01T00:00:00Z'
+  const now = Date.parse(created_at) + 36000
+  const queued = { ...task, state: 'queued', created_at, queue_position: 2 }
+  const locale = getLocale()
+  try {
+    setLocale('zh-CN')
+    assert.deepEqual(elapsed(queued, now), {
+      label: '36 秒',
+      description: '排队第 2 位 · 已等待 36 秒',
+    })
+    const running = {
+      ...queued,
+      state: 'running',
+      started_at: '2026-01-01T00:00:30Z',
+    }
+    assert.deepEqual(elapsed(running, now), {
+      label: '6 秒',
+      description: '已运行 6 秒',
+    })
+  } finally {
+    setLocale(locale)
+  }
+})
 
 test('a resumed task matches the initial prompt, never its follow-up', () => {
   const details = [{ session, tasks: [{ prompt_preview: 'Initial prompt' }] }]

@@ -651,6 +651,20 @@ async fn hermes_exposes_native_permissions_and_distinguishes_detached_work() {
     let result = harness.finished(&started.id).await;
     assert_eq!(result.state, TaskState::Interrupted);
     assert!(result.error.as_deref().unwrap().contains("timed out"));
+    let status = harness.client.service_status().await.unwrap();
+    let timed = status
+        .recent_tasks
+        .iter()
+        .find(|task| task.id == started.id)
+        .unwrap();
+    assert_eq!(timed.failure_category, Some(TaskFailureCategory::Timeout));
+    assert!(timed.stop_unconfirmed);
+    let cancelled = status
+        .recent_tasks
+        .iter()
+        .find(|task| task.id == queued.id)
+        .unwrap();
+    assert!(!cancelled.stop_unconfirmed);
     harness.close().await;
 }
 

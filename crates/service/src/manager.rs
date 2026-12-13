@@ -165,13 +165,20 @@ impl TaskManager {
             .collect();
         for entry in active {
             let record = entry.record.lock().await;
-            tasks.insert(
-                record.id.clone(),
-                (
-                    record.created_at.clone(),
-                    TaskActivitySummary::from(&*record),
-                ),
+            if tasks
+                .get(&record.id)
+                .is_some_and(|(_, task)| task.state.is_terminal())
+            {
+                continue;
+            }
+            let mut summary = TaskActivitySummary::from(&*record);
+            summary.stop_unconfirmed = crate::adapters::stop_unconfirmed(
+                record.cli_id,
+                record.state,
+                record.started_at.is_some(),
+                false,
             );
+            tasks.insert(record.id.clone(), (record.created_at.clone(), summary));
         }
         let mut tasks: Vec<_> = tasks.into_values().collect();
         tasks.sort_by(|(left_created, left), (right_created, right)| {

@@ -3,7 +3,12 @@ import { errorMessage } from '@/api'
 import { observeTaskUpdates, taskPollInterval } from '@/lib/task-updates'
 
 type QueryUpdates =
-  'poll' | 'all' | 'manual' | { taskId: string } | { sessionId: string }
+  | 'poll'
+  | 'all'
+  | 'state'
+  | 'manual'
+  | { taskId: string }
+  | { sessionId: string }
 
 export function useTaskQuery<T>(
   load: () => Promise<T>,
@@ -20,6 +25,7 @@ export function useTaskQuery<T>(
   const previousRefreshKey = useRef(refreshKey)
   const manual = updates === 'manual'
   const all = updates === 'all'
+  const stateChanges = updates === 'state'
   const taskId =
     typeof updates === 'object' && 'taskId' in updates ? updates.taskId : null
   const sessionId =
@@ -74,6 +80,7 @@ export function useTaskQuery<T>(
           if (
             event &&
             !all &&
+            !(stateChanges && event.sequence == null) &&
             event.task_id !== taskId &&
             event.session_id !== sessionId
           )
@@ -91,7 +98,7 @@ export function useTaskQuery<T>(
       clearTimeout(timeout)
       clearInterval(interval)
     }
-  }, [load, manual, all, taskId, sessionId])
+  }, [load, manual, all, stateChanges, taskId, sessionId])
 
   useEffect(() => {
     if (previousRefreshKey.current !== refreshKey) {
