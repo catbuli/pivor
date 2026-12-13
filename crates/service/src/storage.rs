@@ -162,7 +162,8 @@ impl Store {
         .await
     }
 
-    pub async fn save_task(&self, task: TaskRecord) -> Result<(), ApiError> {
+    pub async fn save_task(&self, mut task: TaskRecord) -> Result<(), ApiError> {
+        task.clear_approval_details();
         self.run(move |connection| Self::update_task(connection, &task))
             .await
     }

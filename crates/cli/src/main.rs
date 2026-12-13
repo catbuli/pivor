@@ -94,8 +94,11 @@ enum Action {
         about = "Cancel a managed task. Verify Hermes gateway task completion in the original client"
     )]
     Cancel { id: String },
-    #[command(about = "Stop the background service and its managed tasks")]
-    Stop,
+    #[command(about = "Stop the background service when idle")]
+    Stop {
+        #[arg(long, help = "Also cancel the active tasks confirmed at stop time")]
+        cancel_active: bool,
+    },
     #[command(about = "Check for client updates and print the results as JSON")]
     Update {
         #[arg(long, help = "Check for updates (the default)")]
@@ -134,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
             serde_json::json!({
                 "data_dir": std::path::absolute(data_dir)?,
                 "cli_path": std::env::current_exe()?,
+                "api_version": SERVICE_COMPAT_VERSION,
             })
         );
         return Ok(());
@@ -154,7 +158,7 @@ async fn main() -> anyhow::Result<()> {
         Action::Status { .. } => "status",
         Action::Wait { .. } => "wait",
         Action::Cancel { .. } => "cancel",
-        Action::Stop => "stop",
+        Action::Stop { .. } => "stop",
         Action::Update {
             manifest_url,
             apply,
@@ -198,23 +202,25 @@ async fn restart_updated_service(
     executable: &std::path::Path,
     restart: bool,
 ) {
+    if !restart {
+        if data_dir.join("runtime.json").exists() {
+            eprintln!(
+                "CLI updated. When active tasks finish, run pivor stop and reconnect your MCP client or open Pivor desktop"
+            );
+        }
+        return;
+    }
     let result = async {
-        let client = match ServiceClient::discover(data_dir).await {
-            Ok(client) => client,
+        match pivor_client::stop_running_service(data_dir, false).await {
+            Ok(()) => {}
             Err(error) if error.code == "service_unavailable" => return Ok(()),
             Err(error) => return Err(error),
-        };
-        let health = client.health().await?;
-        if !restart || health.active_tasks > 0 {
-            eprintln!("CLI updated. Restart the background service when its active tasks finish: pivor stop, then pivor doctor");
-            return Ok(());
         }
-        client.stop_service(&StopServiceRequest { instance_id: health.instance_id.clone(), active_task_ids: Vec::new() }).await?;
-        pivor_client::wait_for_service_stop(data_dir, &health.instance_id).await?;
         ensure_service(data_dir, executable).await?;
         eprintln!("Background service restarted with the updated CLI");
         Ok::<(), ApiError>(())
-    }.await;
+    }
+    .await;
     if let Err(error) = result {
         eprintln!(
             "CLI updated, but the background service was not restarted: {}. Restart it manually when safe",
@@ -301,22 +307,19 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                             )
                             .await?;
                         println!("{}", serde_json::to_string_pretty(&result)?);
-                        if result
+                        let state = result
                             .structured_content
                             .as_ref()
                             .and_then(|value| value["state"].as_str())
-                            .is_some_and(|state| {
-                                !matches!(state, "queued" | "starting" | "running" | "cancelling")
-                            })
-                        {
-                            anyhow::ensure!(
-                                result
-                                    .structured_content
-                                    .as_ref()
-                                    .is_some_and(|value| value["state"] == "succeeded"),
-                                "The MCP test task failed. See the result above"
-                            );
-                            break;
+                            .ok_or_else(|| anyhow::anyhow!("MCP did not return a task state"))?;
+                        match state {
+                            "queued" | "starting" | "running" | "cancelling" => continue,
+                            "waiting_input" => {
+                                eprintln!("Review the pending request in Pivor desktop");
+                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            }
+                            "succeeded" => break,
+                            _ => anyhow::bail!("The MCP test task failed. See the result above"),
                         }
                     }
                 } else {
@@ -325,6 +328,10 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
             }
             service.cancel().await?;
             child.wait().await?;
+        }
+        Action::Stop { cancel_active } => {
+            pivor_client::stop_running_service(&data_dir, cancel_active).await?;
+            println!("{}", serde_json::json!({"stopped":true}));
         }
         action => {
             let client = ServiceClient::discover(&data_dir).await?;
@@ -402,7 +409,6 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                         .await?,
                 )?,
                 Action::Cancel { id } => serde_json::to_value(client.cancel(&id).await?)?,
-                Action::Stop => client.shutdown().await?,
                 _ => unreachable!(),
             };
             println!("{}", serde_json::to_string_pretty(&value)?);

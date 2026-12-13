@@ -2,6 +2,7 @@ import { translate, type Locale } from '@/i18n/locale'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type {
+  ApprovalResponse,
   CliStatus,
   Health,
   Settings,
@@ -228,6 +229,14 @@ export const api = {
     isTauri()
       ? invoke<Settings>('save_settings', { settings })
       : preview<Settings>('/settings', 'PUT', settings),
+  answerApproval: (id: string, response: ApprovalResponse) =>
+    isTauri()
+      ? invoke<void>('answer_approval', { id, response })
+      : preview<void>(
+          `/tasks/${encodeURIComponent(id)}/approval`,
+          'POST',
+          response,
+        ),
   cancel: (id: string) =>
     isTauri()
       ? invoke<TaskRecord>('cancel_task', { id })

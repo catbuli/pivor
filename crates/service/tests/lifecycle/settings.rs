@@ -37,6 +37,32 @@ async fn authentication_workspace_and_disabled_agent_are_enforced() {
     )
     .unwrap();
     let http = reqwest::Client::new();
+    assert_ne!(discovery.mcp_token, discovery.token);
+    assert!(!discovery.mcp_token.is_empty());
+    for (path, token) in [
+        ("/mcp", &discovery.token),
+        ("/api/v1/tasks/example/approval", &discovery.mcp_token),
+        ("/api/v1/service/stop", &discovery.mcp_token),
+    ] {
+        assert_eq!(
+            http.post(format!("{}{path}", discovery.endpoint))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    assert_eq!(
+        http.post(format!("{}/api/v1/shutdown", discovery.endpoint))
+            .bearer_auth(&discovery.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     assert_eq!(
         http.get(format!("{}/api/v1/health", discovery.endpoint))
             .send()

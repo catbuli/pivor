@@ -22,6 +22,8 @@ fn emit(value: serde_json::Value) {
     io::stdout().flush().unwrap();
 }
 
+mod approval;
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments == ["--version"] {
@@ -83,6 +85,12 @@ fn main() {
         println!(
             "Fetching available models...\nfixture-fast\tFixture Fast\nfixture-deep\tFixture Deep"
         );
+        return;
+    }
+    if arguments.starts_with(&["app-server".into(), "--stdio".into()])
+        || arguments.first().is_some_and(|arg| arg == "acp")
+    {
+        approval::run(&arguments);
         return;
     }
     if arguments == ["app-server"] {

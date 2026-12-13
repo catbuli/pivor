@@ -1,6 +1,8 @@
+mod approval;
 use super::{invalid_mcp_config, mcp_conflict};
 use crate::clis::ParsedOutput;
 use crate::executables::ExecutableEnvironment;
+pub(super) use approval::{Codex, interactive_command};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
 };
@@ -9,7 +11,7 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use toml_edit::{DocumentMut, Item, Table, value};
 
-const SKILL_VERSION: &str = "3";
+const SKILL_VERSION: &str = "4";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
 pub fn bundled_app(path: &Path) -> &'static str {

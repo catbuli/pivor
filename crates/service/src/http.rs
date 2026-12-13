@@ -40,6 +40,7 @@ impl IntoResponse for HttpError {
                 StatusCode::FORBIDDEN
             }
             "idempotency_conflict"
+            | "approval_closed"
             | "config_changed"
             | "mcp_target_confirmation_required"
             | "settings_changed"
@@ -121,10 +122,10 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/tasks/{id}", get(task))
         .route("/api/v1/tasks/{id}/diff", get(diff::task_diff))
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
+        .route("/api/v1/tasks/{id}/approval", post(answer_approval))
         .route("/api/v1/tasks/{id}/wait", post(wait_task))
         .route("/api/v1/tasks/{id}/resume", post(resume_task))
         .route("/api/v1/tasks/{id}/handoff", post(handoff_task))
-        .route("/api/v1/shutdown", post(shutdown))
         .route_service("/mcp", mcp)
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -138,12 +139,18 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
         _ => "OTHER".into(),
     };
     let route = request.extensions().get::<MatchedPath>().cloned();
-    let expected = format!("Bearer {}", state.discovery.token);
-    let authenticated = request
-        .headers()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        == Some(expected.as_str());
+    let token = if route.as_ref().is_some_and(|path| path.as_str() == "/mcp") {
+        &state.discovery.mcp_token
+    } else {
+        &state.discovery.token
+    };
+    let expected = format!("Bearer {token}");
+    let authenticated = !token.is_empty()
+        && request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            == Some(expected.as_str());
     service_log::CURRENT
         .scope(state.log, async move {
             let response = if !authenticated {
@@ -226,7 +233,7 @@ fn http_rejection(status: StatusCode, code: &str, message: &'static str) -> Resp
 }
 async fn health(State(state): State<AppState>) -> Json<Health> {
     Json(Health {
-        api_version: API_VERSION,
+        api_version: SERVICE_COMPAT_VERSION,
         version: env!("CARGO_PKG_VERSION").into(),
         instance_id: state.discovery.instance_id.clone(),
         active_tasks: state.manager.active_count().await,
@@ -315,9 +322,4 @@ async fn discover_agent_models(
     Ok(Json(
         state.manager.discover_agent_models(body(payload)?).await?,
     ))
-}
-
-async fn shutdown(State(state): State<AppState>) -> Json<serde_json::Value> {
-    state.stop.cancel();
-    Json(serde_json::json!({"stopping": true}))
 }

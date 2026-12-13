@@ -43,6 +43,13 @@ pub async fn ensure_service(data_dir: &Path, executable: &Path) -> Result<Servic
     match ServiceClient::discover(data_dir).await {
         Ok(client) => return Ok(client),
         Err(error) if error.code == "service_unavailable" => {}
+        Err(error) if error.code == "incompatible_service" => {
+            match stop_for_upgrade(data_dir).await {
+                Ok(()) => {}
+                Err(e) if e.code == "service_unavailable" => {}
+                Err(e) => return Err(e),
+            }
+        }
         Err(error) => {
             let _ = app_log::append(
                 data_dir,
@@ -105,6 +112,52 @@ pub async fn ensure_service(data_dir: &Path, executable: &Path) -> Result<Servic
             ))
         }
     }
+}
+
+const LEGACY_STOP_COMPAT_VERSION: u32 = 2;
+
+async fn stop_for_upgrade(data_dir: &Path) -> Result<(), ApiError> {
+    let discovery = ServiceClient::read_local_discovery(data_dir).await?;
+    if discovery.api_version != LEGACY_STOP_COMPAT_VERSION {
+        return Err(incompatible_service());
+    }
+    let client = ServiceClient::new(data_dir, discovery.clone())?;
+    let health = client.verify_discovery(&discovery).await?;
+    if health.active_tasks != 0 {
+        return Err(ApiError::new(
+            "active_tasks_running",
+            "The previous service still has active tasks. Let them finish, then reconnect to upgrade",
+        ));
+    }
+    let request = StopServiceRequest {
+        instance_id: health.instance_id.clone(),
+        active_task_ids: Vec::new(),
+    };
+    client
+        .send::<serde_json::Value>(
+            client
+                .authenticated_request(&discovery, reqwest::Method::POST, "/service/stop")
+                .json(&request),
+        )
+        .await?;
+    wait_for_service_stop(data_dir, &health.instance_id).await
+}
+
+pub async fn stop_running_service(data_dir: &Path, cancel_active: bool) -> Result<(), ApiError> {
+    let client = match ServiceClient::discover(data_dir).await {
+        Ok(client) => client,
+        Err(e) if e.code == "incompatible_service" => return stop_for_upgrade(data_dir).await,
+        Err(e) => return Err(e),
+    };
+    let instance_id = client.stop_current(cancel_active).await?;
+    wait_for_service_stop(data_dir, &instance_id).await
+}
+
+fn incompatible_service() -> ApiError {
+    ApiError::new(
+        "incompatible_service",
+        "Incompatible local service address or version. Use a matching Pivor client",
+    )
 }
 
 fn spawn_service(data_dir: &Path, executable: &Path) -> Result<std::process::Child, ApiError> {
@@ -178,20 +231,33 @@ pub struct ServiceClient {
 impl ServiceClient {
     pub async fn discover(data_dir: &Path) -> Result<Self, ApiError> {
         let discovery = Self::read_discovery(data_dir).await?;
-        let client = Self {
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(40))
-                .build()
-                .map_err(|e| ApiError::new("client_error", e.to_string()))?,
-            data_dir: data_dir.to_path_buf(),
-            discovery: Arc::new(Mutex::new(discovery.clone())),
-        };
+        let client = Self::new(data_dir, discovery.clone())?;
         client.verify_discovery(&discovery).await?;
         Ok(client)
     }
 
+    fn new(data_dir: &Path, discovery: Discovery) -> Result<Self, ApiError> {
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(40))
+                .build()
+                .map_err(|e| ApiError::new("client_error", e.to_string()))?,
+            data_dir: data_dir.to_path_buf(),
+            discovery: Arc::new(Mutex::new(discovery)),
+        })
+    }
+
     async fn read_discovery(data_dir: &Path) -> Result<Discovery, ApiError> {
+        let discovery = Self::read_local_discovery(data_dir).await?;
+        if discovery.api_version != SERVICE_COMPAT_VERSION {
+            return Err(incompatible_service());
+        }
+        Ok(discovery)
+    }
+
+    async fn read_local_discovery(data_dir: &Path) -> Result<Discovery, ApiError> {
         let bytes = tokio::fs::read(data_dir.join("runtime.json"))
             .await
             .map_err(|_| {
@@ -208,27 +274,39 @@ impl ServiceClient {
         })?;
         let url = reqwest::Url::parse(&discovery.endpoint)
             .map_err(|_| ApiError::new("invalid_discovery", "Invalid service address"))?;
-        let host_is_local = matches!(url.host_str(), Some("127.0.0.1") | Some("::1"));
-        if url.scheme() != "http" || !host_is_local || discovery.api_version != API_VERSION {
-            return Err(ApiError::new(
-                "incompatible_service",
-                "Incompatible service address or API version",
-            ));
+        let host_is_local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+        if url.scheme() != "http"
+            || !host_is_local
+            || discovery.endpoint != url.origin().ascii_serialization()
+            || discovery.token.is_empty()
+            || discovery.instance_id.is_empty()
+        {
+            return Err(incompatible_service());
         }
         Ok(discovery)
     }
 
-    async fn verify_discovery(&self, discovery: &Discovery) -> Result<(), ApiError> {
+    async fn verify_discovery(&self, discovery: &Discovery) -> Result<Health, ApiError> {
         let health: Health = self
             .send(self.authenticated_request(discovery, reqwest::Method::GET, "/health"))
             .await?;
-        if health.instance_id != discovery.instance_id || health.api_version != API_VERSION {
+        if health.instance_id != discovery.instance_id
+            || health.api_version != discovery.api_version
+        {
             return Err(ApiError::new(
                 "instance_mismatch",
                 "The service instance has changed. Reconnect to the service",
             ));
         }
-        Ok(())
+        let expected = tokio::fs::canonicalize(&self.data_dir).await;
+        let actual = tokio::fs::canonicalize(&health.data_dir).await;
+        if !matches!((expected, actual), (Ok(expected), Ok(actual)) if expected == actual) {
+            return Err(ApiError::new(
+                "instance_mismatch",
+                "The running service uses another data directory",
+            ));
+        }
+        Ok(health)
     }
 
     async fn current_discovery(&self) -> Result<Discovery, ApiError> {
@@ -475,6 +553,19 @@ impl ServiceClient {
         )
         .await
     }
+    pub async fn answer_approval(
+        &self,
+        id: &str,
+        response: &ApprovalResponse,
+    ) -> Result<(), ApiError> {
+        self.request(
+            reqwest::Method::POST,
+            &format!("/tasks/{}/approval", valid_id(id)?),
+            Some(response),
+        )
+        .await
+    }
+
     pub async fn cancel(&self, id: &str) -> Result<TaskRecord, ApiError> {
         self.request::<TaskRecord, ()>(
             reqwest::Method::POST,
@@ -491,9 +582,32 @@ impl ServiceClient {
         )
         .await
     }
-    pub async fn shutdown(&self) -> Result<serde_json::Value, ApiError> {
-        self.request::<_, ()>(reqwest::Method::POST, "/shutdown", None)
-            .await
+    async fn stop_current(&self, cancel_active: bool) -> Result<String, ApiError> {
+        let health = self.health().await?;
+        if health.active_tasks > 0 && !cancel_active {
+            return Err(ApiError::new(
+                "active_tasks_running",
+                "Tasks are running. Let them finish or use pivor stop --cancel-active to cancel them",
+            ));
+        }
+        let active_task_ids = if cancel_active {
+            self.active_tasks()
+                .await?
+                .into_iter()
+                .map(|task| task.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.stop_service(&StopServiceRequest {
+            instance_id: health.instance_id.clone(),
+            active_task_ids,
+        })
+        .await?;
+        Ok(health.instance_id)
+    }
+    pub async fn shutdown(&self) -> Result<(), ApiError> {
+        self.stop_current(true).await.map(|_| ())
     }
     async fn get<T: DeserializeOwned>(&self, route: &str) -> Result<T, ApiError> {
         self.request::<T, ()>(reqwest::Method::GET, route, None)

@@ -10,7 +10,7 @@ use tokio::process::Command;
 use yaml_edit::YamlFile;
 
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
-const SKILL_VERSION: &str = "1.2.0";
+const SKILL_VERSION: &str = "1.3.0";
 
 pub const READ_ONLY_RESTRICTION: &str = "Hermes CLI does not support read-only mode";
 pub const UNCONFIRMED_EXECUTION: UnconfirmedExecution = UnconfirmedExecution {

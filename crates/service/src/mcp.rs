@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+mod approvals;
+use rmcp::handler::server::tool::{InputResponses as ToolInputResponses, RequestState};
 mod responses;
 use responses::{ResponseMode, TaskInput, View};
 
@@ -92,6 +94,7 @@ impl WaitProgress {
             (TaskState::Queued, None) => "Queued".into(),
             (TaskState::Starting, _) => "Starting".into(),
             (TaskState::Running, _) => "Running".into(),
+            (TaskState::WaitingInput, _) => "Waiting for approval".into(),
             (TaskState::Cancelling, _) => "Cancelling".into(),
             (TaskState::Succeeded, _) => "Completed".into(),
             (TaskState::Failed, _) => "Failed".into(),
@@ -153,6 +156,7 @@ pub struct PivorMcp {
     backend: Backend,
     tool_router: ToolRouter<Self>,
     nested: bool,
+    forms: Arc<Mutex<approvals::Forms>>,
     connection_source: McpConnectionEvent,
     peer_client_name: Arc<Mutex<Option<String>>>,
 }
@@ -184,6 +188,7 @@ impl PivorMcp {
         Self {
             backend,
             tool_router: Self::tool_router(),
+            forms: Default::default(),
             nested: std::env::var_os("PIVOR_PARENT_TASK_ID").is_some(),
             connection_source,
             peer_client_name: Arc::new(Mutex::new(None)),
@@ -252,7 +257,7 @@ impl PivorMcp {
         &self,
         request: &WaitTaskRequest,
         token: ProgressToken,
-        context: RequestContext<RoleServer>,
+        context: &RequestContext<RoleServer>,
     ) -> Result<TaskRecord, ApiError> {
         let wait = self.wait_task(request);
         tokio::pin!(wait);
@@ -274,14 +279,14 @@ impl PivorMcp {
             let update = tokio::select! {
                 settled = &mut wait => {
                     if let Ok(task) = &settled {
-                        progress.notify(task, &token, &context).await;
+                        progress.notify(task, &token, context).await;
                     }
                     return settled;
                 }
                 update = poll => update,
             };
             if let Ok(task) = update
-                && !progress.notify(&task, &token, &context).await
+                && !progress.notify(&task, &token, context).await
             {
                 return wait.await;
             }
@@ -375,7 +380,8 @@ impl PivorMcp {
         if let Err(error) = self.prepare_dispatch(&mut request.caller) {
             return result(Err::<TaskRecord, _>(error));
         }
-        response_mode.respond(
+        self.dispatched(
+            response_mode,
             match &self.backend {
                 Backend::Local(manager) => manager.with_service_log(manager.start(request)).await,
                 Backend::Remote(client) => client.start(&request).await,
@@ -426,7 +432,8 @@ impl PivorMcp {
         if let Err(error) = self.prepare_dispatch(&mut request.caller) {
             return result(Err::<TaskRecord, _>(error));
         }
-        response_mode.respond(
+        self.dispatched(
+            response_mode,
             match &self.backend {
                 Backend::Local(manager) => manager.with_service_log(manager.resume(request)).await,
                 Backend::Remote(client) => client.resume(&request).await,
@@ -449,7 +456,8 @@ impl PivorMcp {
         if let Err(error) = self.prepare_dispatch(&mut request.caller) {
             return result(Err::<TaskRecord, _>(error));
         }
-        response_mode.respond(
+        self.dispatched(
+            response_mode,
             match &self.backend {
                 Backend::Local(manager) => manager.with_service_log(manager.handoff(request)).await,
                 Backend::Remote(client) => client.handoff(&request).await,
@@ -459,27 +467,33 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Wait up to 20 seconds for a task to finish. If it is still running, this returns the current state and you can call again. A wait timeout leaves the task running. Include progressToken in MCP metadata to receive progress notifications. Prefer response_mode=compact for state and next without output. Use task_result when finished.",
-        annotations(
-            read_only_hint = true,
-            destructive_hint = false,
-            open_world_hint = false
-        )
+        description = "Wait up to 20 seconds for task completion or human approval. If a form fails, retry task_wait once with the same task_id. If that fails or waiting_input is returned, ask the user to review the pending request in Pivor desktop. Continue with the same task_id. Never answer a form on the user’s behalf. A wait timeout leaves the task running. Include progressToken in MCP metadata to receive progress notifications. Prefer response_mode=compact for state and next without output. Use task_result when finished."
     )]
     async fn task_wait(
         &self,
         Parameters(input): Parameters<TaskInput<WaitTaskRequest>>,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+        RequestState(state): RequestState,
+        ToolInputResponses(answers): ToolInputResponses,
+    ) -> Result<CallToolResponse, McpError> {
         let TaskInput {
             response_mode,
             request,
         } = input;
-        let task = match context.meta.get_progress_token() {
-            Some(token) => self.wait_with_progress(&request, token, context).await,
+        self.answer_form(&request.task_id, state, answers).await?;
+        let mut task = match context.meta.get_progress_token() {
+            Some(token) => self.wait_with_progress(&request, token, &context).await,
             None => self.wait_task(&request).await,
         };
-        response_mode.respond(task, View::Wait)
+        if let Ok(record) = &task
+            && record.pending_approval().is_some()
+        {
+            if let Some(form) = self.review(record, &context).await? {
+                return Ok(form);
+            }
+            task = self.task_view(&request.task_id, TaskQuery::default()).await;
+        }
+        response_mode.respond(task, View::Wait).map(Into::into)
     }
 
     #[tool(

@@ -5,7 +5,8 @@ use axum::{
     response::Response,
 };
 use pivor_core::{
-    API_VERSION, CliId, Discovery, ResumeTaskRequest, Settings, StartTaskRequest, TaskState,
+    CliId, Discovery, ResumeTaskRequest, SERVICE_COMPAT_VERSION, Settings, StartTaskRequest,
+    TaskState,
 };
 use serde_json::{Value, json};
 use std::{convert::Infallible, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
@@ -93,10 +94,11 @@ printf '%s\n' '{"type":"turn.completed"}'
         manager: manager.clone(),
         discovery: Arc::new(Discovery {
             endpoint: "http://127.0.0.1:0".into(),
-            token: "http-test-token".into(),
+            token: "management-test-token".into(),
+            mcp_token: "http-test-token".into(),
             instance_id: "fixture".into(),
             pid: std::process::id(),
-            api_version: API_VERSION,
+            api_version: SERVICE_COMPAT_VERSION,
         }),
         data_dir: data_dir.clone(),
         stop: stop.clone(),
@@ -391,7 +393,7 @@ printf '%s\n' '{"type":"turn.completed"}'
             .method("POST")
             .uri(format!("/api/v1/tasks/{task_id}/handoff"))
             .header("Host", "127.0.0.1")
-            .header("Authorization", "Bearer http-test-token")
+            .header("Authorization", "Bearer management-test-token")
             .header("Content-Type", "application/json")
             .body(Body::from(arguments.to_string()))
             .unwrap(),

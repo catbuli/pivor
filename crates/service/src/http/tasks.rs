@@ -78,6 +78,15 @@ pub(super) async fn start_task(
 ) -> ApiResult<TaskRecord> {
     Ok(Json(state.manager.start(body(payload)?).await?))
 }
+pub(super) async fn answer_approval(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+    payload: Result<Json<ApprovalResponse>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<()> {
+    state.manager.answer_approval(&id, body(payload)?).await?;
+    Ok(Json(()))
+}
+
 pub(super) async fn cancel_task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,

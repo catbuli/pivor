@@ -11,6 +11,7 @@ const taskStateLabels: Record<TaskState, MessageKey> = {
   queued: 'taskState.queued',
   starting: 'taskState.starting',
   running: 'taskState.running',
+  waiting_input: 'taskState.waiting_input',
   cancelling: 'taskState.cancelling',
   succeeded: 'taskState.succeeded',
   failed: 'taskState.failed',
@@ -91,7 +92,9 @@ export function worktreeDetail(message: string) {
 }
 
 export const isTaskActive = (state: TaskState) =>
-  ['queued', 'starting', 'running', 'cancelling'].includes(state)
+  ['queued', 'starting', 'running', 'waiting_input', 'cancelling'].includes(
+    state,
+  )
 
 export function taskTime(value: string) {
   return new Date(value).toLocaleString(getLocale(), {
@@ -107,6 +110,7 @@ export const taskStateTones = {
   queued: 'warning',
   starting: 'info',
   running: 'info',
+  waiting_input: 'warning',
   cancelling: 'warning',
   succeeded: 'success',
   failed: 'danger',

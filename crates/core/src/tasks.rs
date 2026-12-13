@@ -10,6 +10,7 @@ pub enum TaskState {
     Queued,
     Starting,
     Running,
+    WaitingInput,
     Cancelling,
     Succeeded,
     Failed,
@@ -271,7 +272,41 @@ pub struct PermissionContext {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    Command,
+    FileChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    ApproveOnce,
+    Deny,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalResponse {
+    pub request_id: String,
+    pub decision: ApprovalDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TaskApproval {
+    pub request_id: String,
+    pub kind: ApprovalKind,
+    pub expires_at: String,
+    pub detail: Option<String>,
+    pub decision: Option<ApprovalDecision>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TaskRecord {
+    #[serde(default)]
+    pub interactive_approval: bool,
+    #[serde(default)]
+    pub approvals: Vec<TaskApproval>,
     pub id: String,
     #[serde(default)]
     pub session_id: String,
@@ -340,10 +375,28 @@ pub struct TaskRecord {
     pub output_storage_shortfall: Option<bool>,
     pub events: Vec<TaskEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dispatch_created: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_command: Option<String>,
 }
 
 impl TaskRecord {
+    pub fn pending_approval(&self) -> Option<&TaskApproval> {
+        if self.state != TaskState::WaitingInput {
+            return None;
+        }
+        self.approvals
+            .iter()
+            .find(|a| a.detail.is_some() && a.decision.is_none())
+    }
+
+    pub fn clear_approval_details(&mut self) {
+        for approval in &mut self.approvals {
+            approval.detail = None;
+        }
+    }
+
     pub fn borrowed_worktree_owner(&self) -> Option<&str> {
         self.handoff.as_ref()?.worktree_owner_session_id.as_deref()
     }

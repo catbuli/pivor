@@ -150,7 +150,7 @@ impl TaskManager {
             .replay(request.idempotency_key.as_deref(), &canonical)
             .await?
         {
-            return Ok(self.attach_wait_command(task));
+            return Ok(self.dispatch_receipt(task, false));
         }
         let source = self.handoff_source(&request.source_task_id).await?;
         let info = handoff::details(&source, &request)?;
@@ -183,7 +183,7 @@ impl TaskManager {
             .replay(request.idempotency_key.as_deref(), &canonical_request)
             .await?
         {
-            return Ok(self.attach_wait_command(task));
+            return Ok(self.dispatch_receipt(task, false));
         }
         let previous = self.resumable_task(&request.task_id).await?;
         self.start_with_session(
@@ -271,14 +271,6 @@ impl TaskManager {
         if matches!(origin, Origin::New) {
             inputs::normalize_files(&mut request.files)?;
             inputs::validate_schema(request.output_schema.as_ref())?;
-        }
-        if request.output_schema.is_some()
-            && !crate::adapters::supports_output_schema(request.cli_id)
-        {
-            return Err(ApiError::new(
-                "unsupported_capability",
-                "This Agent does not support output_schema",
-            ));
         }
         if request.reasoning_effort.is_some()
             && !crate::adapters::supports_reasoning_override(request.cli_id)
@@ -378,7 +370,7 @@ impl TaskManager {
                     .replay(request.idempotency_key.as_deref(), &canonical)
                     .await?
                 {
-                    return Ok(self.attach_wait_command(task));
+                    return Ok(self.dispatch_receipt(task, false));
                 }
                 canonical
             }
@@ -386,9 +378,28 @@ impl TaskManager {
         let mut config = settings
             .agents
             .iter()
-            .find(|agent| agent.id == request.cli_id && agent.enabled)
+            .find(|agent| agent.id == request.cli_id)
             .cloned()
             .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is disabled"))?;
+        if config.interactive_approval && !crate::adapters::supports_approval(config.id) {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                "This CLI does not support interactive approval",
+            ));
+        }
+        if request.output_schema.is_some() && !crate::adapters::supports_output_schema(&config) {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                if config.interactive_approval {
+                    "This CLI cannot enforce output_schema during interactive approval. Omit output_schema or choose a compatible CLI"
+                } else {
+                    "This CLI does not support output_schema"
+                },
+            ));
+        }
+        if !config.enabled {
+            return Err(ApiError::new("agent_unavailable", "This Agent is disabled"));
+        }
         let permission_context =
             resolve_permissions(&mut config, request.permission, &origin, settings.revision)?;
         let existing_worktree = origin
@@ -479,7 +490,7 @@ impl TaskManager {
                     ),
                 )
             })?;
-        if request.output_schema.is_some() {
+        if request.output_schema.is_some() && !config.interactive_approval {
             crate::adapters::check_output_schema(
                 config.id,
                 &executable,
@@ -643,7 +654,7 @@ impl TaskManager {
             if let Some(tree) = prepared {
                 discard(tree).await.map_err(crate::internal)?;
             }
-            return Ok(self.attach_wait_command(record));
+            return Ok(self.dispatch_receipt(record, false));
         }
         let now = crate::now();
         request.caller = request.caller.and_then(|value| {
@@ -657,6 +668,8 @@ impl TaskManager {
         });
         let previous = origin.previous_turn();
         let record = TaskRecord {
+            interactive_approval: config.interactive_approval,
+            approvals: Vec::new(),
             session_id: previous
                 .map(|task| task.session_id.clone())
                 .filter(|value| !value.is_empty())
@@ -695,6 +708,7 @@ impl TaskManager {
             output_source_truncated: None,
             output_storage_shortfall: None,
             events: Vec::new(),
+            dispatch_created: None,
             wait_command: None,
         };
         let source_context = match origin {
@@ -715,10 +729,12 @@ impl TaskManager {
                 }
                 let (record, _) = result?;
                 let task = self.task(&record.id).await?;
-                return Ok(self.attach_wait_command(task));
+                return Ok(self.dispatch_receipt(task, false));
             }
         };
+        let (decisions, responses) = tokio::sync::mpsc::channel(4);
         let active = Arc::new(Active {
+            decisions,
             record: Mutex::new(record.clone()),
             cancel: CancellationToken::new(),
             changed: Notify::new(),
@@ -756,6 +772,7 @@ impl TaskManager {
                     &config,
                     ExecutionRequest {
                         task: request,
+                        responses,
                         source_context,
                     },
                     &execution_cwd,
@@ -767,7 +784,7 @@ impl TaskManager {
         }));
         let _ = ready.await;
         let task = self.task(&record.id).await?;
-        Ok(self.attach_wait_command(task))
+        Ok(self.dispatch_receipt(task, true))
     }
 
     async fn recheck_submission(
@@ -824,7 +841,11 @@ impl TaskManager {
         Ok(None)
     }
 
-    fn attach_wait_command(&self, mut record: TaskRecord) -> TaskRecord {
+    fn dispatch_receipt(&self, mut record: TaskRecord, created: bool) -> TaskRecord {
+        record.dispatch_created = Some(created);
+        if record.interactive_approval {
+            return record;
+        }
         record.wait_command = crate::ipc::prepare_task(&self.0.data_dir, &record.id);
         if record.wait_command.is_some()
             && record.state.is_terminal()

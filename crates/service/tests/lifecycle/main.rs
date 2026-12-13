@@ -130,7 +130,7 @@ impl Harness {
             rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
                 format!("{}/mcp", discovery.endpoint),
             )
-            .auth_header(discovery.token);
+            .auth_header(discovery.mcp_token);
         ().serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap()
@@ -185,6 +185,7 @@ async fn wait_for_cleanup_preview(
 }
 
 mod adapters;
+mod approvals;
 mod handoff;
 mod history;
 mod inputs;

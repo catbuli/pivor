@@ -61,7 +61,7 @@ fn cleanup_confirmed(outcome: &OrphanCleanupOutcome) -> bool {
 
 impl Store {
     pub(super) async fn recover_processes(&self, data_dir: &Path) -> Result<(), ApiError> {
-        let tasks = self.records("SELECT data FROM tasks WHERE json_extract(data, '$.state') IN ('queued','starting','running','cancelling')").await?;
+        let tasks = self.records("SELECT data FROM tasks WHERE json_extract(data, '$.state') IN ('queued','starting','running','waiting_input','cancelling')").await?;
         let (ids, identities): (Vec<_>, Vec<_>) = self.task_processes().await?.into_iter().unzip();
         let outcomes =
             service_log::spawn_blocking(move || terminate_orphaned_processes(identities))
@@ -71,6 +71,7 @@ impl Store {
         for mut task in tasks {
             let outcome = outcomes.remove(&task.id);
             let clear_process = outcome.as_ref().is_some_and(cleanup_confirmed);
+            task.clear_approval_details();
             task.state = TaskState::Interrupted;
             task.updated_at = crate::now();
             task.finished_at = Some(task.updated_at.clone());

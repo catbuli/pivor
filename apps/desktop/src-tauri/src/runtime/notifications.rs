@@ -21,6 +21,7 @@ struct TaskTracker {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TaskNotification {
+    Approval,
     Started,
     Resumed,
     Completed,
@@ -37,6 +38,7 @@ impl TaskNotification {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let key = match (self, caller.is_some()) {
+            (Self::Approval, _) => "notification.approval",
             (Self::Started, false) => "notification.started",
             (Self::Started, true) => "notification.startedWithCaller",
             (Self::Resumed, false) => "notification.resumed",
@@ -88,6 +90,9 @@ impl TaskTracker {
                     return None;
                 }
                 let notification = match task.state {
+                    TaskState::WaitingInput if previous != Some(&TaskState::WaitingInput) => {
+                        TaskNotification::Approval
+                    }
                     TaskState::Succeeded => TaskNotification::Completed,
                     TaskState::Failed => TaskNotification::Failed,
                     TaskState::Interrupted => TaskNotification::Interrupted,

@@ -296,6 +296,8 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         handoff: None,
         permission: None,
         permission_context: None,
+        interactive_approval: false,
+        approvals: Vec::new(),
         execution_cwd: None,
         cli_id: CliId::Codex,
         caller: None,
@@ -325,9 +327,14 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         output_source_truncated: None,
         output_storage_shortfall: None,
         events: vec![],
+        dispatch_created: None,
         wait_command: None,
     };
     store.insert(task.clone(), None, "{}".into()).await.unwrap();
+    let mut waiting = session_task("waiting", "waiting");
+    waiting.interactive_approval = true;
+    waiting.state = TaskState::WaitingInput;
+    store.insert(waiting, None, "{}".into()).await.unwrap();
     for index in 0..101 {
         task.id = format!("done-{index}");
         task.session_id = task.id.clone();
@@ -336,6 +343,10 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
     }
     drop(store);
     let store = Store::open(&path).await.unwrap();
+    assert_eq!(
+        store.task("waiting".into()).await.unwrap().state,
+        TaskState::Interrupted
+    );
     assert_eq!(
         store.task("unfinished".into()).await.unwrap().state,
         TaskState::Interrupted
@@ -363,6 +374,8 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
         handoff: None,
         permission: None,
         permission_context: None,
+        interactive_approval: false,
+        approvals: Vec::new(),
         execution_cwd: None,
         cli_id: CliId::Codex,
         caller: None,
@@ -392,6 +405,7 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
         output_source_truncated: None,
         output_storage_shortfall: None,
         events: vec![],
+        dispatch_created: None,
         wait_command: None,
     };
     store.insert(task.clone(), None, "{}".into()).await.unwrap();
@@ -523,6 +537,8 @@ fn session_task(id: &str, session_id: &str) -> TaskRecord {
         handoff: None,
         permission: None,
         permission_context: None,
+        interactive_approval: false,
+        approvals: Vec::new(),
         execution_cwd: None,
         cli_id: CliId::Codex,
         caller: None,
@@ -552,6 +568,7 @@ fn session_task(id: &str, session_id: &str) -> TaskRecord {
         output_source_truncated: None,
         output_storage_shortfall: None,
         events: vec![],
+        dispatch_created: None,
         wait_command: None,
     }
 }

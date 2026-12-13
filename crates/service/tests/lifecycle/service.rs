@@ -173,6 +173,14 @@ async fn service_lock_shutdown_and_restart_preserve_records() {
         .start(&harness.request("sleep"))
         .await
         .unwrap();
+    assert_eq!(
+        pivor_client::stop_running_service(&data, false)
+            .await
+            .unwrap_err()
+            .code,
+        "active_tasks_running"
+    );
+    assert_eq!(harness.client.health().await.unwrap().active_tasks, 1);
     harness.client.shutdown().await.unwrap();
     harness.server.await.unwrap().unwrap();
     let server = tokio::spawn(pivor_service::serve(data.clone()));

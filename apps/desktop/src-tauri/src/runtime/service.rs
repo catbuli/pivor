@@ -1,5 +1,5 @@
 use pivor_client::{ServiceClient, app_log, default_data_dir, ensure_service};
-use pivor_core::{ApiError, Discovery, ServiceLogLevel, ServiceStatus, StopServiceRequest};
+use pivor_core::{ApiError, ServiceLogLevel, ServiceStatus, StopServiceRequest};
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -19,42 +19,23 @@ pub async fn stop_for_update(
 ) -> Result<tokio::sync::MutexGuard<'static, ()>, ApiError> {
     let operation = SERVICE_OPERATION.lock().await;
     let previous = SERVICE_STOPPED.swap(true, Ordering::SeqCst);
-    let result = async {
-        let client = match ServiceClient::discover(&default_data_dir()).await {
-            Ok(client) => client,
-            Err(error) if error.code == "service_unavailable" => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let health = client.health().await?;
-        let active = client.active_tasks().await?;
-        if !active.is_empty() && !cancel_active_tasks {
-            return Err(ApiError::new(
-                "active_tasks_running",
-                "Active tasks are running. Confirm stopping them before installing the update",
-            ));
-        }
-        let request = StopServiceRequest {
-            instance_id: health.instance_id.clone(),
-            active_task_ids: active.into_iter().map(|task| task.id).collect(),
-        };
-        client.stop_service(&request).await.map_err(|error| {
-            if error.code == "service_tasks_changed" {
-                ApiError::new(
+    match pivor_client::stop_running_service(&default_data_dir(), cancel_active_tasks).await {
+        Ok(()) => Ok(operation),
+        Err(error) if error.code == "service_unavailable" => Ok(operation),
+        Err(error) => {
+            SERVICE_STOPPED.store(previous, Ordering::SeqCst);
+            Err(match error.code.as_str() {
+                "service_tasks_changed" => ApiError::new(
                     "active_tasks_running",
                     "Active tasks changed. Review and confirm again",
-                )
-            } else {
-                error
-            }
-        })?;
-        pivor_client::wait_for_service_stop(&default_data_dir(), &health.instance_id).await
+                ),
+                "active_tasks_running" if cancel_active_tasks => {
+                    ApiError::new("incompatible_service", error.message)
+                }
+                _ => error,
+            })
+        }
     }
-    .await;
-    if let Err(error) = result {
-        SERVICE_STOPPED.store(previous, Ordering::SeqCst);
-        return Err(error);
-    }
-    Ok(operation)
 }
 
 fn desktop_error(error: impl std::fmt::Display) -> ApiError {
@@ -116,32 +97,14 @@ async fn control_service_operation(
             ServiceClient::discover(data_dir)
                 .await?
                 .stop_service(&request)
-                .await
+                .await?;
+            pivor_client::wait_for_service_stop(data_dir, &request.instance_id).await
         }
         .await;
         if let Err(error) = stop {
             SERVICE_STOPPED.store(previous, Ordering::SeqCst);
             return Err(error);
         }
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let current = tokio::fs::read(data_dir.join("runtime.json"))
-                    .await
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Discovery>(&bytes).ok());
-                if current.is_none_or(|current| current.instance_id != request.instance_id) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                "shutdown_timeout",
-                "The service is still cleaning up tasks. Refresh its status shortly",
-            )
-        })?;
     }
     if action == "stop" {
         return Ok(None);

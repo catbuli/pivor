@@ -624,6 +624,7 @@ printf 'environment-ok\n'
             model: None,
             reasoning_effort: None,
             permission: PermissionMode::AllowEdits,
+            interactive_approval: false,
             codex_sandbox: Default::default(),
         };
         let request = StartTaskRequest {
@@ -928,6 +929,7 @@ async fn launches_cli_and_its_runtime_with_the_same_search_environment() {
         model: None,
         reasoning_effort: None,
         permission: PermissionMode::ReadOnly,
+        interactive_approval: false,
         codex_sandbox: Default::default(),
     };
     let request = StartTaskRequest {

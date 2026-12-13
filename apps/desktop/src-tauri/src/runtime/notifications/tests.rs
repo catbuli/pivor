@@ -57,6 +57,24 @@ fn notifications_report_start_and_completion_once() {
 }
 
 #[test]
+fn approval_notifications_are_sent_once_per_waiting_period() {
+    let mut tracker = TaskTracker::default();
+    tracker.observe(&[task("id", TaskState::Running, "1")]);
+    for timestamp in ["2", "4"] {
+        let waiting = [task("id", TaskState::WaitingInput, timestamp)];
+        let notifications = tracker.observe(&waiting);
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].1, TaskNotification::Approval);
+        assert!(tracker.observe(&waiting).is_empty());
+        assert!(
+            tracker
+                .observe(&[task("id", TaskState::Running, timestamp)])
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn notifications_report_resumption_once() {
     let mut tracker = TaskTracker::default();
     tracker.observe(&[]);
@@ -105,6 +123,11 @@ fn notification_titles_use_the_selected_locale_and_optional_caller() {
     let mut task = task("new", TaskState::Queued, "1");
     task.cli_id = CliId::Deepseek;
     let cases = [
+        (
+            TaskNotification::Approval,
+            "notification.approval",
+            "notification.approval",
+        ),
         (
             TaskNotification::Started,
             "notification.started",

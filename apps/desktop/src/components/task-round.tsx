@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { Tabs } from 'radix-ui'
 import { api, errorMessage } from '@/api'
-import type { TaskRecord } from '@/bindings'
+import type { ApprovalDecision, TaskApproval, TaskRecord } from '@/bindings'
 import { CopyButton } from '@/components/shared/copy-button'
 import { KeyValueList } from '@/components/shared/key-value-list'
 import { Section } from '@/components/shared/section'
@@ -41,6 +41,103 @@ const outputChanged = Symbol()
 const panelClass = 'min-w-0 px-4 py-5'
 const proseClass =
   'whitespace-pre-wrap wrap-anywhere font-sans text-sm leading-relaxed select-text'
+
+function ApprovalCard({
+  task,
+  approval,
+  offline,
+}: {
+  task: TaskRecord
+  approval: TaskApproval
+  offline: boolean
+}) {
+  const { t } = useI18n()
+  const [sending, setSending] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [error, setError] = useState('')
+  const pending =
+    task.state === 'waiting_input' && !!approval.detail && !approval.decision
+  const submit = async (decision: ApprovalDecision) => {
+    if (sending || sent || !pending) return
+    setSending(true)
+    setError('')
+    try {
+      await api.answerApproval(task.id, {
+        request_id: approval.request_id,
+        decision,
+      })
+      setSent(true)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setSending(false)
+    }
+  }
+  const label = t(`approval.${approval.kind}`)
+  if (!pending || sent)
+    return (
+      <div
+        className="flex justify-between gap-2 text-xs text-muted-foreground"
+        role="status"
+      >
+        <span>{label}</span>
+        <span>
+          {approval.decision
+            ? t(`approval.${approval.decision}`)
+            : t(sent ? 'approval.sent' : 'approval.closed')}
+        </span>
+      </div>
+    )
+  return (
+    <Section
+      headingLevel="h3"
+      icon={CircleAlert}
+      title={label}
+      className="rounded-xl bg-background px-4 py-3"
+    >
+      <div className="space-y-2 text-xs">
+        <p className="wrap-anywhere select-text">
+          {task.execution_cwd ?? task.cwd} · {taskPermission(task.permission)}
+        </p>
+        <pre
+          tabIndex={0}
+          className="max-h-64 overflow-auto rounded-md bg-muted p-3 whitespace-pre-wrap wrap-anywhere select-text"
+        >
+          {approval.detail}
+        </pre>
+        <p className="text-muted-foreground">
+          {t('approval.expiry', {
+            time: new Date(approval.expires_at).toLocaleTimeString(),
+          })}
+        </p>
+        {error && (
+          <p role="alert" className="text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={offline || sending}
+            onClick={() => void submit('deny')}
+          >
+            {t('approval.deny')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={offline || sending}
+            onClick={() => void submit('approve_once')}
+          >
+            {t('approval.approve_once')}
+          </Button>
+        </div>
+      </div>
+    </Section>
+  )
+}
 
 function PromptCard({ prompt }: { prompt: string }) {
   const { t } = useI18n()
@@ -342,6 +439,14 @@ export const TaskRound = memo(function TaskRound({
   return (
     <>
       <Tabs.Content value="overview" className={cn(panelClass, 'space-y-5')}>
+        {task.approvals?.map((approval) => (
+          <ApprovalCard
+            key={approval.request_id}
+            approval={approval}
+            task={task}
+            offline={offline}
+          />
+        ))}
         {(failure ||
           task.error ||
           ['failed', 'interrupted'].includes(task.state)) && (

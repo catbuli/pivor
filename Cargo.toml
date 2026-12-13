@@ -24,7 +24,7 @@ directories = "6"
 fs2 = "0.4"
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rmcp = { version = "=3.12.1", features = ["server", "client", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "=3.12.1", features = ["server", "client", "elicitation", "transport-io", "transport-streamable-http-server"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

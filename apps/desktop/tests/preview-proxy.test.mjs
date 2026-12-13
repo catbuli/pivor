@@ -44,13 +44,6 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
   })
   const backendToken = 'fixture-backend-token'
   const endpoint = 'http://127.0.0.1:34567'
-  await writeFile(
-    join(dataDir, 'runtime.json'),
-    JSON.stringify({
-      endpoint,
-      token: backendToken,
-    }),
-  )
   process.env.PIVOR_DATA_DIR = dataDir
   const upstream = t.mock.method(globalThis, 'fetch', async (_url, options) => {
     if (options.headers.Accept === 'text/event-stream') {
@@ -61,6 +54,18 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
     return Response.json({ ok: true })
   })
   const root = resolve(import.meta.dirname, '..')
+  const { stdout } = await promisify(execFile)(
+    'cargo',
+    ['run', '--quiet', '--locked', '-p', 'pivor-cli', '--', 'paths'],
+    { cwd: resolve(root, '../..') },
+  )
+  const paths = JSON.parse(stdout)
+  const writeDiscovery = (version) =>
+    writeFile(
+      join(dataDir, 'runtime.json'),
+      JSON.stringify({ endpoint, token: backendToken, api_version: version }),
+    )
+  await writeDiscovery(paths.api_version)
   const { config } = await loadConfigFromFile(
     { command: 'serve', mode: 'development' },
     join(root, 'vite.dev.config.ts'),
@@ -139,14 +144,23 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
   )
 
   await t.test(
+    'the preview rejects an incompatible service before forwarding',
+    async () => {
+      await writeDiscovery(paths.api_version - 1)
+      const before = upstream.mock.callCount()
+      const result = await send('/__pivor/snapshot', {
+        headers: { 'x-pivor-preview-token': token },
+      })
+      assert.equal(result.status, 503)
+      assert.equal(JSON.parse(result.body).code, 'incompatible_service')
+      assert.equal(upstream.mock.callCount(), before)
+      await writeDiscovery(paths.api_version)
+    },
+  )
+
+  await t.test(
     'the preview snapshot loads settings and leaves task activity to its own route',
     async () => {
-      const { stdout } = await promisify(execFile)(
-        'cargo',
-        ['run', '--quiet', '--locked', '-p', 'pivor-cli', '--', 'paths'],
-        { cwd: resolve(root, '../..') },
-      )
-      const paths = JSON.parse(stdout)
       assert.equal(paths.data_dir, dataDir)
       const before = upstream.mock.callCount()
       const response = await send('/__pivor/snapshot', {
@@ -264,6 +278,11 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
         ['GET', '/sessions/session-123/worktree'],
         ['POST', '/sessions/session-123/worktree/cleanup', '{"discard":true}'],
         ['POST', '/tasks/task-123/cancel'],
+        [
+          'POST',
+          '/tasks/task-123/approval',
+          '{"request_id":"op","decision":"deny"}',
+        ],
         ['POST', '/agents/models', '{"cli_id":"codex"}'],
         ['POST', '/connections/install', '{"target_cli_id":"codex"}'],
         ['POST', '/connections/check', '{"target_cli_id":"codex"}'],

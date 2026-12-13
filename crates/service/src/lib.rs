@@ -137,16 +137,20 @@ async fn serve_locked(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), Api
     let address = listener
         .local_addr()
         .map_err(|error| startup_failure("Could not read the listener address", internal(error)))?;
-    let discovery = Arc::new(Discovery {
-        endpoint: format!("http://{address}"),
-        token: format!(
+    let new_token = || {
+        format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
-        ),
+        )
+    };
+    let discovery = Arc::new(Discovery {
+        endpoint: format!("http://{address}"),
+        token: new_token(),
+        mcp_token: new_token(),
         instance_id: uuid::Uuid::new_v4().to_string(),
         pid: std::process::id(),
-        api_version: API_VERSION,
+        api_version: SERVICE_COMPAT_VERSION,
     });
     let stop = CancellationToken::new();
     let state = AppState {

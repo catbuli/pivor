@@ -68,6 +68,8 @@ pub struct CliConfig {
     pub reasoning_effort: Option<String>,
     pub permission: PermissionMode,
     #[serde(default)]
+    pub interactive_approval: bool,
+    #[serde(default)]
     pub codex_sandbox: CodexSandboxConfig,
 }
 
@@ -115,6 +117,7 @@ impl Default for Settings {
                     } else {
                         PermissionMode::ReadOnly
                     },
+                    interactive_approval: false,
                     codex_sandbox: CodexSandboxConfig::default(),
                 })
                 .collect(),

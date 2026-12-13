@@ -120,7 +120,7 @@ impl Store {
                 .query_row(
                     "SELECT latest.data, EXISTS(
                         SELECT 1 FROM tasks WHERE json_extract(data, '$.session_id') = ?1
-                        AND json_extract(data, '$.state') IN ('queued','starting','running','cancelling')
+                        AND json_extract(data, '$.state') IN ('queued','starting','running','waiting_input','cancelling')
                     ) OR EXISTS(
                         SELECT 1 FROM task_processes p JOIN tasks t ON p.task_id = t.id
                         WHERE json_extract(t.data, '$.worktree_path') = json_extract(latest.data, '$.worktree_path')

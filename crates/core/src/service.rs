@@ -193,6 +193,8 @@ pub struct HistoryCleanupResult {
 pub struct Discovery {
     pub endpoint: String,
     pub token: String,
+    #[serde(default)]
+    pub mcp_token: String,
     pub instance_id: String,
     pub pid: u32,
     pub api_version: u32,

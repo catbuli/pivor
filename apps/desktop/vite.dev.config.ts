@@ -8,8 +8,8 @@ import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import baseConfig from './vite.base.config.ts'
 
-type Discovery = { endpoint: string; token: string }
-type RuntimePaths = { data_dir: string; cli_path: string }
+type Discovery = { endpoint: string; token: string; api_version: number }
+type RuntimePaths = { data_dir: string; cli_path: string; api_version: number }
 type Route = { method: string; path: string; query?: true | string }
 
 class PreviewServiceError extends Error {
@@ -41,6 +41,7 @@ const routes: Route[] = [
   { method: 'POST', path: '/history/cleanup' },
   { method: 'POST', path: '/sessions/:id/worktree/cleanup' },
   { method: 'POST', path: '/tasks/:id/cancel' },
+  { method: 'POST', path: '/tasks/:id/approval' },
   { method: 'PUT', path: '/settings' },
 ]
 
@@ -63,10 +64,16 @@ export default defineConfig(async () => {
   })
 })
 
-async function readDiscovery(dataDir: string): Promise<Discovery> {
+async function readDiscovery(paths: RuntimePaths): Promise<Discovery> {
   const discovery = JSON.parse(
-    await readFile(resolve(dataDir, 'runtime.json'), 'utf8'),
+    await readFile(resolve(paths.data_dir, 'runtime.json'), 'utf8'),
   ) as Partial<Discovery>
+  if (!paths.api_version || discovery.api_version !== paths.api_version)
+    throw new PreviewServiceError(
+      503,
+      'incompatible_service',
+      'Restart the service with the current Pivor build',
+    )
   if (
     typeof discovery.endpoint !== 'string' ||
     !/^http:\/\/127\.0\.0\.1:\d+$/.test(discovery.endpoint) ||
@@ -183,7 +190,7 @@ function localPreview(paths: RuntimePaths): Plugin {
         const abort = new AbortController()
         response.once('close', () => abort.abort())
         try {
-          const discovery = await readDiscovery(paths.data_dir)
+          const discovery = await readDiscovery(paths)
           const upstream = await fetch(`${discovery.endpoint}${pathname}`, {
             headers: {
               Authorization: `Bearer ${discovery.token}`,
@@ -233,7 +240,7 @@ async function proxyPreviewApi(
     return
   }
   try {
-    const discovery = await readDiscovery(paths.data_dir)
+    const discovery = await readDiscovery(paths)
     const call = async (endpoint: string, method = 'GET', body?: string) => {
       const result = await fetch(`${discovery.endpoint}/api/v1${endpoint}`, {
         method,

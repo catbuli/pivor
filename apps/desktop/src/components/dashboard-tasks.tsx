@@ -181,6 +181,9 @@ export function DashboardTasks({
     dismissed,
     now,
   )
+  const waiting = activeTasks.filter((task) => task.state === 'waiting_input')
+  const running = activeTasks.filter((task) => task.state !== 'waiting_input')
+  const attentionCount = alerts.length + waiting.length
   const pending = activeTasks.find((task) => task.id === cancelId)
   const historyLink = (
     <Button
@@ -205,18 +208,39 @@ export function DashboardTasks({
           onRetry={status.retry}
         />
       )}
-      {alerts.length > 0 && (
+      {attentionCount > 0 && (
         <Section
           icon={CircleAlert}
           title={
             <>
               {t('dashboard.attention')}
-              <span className={countClass}>{alerts.length}</span>
+              <span className={countClass}>{attentionCount}</span>
             </>
           }
           actions={historyLink}
         >
           <SurfaceCard padding="none">
+            {waiting.map((task) => (
+              <div key={task.id} className={rowClass}>
+                <button
+                  type="button"
+                  className={openClass}
+                  onClick={() => onActivity(task)}
+                >
+                  <ActiveSummary task={task} now={now} />
+                </button>
+                <TaskCancelButton
+                  task={task}
+                  offline={offline}
+                  cancelling={cancelling}
+                  onCancel={(record, button) => {
+                    trigger.current = button
+                    setCancelId(record.id)
+                  }}
+                  compact
+                />
+              </div>
+            ))}
             {alerts.slice(0, 2).map((task) => (
               <div key={task.id} className={rowClass}>
                 <button
@@ -259,19 +283,19 @@ export function DashboardTasks({
           onRetry={retryTasks}
         />
       )}
-      {activeTasks.length > 0 && (
+      {running.length > 0 && (
         <Section
           icon={Activity}
           title={
             <>
               {t('dashboard.activeTasks')}
-              <span className={countClass}>{activeTasks.length}</span>
+              <span className={countClass}>{running.length}</span>
             </>
           }
-          actions={alerts.length ? undefined : historyLink}
+          actions={attentionCount ? undefined : historyLink}
         >
           <SurfaceCard padding="none">
-            {activeTasks.map((task) => (
+            {running.map((task) => (
               <div key={task.id} className={rowClass}>
                 <button
                   type="button"

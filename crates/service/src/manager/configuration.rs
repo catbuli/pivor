@@ -169,6 +169,12 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
         ));
     }
     for agent in &mut settings.agents {
+        if agent.interactive_approval && !crate::adapters::supports_approval(agent.id) {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                "This CLI does not support interactive approval",
+            ));
+        }
         agent.model = trim_override(agent.model.take());
         agent.reasoning_effort = trim_override(agent.reasoning_effort.take());
         if agent.id != CliId::Codex && agent.codex_sandbox != CodexSandboxConfig::default() {

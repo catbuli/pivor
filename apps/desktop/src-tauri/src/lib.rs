@@ -158,6 +158,13 @@ async fn save_settings(settings: Settings) -> Result<Settings, ApiError> {
     service_client().await?.save_settings(&settings).await
 }
 #[tauri::command]
+async fn answer_approval(id: String, response: ApprovalResponse) -> Result<(), ApiError> {
+    service_client()
+        .await?
+        .answer_approval(&id, &response)
+        .await
+}
+#[tauri::command]
 async fn cancel_task(id: String) -> Result<TaskRecord, ApiError> {
     service_client().await?.cancel(&id).await
 }
@@ -308,6 +315,7 @@ pub fn run() {
             open_external_url,
             save_settings,
             cancel_task,
+            answer_approval,
             list_sessions,
             get_session,
             get_task,

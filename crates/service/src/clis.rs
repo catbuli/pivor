@@ -27,10 +27,11 @@ pub async fn inspect_cli_availability(
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .and_then(StartupCheck::timeout_secs);
+    let interactive_approval = adapters::supports_approval(config.id);
     let cancellation = adapters::supports_cancellation(config.id);
     let model_override = adapters::supports_model_override(config.id);
     let reasoning_override = adapters::supports_reasoning_override(config.id);
-    let output_schema = adapters::supports_output_schema(config.id);
+    let output_schema = adapters::supports_output_schema(&config);
     CliStatus {
         detail: match check {
             Some(Ok(result)) => result.detail(),
@@ -52,7 +53,7 @@ pub async fn inspect_cli_availability(
             output_schema,
             cancellation,
             resume: true,
-            interactive_approval: false,
+            interactive_approval,
             model_override,
             reasoning_override,
             reasoning_efforts: Vec::new(),

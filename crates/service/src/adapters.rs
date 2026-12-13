@@ -3,6 +3,7 @@ mod claude;
 mod codex;
 mod deepseek;
 mod hermes;
+pub(crate) mod interaction;
 mod zcode;
 
 use crate::{
@@ -99,8 +100,16 @@ pub fn supports_reasoning_override(id: CliId) -> bool {
     )
 }
 
-pub fn supports_output_schema(id: CliId) -> bool {
-    matches!(id, CliId::Codex | CliId::Antigravity | CliId::Claude)
+pub fn supports_approval(id: CliId) -> bool {
+    matches!(id, CliId::Codex | CliId::Antigravity)
+}
+
+pub fn supports_output_schema(config: &CliConfig) -> bool {
+    match config.id {
+        CliId::Codex => true,
+        CliId::Antigravity | CliId::Claude => !config.interactive_approval,
+        CliId::Zcode | CliId::Deepseek | CliId::Hermes => false,
+    }
 }
 
 pub async fn check_output_schema(
@@ -165,6 +174,9 @@ pub(crate) fn native_mode(config: &CliConfig) -> Option<String> {
         CliId::Codex => codex::native_mode(config.permission),
         CliId::Claude => claude::native_mode(config.permission),
         CliId::Zcode => zcode::native_mode(config.permission),
+        CliId::Antigravity if config.interactive_approval => {
+            antigravity::approval_mode(config.permission)
+        }
         CliId::Antigravity => antigravity::native_mode(config.permission),
         CliId::Deepseek => deepseek::native_mode(config.permission),
         CliId::Hermes => return None,
@@ -192,6 +204,22 @@ pub(crate) async fn prepare_command(
     data_dir: &Path,
 ) -> Result<PreparedCommand, ApiError> {
     let mut command = environment.command(config.id, executable, cwd);
+    if config.interactive_approval {
+        match config.id {
+            CliId::Codex => codex::interactive_command(&mut command, config)?,
+            CliId::Antigravity => antigravity::interactive_command(&mut command),
+            _ => {
+                return Err(ApiError::new(
+                    "unsupported_capability",
+                    "This CLI cannot request approvals",
+                ));
+            }
+        }
+        return Ok(PreparedCommand {
+            command,
+            temporary_file: None,
+        });
+    }
     let mut temporary_file = None;
     if matches!(config.id, CliId::Codex | CliId::Antigravity)
         && let Some(schema) = &request.output_schema

@@ -119,6 +119,34 @@ export function AgentSettings({
               />
             )}
           </SettingRow>
+          <SettingRow
+            title={t('agent.approval')}
+            htmlFor="interactive-approval"
+            description={
+              status?.capabilities.interactive_approval
+                ? [
+                    t('agent.approvalHint'),
+                    agent.id === 'antigravity' && t('agent.acpApproval'),
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                : t('agent.noApproval')
+            }
+          >
+            {(descriptionId) => (
+              <Switch
+                id="interactive-approval"
+                checked={agent.interactive_approval}
+                disabled={
+                  disabled || !status?.capabilities.interactive_approval
+                }
+                aria-describedby={descriptionId}
+                onCheckedChange={(interactive_approval) =>
+                  onAgentChange(agent.id, { interactive_approval })
+                }
+              />
+            )}
+          </SettingRow>
           {agent.id === 'codex' && (
             <Collapsible.Root
               open={agent.permission === 'allow_edits'}

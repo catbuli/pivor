@@ -32,6 +32,7 @@ export type CliConfig = {
   model: string | null
   reasoning_effort: string | null
   permission: PermissionMode
+  interactive_approval: boolean
   codex_sandbox: CodexSandboxConfig
 }
 
@@ -216,6 +217,7 @@ export type TaskState =
   | 'queued'
   | 'starting'
   | 'running'
+  | 'waiting_input'
   | 'cancelling'
   | 'succeeded'
   | 'failed'
@@ -363,7 +365,26 @@ export type TaskFailure = {
   code: string | null
 }
 
+export type ApprovalKind = 'command' | 'file_change'
+
+export type ApprovalDecision = 'approve_once' | 'deny'
+
+export type ApprovalResponse = {
+  request_id: string
+  decision: ApprovalDecision
+}
+
+export type TaskApproval = {
+  request_id: string
+  kind: ApprovalKind
+  expires_at: string
+  detail: string | null
+  decision: ApprovalDecision | null
+}
+
 export type TaskRecord = {
+  interactive_approval: boolean
+  approvals: Array<TaskApproval>
   id: string
   session_id: string
   parent_task_id: string | null
@@ -399,6 +420,7 @@ export type TaskRecord = {
   output_source_truncated?: boolean
   output_storage_shortfall?: boolean
   events: Array<TaskEvent>
+  dispatch_created?: boolean
   wait_command?: string | null
 }
 

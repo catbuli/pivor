@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub const API_VERSION: u32 = 2;
+pub const SERVICE_COMPAT_VERSION: u32 = 3;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 200;
@@ -88,6 +88,10 @@ pub fn typescript_bindings() -> String {
         TaskFailureSource::decl(),
         TaskFailureCategory::decl(),
         TaskFailure::decl(),
+        ApprovalKind::decl(),
+        ApprovalDecision::decl(),
+        ApprovalResponse::decl(),
+        TaskApproval::decl(),
         TaskRecord::decl(),
         ListSessionsRequest::decl(),
         GetSessionRequest::decl(),

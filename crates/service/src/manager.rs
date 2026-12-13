@@ -21,6 +21,7 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+mod approvals;
 mod configuration;
 mod execution;
 mod handoff;
@@ -34,6 +35,7 @@ mod tests;
 const DEFAULT_TASK_TIMEOUT_SECS: u32 = 300;
 
 struct Active {
+    decisions: tokio::sync::mpsc::Sender<approvals::Decision>,
     record: Mutex<TaskRecord>,
     cancel: CancellationToken,
     changed: Notify,
@@ -201,6 +203,7 @@ impl TaskManager {
             }
             task.output.clear();
             task.events.clear();
+            task.clear_approval_details();
             tasks.push(task);
         }
         tasks
@@ -314,6 +317,7 @@ impl TaskManager {
             let mut task = active.record.lock().await;
             if !task.state.is_terminal() {
                 active.cancel.cancel();
+                task.clear_approval_details();
                 task.state = TaskState::Cancelling;
                 task.updated_at = crate::now();
                 self.0.store.save_task(task.clone()).await?;
@@ -336,7 +340,7 @@ impl TaskManager {
             tokio::pin!(changed);
             changed.as_mut().enable();
             let record = active.record.lock().await.clone();
-            if record.state.is_terminal() {
+            if record.state.is_terminal() || record.pending_approval().is_some() {
                 return Ok(record);
             }
             if tokio::time::timeout_at(deadline, changed).await.is_err() {

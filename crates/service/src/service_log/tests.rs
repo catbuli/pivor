@@ -61,9 +61,10 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
         discovery: Arc::new(pivor_core::Discovery {
             endpoint: "http://127.0.0.1:0".into(),
             token: "service-log-test-bearer".into(),
+            mcp_token: "mcp-test-bearer".into(),
             instance_id: "fixture".into(),
             pid: std::process::id(),
-            api_version: pivor_core::API_VERSION,
+            api_version: pivor_core::SERVICE_COMPAT_VERSION,
         }),
         data_dir: dir.path().into(),
         stop: stop.clone(),

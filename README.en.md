@@ -23,7 +23,7 @@ Pivor is not another AI chat window. It is a local-first dispatcher for coding A
 - **Task Context and Failure Details**: Reference workspace files when starting or resuming a task. Failed tasks retain the original error and show a cause when one can be identified, such as authentication, permissions, rate limits, or timeouts.
 - **One-Click Client Setup**: Scans, backs up, and safely writes MCP configs and delegation skills (`SKILL.md`) for supported clients, with built-in protocol self-checks and handshake diagnostics.
 - **Lightweight Desktop App**: Built with Tauri 2 + React in a calm, macOS System Settings-inspired layout, featuring English / Simplified Chinese UI, light/dark themes, system tray status, task notifications, and update checks.
-- **Local execution and zero telemetry.** Pivor listens only on the loopback interface and uses a random bearer token for authentication. It never uploads your code or configuration and never stores model provider API keys. Each CLI manages its own credentials and may send task content to its model provider.
+- **Local execution and zero telemetry.** Pivor listens only on the loopback interface and uses separate random bearer tokens for management and HTTP MCP. It never uploads your code or configuration and never stores model provider API keys. Each CLI manages its own credentials and may send task content to its model provider.
 
 ---
 
@@ -36,7 +36,7 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
-| Adapter CLI version | `0.176.0-alpha.10` | `1.5.29` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
+| Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
 | CLI runtime verification | Verified | Verified | Pending | Partial | Verified | Partial |
 | Native account authentication | ✅ | ✅ | ❔ | ❌ | ✅ | ❔ |
 | Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
@@ -47,16 +47,31 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Output schema constraints | ✅ | ✅ | ✅ | ❔ | ❔ | ❔ |
+| Output schema constraints | ✅ | ✅ Standard mode only | ✅ | ❔ | ❔ | ❔ |
 | Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Human approval | 🚧 | 🚧 | 🚧 | 🚧 | 🚧 | 🚧 |
+| Human approval | ✅ | ✅ | 🚧 | 🚧 | 🚧 | 🚧 |
 | Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
 | Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
 | Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
 
+### Human approval
+
+Under Local CLIs, select the **CLI that will run the task**, enable **Request approval**, and save. This setting defaults to off and applies to new turns, including resumed turns. Only turns with edit access forward approval requests. Read-only turns decline operations that require approval.
+
+- Codex uses App Server and Antigravity uses ACP. Each CLI decides when to request permission. Pivor forwards supported command and file-change requests. Each approval covers one operation and grants no extra directories, network access, or persistent permissions.
+- Codex can combine approval with `output_schema`. Antigravity supports `--json-schema` in standard mode. With approval enabled it uses ACP, where native output constraints remain unverified. Pivor rejects requests with a schema before dispatch in that mode. Read-only turns use plan mode.
+- Call `task_wait` on the originating MCP connection. Clients with working forms can show `approve_once` and `deny` in the current conversation. Interactive turns omit `wait_command`. Pivor offers each form once per connection. If the form fails, retry the wait once with the same `task_id`. Keep the original task.
+- If you see `waiting_input`, review the task on the Pivor dashboard or in task history. Use desktop review if your client lacks forms, the connection has changed, or you use stateless HTTP MCP. The first valid decision from either surface wins.
+- Denial affects only the current operation. Check `task_result` for the final outcome. Waiting keeps the concurrency slot and directory protection. Each request expires after 120 seconds. The task inactivity timeout still applies. Either timeout stops the task and preserves changes already made.
+- In local tests, Codex CLI returned native form responses. When Antigravity CLI called Pivor over ACP, the first wait could fail while parsing the form. The original task remained available for desktop review. Individual desktop hosts still need separate verification.
+
 ### MCP Client Setup
 
 Use Pivor from these clients to dispatch tasks to any available CLI in the table above.
+
+Reload your MCP connection after upgrading. Opening Pivor desktop or reconnecting stdio MCP automatically replaces a verified idle service on compatibility version 2. If tasks are still running, let them finish before reconnecting.
+
+Default stdio connections require no manual token setup. For manual HTTP connections to `/mcp`, use `mcp_token` from the local `runtime.json` as the bearer token. Keep the separate `token` for the management API at `/api/v1` private.
 
 | Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -78,7 +93,7 @@ Your Primary MCP Client (Antigravity / Codex / etc.)
                              └─ CLI Adapters ──▶ Codex / Antigravity / Claude Code / ZCode / DeepSeek / Hermes
                              ▲
                              │ Local Management API + SSE
-                       Tauri 2 Desktop App (Settings & Monitoring Only)
+                       Tauri 2 Desktop App (Settings, Monitoring & Approvals)
 ```
 
 ---
@@ -200,7 +215,8 @@ pivor doctor                                          # Check service health and
 pivor sessions --cwd /abs/path --agent codex          # Search past sessions
 pivor session <session-id> --limit 20                 # Show session turn summaries
 pivor update                                          # Check for updates from GitHub Releases
-pivor stop                                            # Stop the background service
+pivor stop                                            # Stop the service when idle
+pivor stop --cancel-active                            # Cancel active tasks and stop the current service
 ```
 
 For manual stdio MCP configuration, set `command` to the absolute path of `pivor` and `args` to `["mcp"]`. The bridge starts the background service automatically when needed.

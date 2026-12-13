@@ -14,6 +14,7 @@ struct OutputReaders([tokio::task::JoinHandle<()>; 2]);
 
 pub(super) struct ExecutionRequest {
     pub task: StartTaskRequest,
+    pub responses: tokio::sync::mpsc::Receiver<super::approvals::Decision>,
     pub source_context: Option<serde_json::Value>,
 }
 
@@ -96,6 +97,7 @@ impl TaskManager {
         cleanup_confirmed: bool,
         code: Option<&str>,
     ) -> Result<(), ApiError> {
+        task.clear_approval_details();
         if task.failure.is_none()
             && let Some(message) = task.error.as_deref()
         {
@@ -219,6 +221,7 @@ impl TaskManager {
         };
         let ExecutionRequest {
             task: mut request,
+            mut responses,
             mut source_context,
         } = execution;
         if let Some(record) = handoff {
@@ -261,7 +264,12 @@ impl TaskManager {
             ) => result?,
         };
         command.env("PIVOR_PARENT_TASK_ID", &id);
-        let mut process = ManagedChild::spawn(command).map_err(|error| {
+        let mut process = if config.interactive_approval {
+            ManagedChild::spawn_with_stdin(command, std::process::Stdio::piped())
+        } else {
+            ManagedChild::spawn(command)
+        }
+        .map_err(|error| {
             service_log::record(
                 ServiceLogLevel::Error,
                 "service/process",
@@ -307,6 +315,14 @@ impl TaskManager {
                 output_schema: request.output_schema.is_some(),
                 ..Default::default()
             };
+            let mut channel = if config.interactive_approval {
+                Some(super::approvals::Channel::open(
+                    self, active, process.child.stdin.take(), config, &request,
+                    execution_cwd, session_id.as_deref(),
+                ).await?)
+            } else {
+                None
+            };
             let mut stderr_summary = String::new();
             let mut sequence = 0u32;
             let mut output_bytes = 0usize;
@@ -323,18 +339,33 @@ impl TaskManager {
                 if ended.is_some() && !output_open {
                     break;
                 }
+                let expires = channel.as_ref().and_then(|c| c.deadline());
                 tokio::select! {
                     biased;
                     _ = active.cancel.cancelled() => { stop_reason = Some("cancelled"); break; }
+                    _ = &mut deadline, if ended.is_none() => { stop_reason = Some("timeout"); break; }
+                    _ = tokio::time::sleep_until(expires.unwrap_or_else(Instant::now)), if expires.is_some() => {
+                        stop_reason = Some(if active.record.lock().await.state == TaskState::WaitingInput {
+                            "approval_timeout"
+                        } else {
+                            "protocol_timeout"
+                        });
+                        break
+                    }
                     status = process.wait_for_exit_and_terminate(), if ended.is_none() => {
                         ended = Some(status.map_err(crate::internal)?);
+                    }
+                    Some(decision) = responses.recv(), if channel.is_some() && ended.is_none() => {
+                        if let Some(channel) = channel.as_mut() {
+                            channel.decide(decision).await?;
+                        }
                     }
                     event = receiver.recv(), if output_open => {
                         let Some(event) = event else {
                             output_open = false;
                             continue;
                         };
-                        let (stderr, line, truncated) = match event {
+                        let (stderr, mut line, truncated) = match event {
                             Ok(event) => event,
                             Err(error) => {
                                 parsed.failure_detail = Some(crate::task_failure::from_message(
@@ -348,7 +379,12 @@ impl TaskManager {
                             }
                         };
                         deadline.as_mut().reset(Instant::now() + idle_timeout);
-                        if log_bytes < MAX_LOG_BYTES {
+                        if let Some(channel) = channel.as_mut() {
+                            if stderr || !channel.receive(&line, &mut parsed).await? {
+                                continue;
+                            }
+                            line.clear();
+                        } else if log_bytes < MAX_LOG_BYTES {
                             let entry = serde_json::to_vec(&serde_json::json!({"stream": if stderr {"stderr"} else {"stdout"}, "text":line, "truncated":truncated})).map_err(crate::internal)?;
                             let remaining = MAX_LOG_BYTES - log_bytes;
                             if entry.len() < remaining { log.write_all(&entry).await.map_err(crate::internal)?; log.write_all(b"\n").await.map_err(crate::internal)?; log_bytes += entry.len() + 1; }
@@ -361,7 +397,7 @@ impl TaskManager {
                             stderr_summary.push_str(&text);
                             stderr_summary.push('\n');
                         }
-                        let kind = if stderr { "stderr".into() } else { parsed.ingest(request.cli_id, &line) };
+                        let kind = if channel.is_some() {"interactive".into()} else if stderr { "stderr".into() } else { parsed.ingest(request.cli_id, &line) };
                         let mut record = active.record.lock().await;
                         record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
                         let bounded_len = parsed.answer.floor_char_boundary(MAX_OUTPUT_BYTES);
@@ -389,9 +425,15 @@ impl TaskManager {
                         self.publish(&record, Some(sequence));
                         active.changed.notify_waiters();
                     }
-                    _ = &mut deadline, if ended.is_none() => { stop_reason = Some("timeout"); break; }
                 }
             }
+            if stop_reason.is_some() && let Some(channel) = channel.as_mut() {
+                channel.cancel().await;
+                if ended.is_none() {
+                    let _ = tokio::time::timeout(Duration::from_millis(500), process.wait_for_exit_and_terminate()).await;
+                }
+            }
+            responses.close();
             log.flush().await.map_err(crate::internal)?;
             Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
         }
@@ -448,11 +490,13 @@ impl TaskManager {
         let unconfirmed = crate::adapters::unconfirmed_execution(config.id)
             .filter(|_| stop_reason.is_some() || !parsed.completed || parsed.execution_unconfirmed);
         record.failure = match stop_reason {
-            Some("timeout") => Some(crate::task_failure::from_message(
-                "Task timed out",
-                TaskFailureSource::Service,
-                TaskFailureCategory::Timeout,
-            )),
+            Some(reason @ ("timeout" | "approval_timeout" | "protocol_timeout")) => {
+                Some(crate::task_failure::from_message(
+                    timeout_message(reason),
+                    TaskFailureSource::Service,
+                    TaskFailureCategory::Timeout,
+                ))
+            }
             Some("cancelled") => None,
             _ => parsed.failure_detail,
         };
@@ -464,7 +508,7 @@ impl TaskManager {
             TaskFailureCategory::Protocol
         };
         record.error = match stop_reason {
-            Some("timeout") => Some("Task timed out".into()),
+            Some(reason @ ("timeout" | "approval_timeout" | "protocol_timeout")) => Some(timeout_message(reason).into()),
             Some("cancelled") => None,
             Some("output_error") => parsed.failure,
             _ if parsed.failure.is_some() => parsed.failure.map(|failure| {
@@ -538,6 +582,14 @@ impl TaskManager {
             .await;
         active.changed.notify_waiters();
         persisted
+    }
+}
+
+fn timeout_message(reason: &str) -> &'static str {
+    match reason {
+        "approval_timeout" => "Approval timed out",
+        "protocol_timeout" => "Interactive CLI handshake or shutdown timed out",
+        _ => "Task timed out",
     }
 }
 

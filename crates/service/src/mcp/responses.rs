@@ -60,7 +60,10 @@ impl ResponseMode {
         view: View,
     ) -> Result<CallToolResult, McpError> {
         match self {
-            Self::Full => result(task),
+            Self::Full => result(task.map(|mut task| {
+                task.clear_approval_details();
+                task
+            })),
             Self::Compact => result(task.map(|task| compact(&task, view))),
         }
     }
@@ -75,6 +78,12 @@ fn compact(task: &TaskRecord, view: View) -> Value {
         "permission": task.permission,
         "uses_worktree": task.worktree_path.is_some(),
     });
+    if task.interactive_approval {
+        response["interactive_approval"] = true.into();
+        if task.pending_approval().is_some() {
+            response["next"] = "review_in_pivor".into();
+        }
+    }
     if task.borrowed_worktree_owner().is_some() {
         response["borrowed_worktree"] = true.into();
     }
@@ -111,7 +120,9 @@ fn compact(task: &TaskRecord, view: View) -> Value {
         }
         View::Status(after) => add_updates(&mut response, &task.events, after),
         View::Wait | View::Cancel => {
-            response["next"] = if task.state.is_terminal() {
+            response["next"] = if task.pending_approval().is_some() {
+                "review_in_pivor"
+            } else if task.state.is_terminal() {
                 "task_result"
             } else {
                 "task_wait"
