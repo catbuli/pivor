@@ -77,7 +77,7 @@ impl TaskManager {
         .await
     }
 
-    fn stopping_error() -> ApiError {
+    pub(super) fn stopping_error() -> ApiError {
         ApiError::new("service_stopping", "The background service is stopping")
     }
 
@@ -329,7 +329,7 @@ impl TaskManager {
                 )
             })?;
         environment
-            .check_startup(&executable)
+            .check_startup(config.id, &executable)
             .await
             .map_err(|reason| {
                 service_log::record(

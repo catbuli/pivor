@@ -255,6 +255,8 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
     async () => {
       for (const [method, path, body] of [
         ['GET', '/tasks?active=true'],
+        ['GET', '/connections'],
+        ['GET', '/connections?refresh=false'],
         ['GET', '/tasks/task-123?cursor=event-1&limit=20'],
         ['GET', '/tasks/task-123/diff'],
         ['GET', '/sessions?cwd=%2Fworkspace&limit=20'],

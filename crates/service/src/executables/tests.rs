@@ -234,7 +234,7 @@ async fn discovers_every_agent_without_bypassing_failed_or_valid_launchers() {
         let linked = third.join(id.executable());
         symlink(&launcher, &linked).unwrap();
         let result = environment
-            .discover_with_candidates(id, id.executable(), &[])
+            .discover_with_candidates(id, id.executable(), ExecutableDiscoveryMode::Full, &[])
             .await
             .unwrap();
         assert_eq!(result.resolved_path.as_deref(), broken.to_str());
@@ -264,7 +264,12 @@ async fn discovers_every_agent_without_bypassing_failed_or_valid_launchers() {
             Some(broken.clone())
         );
         let explicit = environment
-            .discover_with_candidates(id, launcher.to_str().unwrap(), &[])
+            .discover_with_candidates(
+                id,
+                launcher.to_str().unwrap(),
+                ExecutableDiscoveryMode::Full,
+                &[],
+            )
             .await
             .unwrap();
         assert_eq!(explicit.resolved_path.as_deref(), launcher.to_str());
@@ -272,12 +277,111 @@ async fn discovers_every_agent_without_bypassing_failed_or_valid_launchers() {
         assert_eq!(explicit.candidates.len(), 3);
         let missing = dir.path().join("missing").join(id.executable());
         let missing = environment
-            .discover_with_candidates(id, missing.to_str().unwrap(), &[])
+            .discover_with_candidates(
+                id,
+                missing.to_str().unwrap(),
+                ExecutableDiscoveryMode::Full,
+                &[],
+            )
             .await
             .unwrap();
         assert!(missing.resolved_path.is_none());
         assert_eq!(missing.candidates.len(), 3);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn listing_preserves_default_order_and_appends_custom_paths_without_running_any_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = b"#!/bin/sh\nprintf x >> \"$0.ran\"\n";
+    let first = executable(&dir.path().join("shell/hermes"), script);
+    let second = executable(&dir.path().join("service/hermes"), script);
+    let custom = executable(&dir.path().join("custom/hermes"), script);
+    let environment = Arc::new(ExecutableEnvironment::from_sources(
+        [
+            (dir.path().join("shell"), DiscoverySource::ShellPath),
+            (dir.path().join("service"), DiscoverySource::ServicePath),
+        ],
+        None,
+    ));
+    for selected in [&custom, &second] {
+        let list = environment
+            .discover_with_candidates(
+                CliId::Hermes,
+                selected.to_str().unwrap(),
+                ExecutableDiscoveryMode::List,
+                std::slice::from_ref(&first),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list.preferred_path.as_deref(), first.to_str());
+        assert_eq!(list.resolved_path.as_deref(), selected.to_str());
+        assert_eq!(
+            list.candidates.len(),
+            if selected == &custom { 3 } else { 2 }
+        );
+        assert_eq!(list.candidates[0].path, first.to_str().unwrap());
+        assert_eq!(
+            list.candidates[0].discovered_via,
+            Some(DiscoverySource::ShellPath)
+        );
+        assert_eq!(list.candidates[1].path, second.to_str().unwrap());
+        assert_eq!(
+            list.candidates[1].discovered_via,
+            Some(DiscoverySource::ServicePath)
+        );
+        assert_eq!(
+            list.candidates.last().unwrap().path,
+            selected.to_str().unwrap()
+        );
+        assert!(!list.truncated);
+        assert!(
+            list.candidates.iter().all(|item| item.startup_checking
+                && !item.startup_verified
+                && item.version.is_none())
+        );
+    }
+    for path in [first, second, custom] {
+        assert!(!path.with_extension("ran").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn checking_one_executable_never_runs_alternatives_or_falls_back_to_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = b"#!/bin/sh\nprintf x >> \"$0.ran\"\nprintf 'Hermes Agent v0.23.6\\n'\n";
+    let first = executable(&dir.path().join("first/hermes-custom"), script);
+    let second = executable(&dir.path().join("second/hermes-custom"), script);
+    let default = executable(&dir.path().join("first/hermes"), script);
+    let environment = Arc::new(ExecutableEnvironment::from_paths([
+        dir.path().join("first"),
+        dir.path().join("second"),
+    ]));
+    for name in ["hermes-custom", first.to_str().unwrap()] {
+        let check = environment
+            .discover(CliId::Hermes, name, ExecutableDiscoveryMode::Check)
+            .await
+            .unwrap();
+        assert_eq!(check.resolved_path.as_deref(), first.to_str());
+        assert_eq!(check.candidates.len(), 1);
+        let item = &check.candidates[0];
+        assert_eq!(item.path, first.to_str().unwrap());
+        assert!(!item.startup_checking);
+        assert!(item.startup_verified);
+        assert_eq!(item.version.as_deref(), Some("0.23.6"));
+        assert!(!check.truncated);
+    }
+    let missing = environment
+        .discover(CliId::Hermes, "missing", ExecutableDiscoveryMode::Check)
+        .await
+        .unwrap();
+    assert!(missing.resolved_path.is_none());
+    assert!(missing.candidates.is_empty());
+    assert_eq!(std::fs::read(first.with_extension("ran")).unwrap(), b"x");
+    assert!(!second.with_extension("ran").exists());
+    assert!(!default.with_extension("ran").exists());
 }
 
 #[cfg(unix)]
@@ -294,7 +398,10 @@ async fn bounds_discovery_and_keeps_the_explicit_entry_first() {
         );
     }
     let environment = Arc::new(ExecutableEnvironment::from_paths(paths.clone()));
-    let result = environment.discover(CliId::Codex, "codex").await.unwrap();
+    let result = environment
+        .discover(CliId::Codex, "codex", ExecutableDiscoveryMode::Full)
+        .await
+        .unwrap();
     assert!(result.truncated);
     assert_eq!(result.candidates.len(), MAX_CANDIDATES);
     assert!(
@@ -304,8 +411,31 @@ async fn bounds_discovery_and_keeps_the_explicit_entry_first() {
             .all(|candidate| candidate.startup_verified)
     );
     let selected = paths.last().unwrap().join("codex");
+    let list = environment
+        .discover(
+            CliId::Codex,
+            selected.to_str().unwrap(),
+            ExecutableDiscoveryMode::List,
+        )
+        .await
+        .unwrap();
+    assert!(list.truncated);
+    assert_eq!(list.candidates.len(), MAX_CANDIDATES);
+    assert_eq!(
+        list.preferred_path.as_deref(),
+        paths[0].join("codex").to_str()
+    );
+    assert_eq!(list.resolved_path.as_deref(), selected.to_str());
+    assert_eq!(
+        list.candidates.last().unwrap().path,
+        selected.to_str().unwrap()
+    );
     let explicit = environment
-        .discover(CliId::Codex, selected.to_str().unwrap())
+        .discover(
+            CliId::Codex,
+            selected.to_str().unwrap(),
+            ExecutableDiscoveryMode::Full,
+        )
         .await
         .unwrap();
     assert_eq!(explicit.candidates[0].path, selected.to_str().unwrap());
@@ -386,7 +516,7 @@ async fn configuration_export_uses_the_task_directory_and_recovered_native_home(
         .shell_variables
         .insert("DSH_HOME", "/recovered/native/home".into());
     let (output, diagnostics) = environment
-        .configuration_output(&cli, &[], &cwd)
+        .configuration_output(CliId::Deepseek, &cli, &[], &cwd)
         .await
         .unwrap();
     assert!(diagnostics.is_empty());
@@ -400,7 +530,7 @@ async fn configuration_export_uses_the_task_directory_and_recovered_native_home(
         b"#!/bin/sh\nprintf '[]\\n'\nprintf 'patch: name mismatch for llm-deepseek\\n' >&2\n",
     );
     let (output, diagnostics) = environment
-        .configuration_output(&warning, &[], &cwd)
+        .configuration_output(CliId::Deepseek, &warning, &[], &cwd)
         .await
         .unwrap();
     assert_eq!(output, b"[]\n");
@@ -415,7 +545,7 @@ async fn configuration_export_uses_the_task_directory_and_recovered_native_home(
     );
     assert!(
         environment
-            .configuration_output(&oversized, &[], &cwd)
+            .configuration_output(CliId::Deepseek, &oversized, &[], &cwd)
             .await
             .unwrap_err()
             .contains("2048 KiB")
@@ -480,8 +610,8 @@ printf 'environment-ok\n'
     )
     .unwrap();
     let environment = ExecutableEnvironment::from_paths([PathBuf::from("/usr/bin")]);
-    environment.check_startup(&cli).await.unwrap();
-    let model = environment.command(&cli, dir.path());
+    environment.check_startup(CliId::Codex, &cli).await.unwrap();
+    let model = environment.command(CliId::Codex, &cli, dir.path());
     assert_eq!(
         crate::models::text_query(model, &[]).await.unwrap(),
         "environment-ok\n"
@@ -847,20 +977,81 @@ async fn startup_check_rejects_a_broken_shim_and_accepts_an_explicit_cli() {
     let environment = ExecutableEnvironment::from_paths([shim.parent().unwrap().into()]);
     let selected = environment.resolve(CliId::Codex, "codex").unwrap();
     assert_eq!(selected, shim);
-    let error = environment.check_startup(&selected).await.unwrap_err();
+    let error = environment
+        .check_startup(CliId::Codex, &selected)
+        .await
+        .unwrap_err();
     assert!(error.contains("exit code 127"));
     assert!(error.contains("codex not found in PATH"));
     assert!(!error.contains("Some("));
     let selected = environment
         .resolve(CliId::Codex, real.to_str().unwrap())
         .unwrap();
-    environment.check_startup(&selected).await.unwrap();
+    environment
+        .check_startup(CliId::Codex, &selected)
+        .await
+        .unwrap();
     let missing = dir.path().join("removed/codex");
     assert!(
         environment
             .resolve(CliId::Codex, missing.to_str().unwrap())
             .is_none()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn version_failures_use_bounded_stdout_only_when_stderr_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let environment = ExecutableEnvironment::from_paths([]);
+    let cli = executable(
+        &dir.path().join("codex"),
+        b"#!/bin/sh\nprintf 'update failed\\nretry later\\ntry again\\nhidden line\\n'\nexit 1\n",
+    );
+    let error = environment
+        .check_startup(CliId::Codex, &cli)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "CLI failed (exit code 1). Error output: update failed retry later try again"
+    );
+    let error = environment
+        .configuration_output(CliId::Codex, &cli, &["config", "export"], dir.path())
+        .await
+        .unwrap_err();
+    assert_eq!(error, "CLI failed (exit code 1)");
+    let cli = executable(
+        &dir.path().join("other"),
+        b"#!/bin/sh\nprintf 'ignore this'\nprintf 'missing runtime' >&2\nexit 1\n",
+    );
+    let error = environment
+        .check_startup(CliId::Codex, &cli)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "CLI failed (exit code 1). Error output: missing runtime"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn candidate_waits_for_version_output_after_five_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    executable(
+        &dir.path().join("hermes"),
+        b"#!/bin/sh\n/bin/sleep 6\nprintf 'Hermes Agent v0.23.6\\n'\n",
+    );
+    let environment = Arc::new(ExecutableEnvironment::from_paths([dir.path().to_owned()]));
+    let result = environment
+        .discover_with_candidates(CliId::Hermes, "hermes", ExecutableDiscoveryMode::Full, &[])
+        .await
+        .unwrap();
+    let candidate = &result.candidates[0];
+    assert!(candidate.startup_verified);
+    assert_eq!(candidate.startup_timeout_secs, None);
+    assert_eq!(candidate.version.as_deref(), Some("0.23.6"));
 }
 
 #[cfg(unix)]
@@ -878,12 +1069,12 @@ async fn startup_checks_cache_and_coalesce_results_and_recheck_changed_files() {
     );
     let environment = ExecutableEnvironment::from_paths([dir.path().to_path_buf()]);
     let (first, second) = tokio::join!(
-        environment.check_startup(&cli),
-        environment.check_startup(&cli)
+        environment.check_startup(CliId::Codex, &cli),
+        environment.check_startup(CliId::Codex, &cli)
     );
     first.unwrap();
     second.unwrap();
-    environment.check_startup(&cli).await.unwrap();
+    environment.check_startup(CliId::Codex, &cli).await.unwrap();
     assert_eq!(std::fs::read(&count).unwrap(), b"x");
     executable(
         &cli,
@@ -895,19 +1086,19 @@ async fn startup_checks_cache_and_coalesce_results_and_recheck_changed_files() {
     );
     assert!(
         environment
-            .check_startup(&cli)
+            .check_startup(CliId::Codex, &cli)
             .await
             .unwrap_err()
             .contains("missing runtime")
     );
-    assert!(environment.check_startup(&cli).await.is_err());
+    assert!(environment.check_startup(CliId::Codex, &cli).await.is_err());
     assert_eq!(std::fs::read(&count).unwrap(), b"xx");
-    let check = environment.startup_checks.lock().await[&cli].clone();
+    let check = environment.startup_checks.lock().await[&(CliId::Codex, cli.clone())].clone();
     check.lock().await.as_mut().unwrap().checked_at = Instant::now() - STARTUP_FAILURE_TTL;
-    assert!(environment.check_startup(&cli).await.is_err());
+    assert!(environment.check_startup(CliId::Codex, &cli).await.is_err());
     assert_eq!(std::fs::read(&count).unwrap(), b"xxx");
     let refreshed = ExecutableEnvironment::from_paths([dir.path().to_path_buf()]);
-    assert!(refreshed.check_startup(&cli).await.is_err());
+    assert!(refreshed.check_startup(CliId::Codex, &cli).await.is_err());
     assert_eq!(std::fs::read(&count).unwrap(), b"xxxx");
 }
 
@@ -925,9 +1116,9 @@ async fn startup_check_uses_the_task_path_for_script_runtimes() {
         b"#!/bin/sh\nprintf 'codex-cli 1.0.0\\n'\n",
     );
     let environment = ExecutableEnvironment::from_paths([bin]);
-    environment.check_startup(&cli).await.unwrap();
+    environment.check_startup(CliId::Codex, &cli).await.unwrap();
     let sparse = ExecutableEnvironment::from_paths([]);
-    let error = sparse.check_startup(&cli).await.unwrap_err();
+    let error = sparse.check_startup(CliId::Codex, &cli).await.unwrap_err();
     assert!(error.contains("exit code 127"));
     assert!(error.contains("pivor-version-runtime"));
 }
@@ -939,11 +1130,11 @@ async fn startup_checks_bound_time_output_and_descendants() {
     let environment = ExecutableEnvironment::from_paths([]);
     let slow = executable(&dir.path().join("slow"), b"#!/bin/sh\n/bin/sleep 30\n");
     let started = Instant::now();
-    let error = environment
-        .probe_startup(&slow, Duration::from_millis(100))
+    let check = environment
+        .probe_startup(CliId::Codex, &slow, Duration::from_millis(100))
         .await
-        .unwrap_err();
-    assert!(error.contains("timed out"));
+        .unwrap();
+    assert!(matches!(check, StartupCheck::TimedOut(_)));
     assert!(started.elapsed() < Duration::from_secs(3));
     for stream in ["", " >&2"] {
         let noisy = executable(
@@ -952,7 +1143,7 @@ async fn startup_checks_bound_time_output_and_descendants() {
         );
         assert!(
             environment
-                .check_startup(&noisy)
+                .check_startup(CliId::Codex, &noisy)
                 .await
                 .unwrap_err()
                 .contains("output exceeds")
@@ -961,7 +1152,7 @@ async fn startup_checks_bound_time_output_and_descendants() {
     let empty = executable(&dir.path().join("empty"), b"#!/bin/sh\nexit 0\n");
     assert!(
         environment
-            .check_startup(&empty)
+            .check_startup(CliId::Codex, &empty)
             .await
             .unwrap_err()
             .contains("returned no version information")
@@ -971,7 +1162,10 @@ async fn startup_checks_bound_time_output_and_descendants() {
         b"#!/bin/sh\n/bin/sleep 30 &\nprintf 'codex-cli 1.0.0\\n'\n",
     );
     let started = Instant::now();
-    environment.check_startup(&descendant).await.unwrap();
+    environment
+        .check_startup(CliId::Codex, &descendant)
+        .await
+        .unwrap();
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
@@ -984,22 +1178,202 @@ async fn availability_does_not_run_disabled_agents_and_reports_startup_failures(
         &dir.path().join("codex"),
         format!("#!/bin/sh\nprintf x > '{}'\nexit 127\n", marker.display()).as_bytes(),
     );
-    let environment = ExecutableEnvironment::from_paths([dir.path().to_path_buf()]);
+    let environment = Arc::new(ExecutableEnvironment::from_paths([dir
+        .path()
+        .to_path_buf()]));
     let mut config = pivor_core::Settings::default().agents.remove(0);
     config.enabled = false;
-    let status = crate::clis::inspect_cli_availability(config.clone(), &environment).await;
+    let status =
+        crate::clis::inspect_cli_availability(config.clone(), &environment, Default::default())
+            .await;
     assert!(status.resolved_path.is_some());
     assert!(!status.available);
     assert!(!status.startup_verified);
     assert!(!marker.exists());
     config.enabled = true;
-    let status = crate::clis::inspect_cli_availability(config.clone(), &environment).await;
+    let status =
+        crate::clis::inspect_cli_availability(config.clone(), &environment, Default::default())
+            .await;
     assert!(!status.available);
     assert!(!status.startup_verified);
     assert!(status.detail.contains("startup check failed"));
     assert!(status.detail.contains("exit code 127"));
     executable(&cli, b"#!/bin/sh\nprintf 'codex-cli 1.0.0\\n'\n");
-    let status = crate::clis::inspect_cli_availability(config, &environment).await;
+    let status =
+        crate::clis::inspect_cli_availability(config, &environment, Default::default()).await;
     assert!(status.available);
     assert!(status.startup_verified);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn candidates_preserve_first_source_and_only_report_known_bundles_and_bounded_versions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bundle = root.join("ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS");
+    let other = root.join("Other.app/Contents/MacOS");
+    let common = root.join("common");
+    let counter = root.join("runs");
+    let known = executable(
+        &bundle.join("codex"),
+        format!(
+            "#!/bin/sh\nprintf x >> '{}'\nprintf 'codex-cli v1.2.3-alpha.42 (build 5)\\n' >&2\n",
+            counter.display()
+        )
+        .as_bytes(),
+    );
+    executable(
+        &other.join("codex"),
+        b"#!/bin/sh\necho 'unrecognized version'\n",
+    );
+    executable(&common.join("codex"), b"#!/bin/sh\necho 'codex 1.5.0'\n");
+    let environment = Arc::new(ExecutableEnvironment::from_sources(
+        [
+            (bundle.clone(), DiscoverySource::ShellPath),
+            (bundle, DiscoverySource::ServicePath),
+            (other, DiscoverySource::ServicePath),
+            (common, DiscoverySource::CommonDir),
+        ],
+        Some(root.to_owned()),
+    ));
+    let platform = [
+        known.clone(),
+        executable(
+            &root.join("Codex.app/Contents/Resources/codex"),
+            b"#!/bin/sh\nexit 1\n",
+        ),
+    ];
+    let scan = environment
+        .discover_with_candidates(
+            CliId::Codex,
+            "codex",
+            ExecutableDiscoveryMode::Full,
+            &platform,
+        )
+        .await
+        .unwrap();
+    assert_eq!(scan.candidates.len(), 4);
+    let items = &scan.candidates;
+    assert_eq!(items[0].discovered_via, Some(DiscoverySource::ShellPath));
+    assert_eq!(items[0].bundled_app.as_deref(), Some("ChatGPT"));
+    assert_eq!(items[0].version.as_deref(), Some("1.2.3-alpha.42"));
+    assert_eq!(items[1].discovered_via, Some(DiscoverySource::ServicePath));
+    assert!(
+        items[1].startup_verified && items[1].version.is_none() && items[1].bundled_app.is_none()
+    );
+    assert_eq!(items[2].discovered_via, Some(DiscoverySource::CommonDir));
+    assert_eq!(items[2].version.as_deref(), Some("1.5.0"));
+    assert_eq!(items[3].discovered_via, Some(DiscoverySource::Platform));
+    assert!(!items[3].startup_verified);
+    assert_eq!(items[3].bundled_app.as_deref(), Some("Codex"));
+    let explicit = environment
+        .discover_with_candidates(
+            CliId::Codex,
+            known.to_str().unwrap(),
+            ExecutableDiscoveryMode::Full,
+            &platform,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        explicit.candidates[0].discovered_via,
+        Some(DiscoverySource::ExplicitPath)
+    );
+    assert_eq!(
+        explicit.candidates[0].bundled_app.as_deref(),
+        Some("ChatGPT")
+    );
+    assert_eq!(std::fs::read(counter).unwrap(), b"x");
+}
+
+#[cfg(unix)]
+#[test]
+fn compares_existing_roots_without_rewriting_paths_or_expanding_shell_values() {
+    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+    let home = tempfile::tempdir().unwrap();
+    let mut env = ExecutableEnvironment::from_sources([], Some(home.path().to_owned()));
+    env.isolated_home = None;
+    env.service_variables.clear();
+    let target = home.path().join(".codex");
+    std::fs::create_dir(&target).unwrap();
+    let link = home.path().join("alias");
+    symlink(&target, &link).unwrap();
+    env.shell_variables
+        .insert("CODEX_HOME", link.clone().into());
+    let roots = env.directories(CliId::Codex);
+    assert_eq!(roots.target, target);
+    assert_eq!(roots.locations().execution_root.as_deref(), link.to_str());
+    assert!(roots.locations().review_reason.is_none());
+    for value in [
+        OsString::from("~/profile"),
+        OsString::new(),
+        OsString::from_vec(vec![b'/', 255]),
+    ] {
+        env.shell_variables.insert("CODEX_HOME", value.clone());
+        let roots = env.directories(CliId::Codex);
+        assert_eq!(roots.execution, Some(PathBuf::from(value)));
+        assert_eq!(
+            roots.locations().review_reason,
+            Some(pivor_core::TargetReviewReason::CustomUnverified)
+        );
+        assert!(roots.locations().execution_root.is_none());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_and_path_selection_are_independent_of_the_installation_manifest() {
+    use crate::connections::Connections;
+    use pivor_core::{InstallMcpRequest, Settings};
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let desktop = executable(
+        &home.join("Applications/Codex.app/Contents/Resources/codex"),
+        b"#!/bin/sh\necho 1.0.0\n",
+    );
+    let bin = home.join("bin");
+    let mut env = ExecutableEnvironment::from_sources(
+        [(bin.clone(), DiscoverySource::ShellPath)],
+        Some(home.to_owned()),
+    );
+    env.service_variables.clear();
+    env.isolated_home = None;
+    let connections = Connections::new(home.join("data"), Arc::new(env)).unwrap();
+    let mut settings = Settings::default();
+    settings.agents.retain(|config| config.id == CliId::Codex);
+    let initial = connections.scan(&settings).remove(0);
+    assert_eq!(initial.executable.as_deref(), desktop.to_str());
+    assert!(initial.locations.as_ref().unwrap().review_reason.is_none());
+    let mut revision = initial.revision;
+    for changed in [true, false] {
+        let installed = connections
+            .install(
+                &settings,
+                InstallMcpRequest {
+                    target_cli_id: CliId::Codex,
+                    expected_revision: revision,
+                    confirm_target: false,
+                    replace: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(installed.changed, changed);
+        assert!(installed.backup_path.is_none());
+        revision = installed.client.revision;
+    }
+    let command = executable(&bin.join("codex"), b"#!/bin/sh\necho 2.0.0\n");
+    assert_eq!(
+        connections.scan(&settings)[0].executable.as_deref(),
+        command.to_str()
+    );
+    settings.agents[0].executable = desktop.to_str().unwrap().to_owned();
+    assert_eq!(
+        connections.scan(&settings)[0].executable.as_deref(),
+        desktop.to_str()
+    );
+    std::fs::remove_file(&desktop).unwrap();
+    let missing = connections.scan(&settings).remove(0);
+    assert!(missing.executable.is_none() && missing.detected && missing.tracks_client);
+    assert_eq!(missing.config_path, initial.config_path);
+    assert_eq!(missing.revision, revision);
 }

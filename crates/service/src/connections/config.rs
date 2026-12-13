@@ -162,16 +162,20 @@ pub(super) struct ConfigSnapshot {
 }
 
 pub(super) struct ConfigContents {
-    pub(super) original: Vec<u8>,
+    pub(super) original: Option<Vec<u8>>,
     pub(super) effective: Vec<u8>,
     pub(super) shared: Vec<u8>,
 }
 
 impl Connections {
     pub(super) fn load_config(&self, id: CliId) -> Result<ConfigContents, ApiError> {
-        let original = read_config(&self.path(id))?;
-        let (effective, shared) =
-            adapters::load_mcp_config(id, &original, &self.home, read_config)?;
+        let original = read_existing_file(&self.path(id))?;
+        let (effective, shared) = adapters::load_mcp_config(
+            id,
+            original.as_deref().unwrap_or_default(),
+            &self.home,
+            read_config,
+        )?;
         Ok(ConfigContents {
             original,
             effective,
@@ -180,37 +184,50 @@ impl Connections {
     }
 
     pub(super) fn snapshot(&self, id: CliId) -> Result<ConfigSnapshot, ApiError> {
+        let target = &self.targets[&id];
+        target.validate(self.environment.isolated_home.as_deref())?;
         let ConfigContents {
             original,
             effective,
             shared,
         } = self.load_config(id)?;
         let mut digest = DefaultHasher::new();
-        read_existing_file(&self.path(id))?.hash(&mut digest);
+        id.hash(&mut digest);
+        target.path.as_os_str().hash(&mut digest);
+        target.locations.hash(&mut digest);
+        if self.environment.isolated_home.is_none() {
+            self.environment
+                .directories(id)
+                .execution
+                .as_deref()
+                .map(Path::as_os_str)
+                .hash(&mut digest);
+        }
+        original.hash(&mut digest);
         shared.hash(&mut digest);
         let mut plugin_files = Vec::new();
-        for file in adapters::plugin_files(id, &self.home, self.isolated) {
+        for file in &target.plugins {
             let current = read_existing_file(&file.path)?;
             file.path.hash(&mut digest);
             file.contents.hash(&mut digest);
             current.hash(&mut digest);
-            plugin_files.push((file, current));
+            plugin_files.push((file.clone(), current));
         }
-        for obsolete in adapters::obsolete_plugin_files(id, &self.home) {
+        for obsolete in &target.obsolete {
             if obsolete.symlink_metadata().is_ok() {
-                let bytes = read_config(&obsolete)?;
+                let bytes = read_config(obsolete)?;
                 obsolete.hash(&mut digest);
                 bytes.hash(&mut digest);
             }
         }
-        for legacy in adapters::legacy_cleanup_paths(id, &self.home) {
-            if let Ok(bytes) = read_config(&legacy) {
+        for legacy in &target.legacy {
+            if let Ok(bytes) = read_config(legacy) {
                 legacy.hash(&mut digest);
                 bytes.hash(&mut digest);
             }
         }
         Ok(ConfigSnapshot {
-            original,
+            original: original.unwrap_or_default(),
             effective,
             plugin_files,
             revision: format_revision(digest),

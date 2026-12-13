@@ -163,10 +163,12 @@ export const api = {
     isTauri()
       ? invoke<CliModelCatalog>('discover_agent_models', { request })
       : preview<CliModelCatalog>('/agents/models', 'POST', request),
-  connections: () =>
+  connections: (refresh = true) =>
     isTauri()
-      ? invoke<McpClientStatus[]>('scan_mcp_clients')
-      : preview<McpClientStatus[]>('/connections'),
+      ? invoke<McpClientStatus[]>('scan_mcp_clients', { refresh })
+      : preview<McpClientStatus[]>(
+          refresh ? '/connections' : '/connections?refresh=false',
+        ),
   installMcp: (request: InstallMcpRequest) =>
     isTauri()
       ? invoke<InstallMcpResult>('install_mcp', { request })

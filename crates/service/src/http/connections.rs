@@ -3,21 +3,36 @@ use crate::{
     AppState, connections, diagnostics, internal, log_operation_failure,
     service_log::{self, record},
 };
-use axum::{Json, extract::State};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
 use pivor_core::*;
+
+#[derive(serde::Deserialize)]
+pub(super) struct ScanOptions {
+    refresh: Option<bool>,
+}
 
 pub(super) async fn connections_scan(
     State(state): State<AppState>,
+    Query(options): Query<ScanOptions>,
 ) -> ApiResult<Vec<McpClientStatus>> {
-    scan_connections(state).await.map(Json).map_err(|error| {
-        log_operation_failure("service/mcp", "MCP client scan failed", &error);
-        error.into()
-    })
+    scan_connections(state, options.refresh.unwrap_or(true))
+        .await
+        .map(Json)
+        .map_err(|error| {
+            log_operation_failure("service/mcp", "MCP client scan failed", &error);
+            error.into()
+        })
 }
 
-async fn scan_connections(state: AppState) -> Result<Vec<McpClientStatus>, ApiError> {
+async fn scan_connections(
+    state: AppState,
+    refresh: bool,
+) -> Result<Vec<McpClientStatus>, ApiError> {
     let settings = state.manager.settings().await?;
-    let environment = state.manager.executable_environment(true).await;
+    let environment = state.manager.executable_environment(refresh).await;
     let mut clients = service_log::spawn_blocking(move || {
         Ok::<_, ApiError>(
             connections::Connections::new(state.data_dir, environment)?.scan(&settings),

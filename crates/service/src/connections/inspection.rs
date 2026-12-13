@@ -54,7 +54,7 @@ impl Connections {
                     };
                 item.state = state;
                 item.detail = detail;
-                shared_loaded = !shared.is_empty() && effective != original;
+                shared_loaded = !shared.is_empty() && effective != original.unwrap_or_default();
             }
             Err(error) => item.detail = error.message,
         }
@@ -64,7 +64,7 @@ impl Connections {
 
     fn check_items(&self, id: CliId) -> Vec<McpCheckItem> {
         let mut items = vec![self.mcp_check_item(id)];
-        for file in adapters::plugin_files(id, &self.home, self.isolated) {
+        for file in &self.targets[&id].plugins {
             let (state, detail) = match read_existing_file(&file.path) {
                 Ok(Some(current)) if current == file.contents => {
                     (McpCheckItemState::Ready, "The file matches the current template".into())
@@ -87,11 +87,11 @@ impl Connections {
                 detail,
             });
         }
-        for obsolete in adapters::obsolete_plugin_files(id, &self.home) {
+        for obsolete in &self.targets[&id].obsolete {
             if obsolete.symlink_metadata().is_err() {
                 continue;
             }
-            let (state, detail) = match read_config(&obsolete) {
+            let (state, detail) = match read_config(obsolete) {
                 Ok(_) => (
                     McpCheckItemState::Outdated,
                     "Legacy plugin files found. Updating the connection removes them automatically"
@@ -107,10 +107,10 @@ impl Connections {
                 detail,
             });
         }
-        let legacy_paths = adapters::legacy_cleanup_paths(id, &self.home);
+        let legacy_paths = &self.targets[&id].legacy;
         if !legacy_paths.is_empty() {
-            let duplicates: Vec<PathBuf> = legacy_paths
-                .into_iter()
+            let duplicates: Vec<&PathBuf> = legacy_paths
+                .iter()
                 .filter(|path| {
                     read_config(path)
                         .ok()
@@ -153,23 +153,40 @@ impl Connections {
     pub(super) fn inspect(&self, config: &CliConfig) -> McpClientStatus {
         let path = self.path(config.id);
         let executable = self.environment.resolve(config.id, &config.executable);
-        let extra_exists = adapters::extra_detection_paths(config.id, &self.home)
-            .iter()
-            .any(|candidate| candidate.exists());
-        let detected = executable.is_some() || path.exists() || extra_exists;
+        let target = &self.targets[&config.id];
+        let validation = target.validate(self.environment.isolated_home.as_deref());
+        let detected = executable.is_some()
+            || validation.is_ok()
+                && (path.symlink_metadata().is_ok()
+                    || target
+                        .detection
+                        .iter()
+                        .any(|candidate| candidate.symlink_metadata().is_ok()));
         let mut status = McpClientStatus {
             id: config.id,
             detected,
             executable: executable.map(|path| path.to_string_lossy().into_owned()),
-            config_path: path.to_string_lossy().into_owned(),
+            config_path: String::new(),
+            locations: Some(target.locations.clone()),
             revision: String::new(),
             state: "missing".into(),
             detail: "No CLI or configuration file found. Set the CLI path in Agent settings".into(),
-            items: self.check_items(config.id),
+            items: Vec::new(),
             tracks_client: false,
             config_key: None,
             diagnostics: McpDiagnostics::default(),
         };
+        if let Err(error) = validation {
+            status.state = "invalid".into();
+            status.detail = error.message;
+            if let Some(locations) = &mut status.locations {
+                locations.target_source = LocationSource::Invalid;
+                locations.review_reason = None;
+            }
+            return status;
+        }
+        status.config_path = path.to_string_lossy().into_owned();
+        status.items = self.check_items(config.id);
         match self.snapshot(config.id) {
             Ok(snapshot) => {
                 status.revision = snapshot.revision;

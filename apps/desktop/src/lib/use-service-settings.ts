@@ -46,7 +46,11 @@ export function useServiceSettings() {
       request.finish()
     }
   }, [])
-  const connections = useMcpConnections(refresh)
+  const refreshAfterScan = useCallback(() => {
+    snapshots.current.invalidate()
+    return refresh()
+  }, [refresh])
+  const connections = useMcpConnections(refreshAfterScan)
   useEffect(() => {
     void refresh()
     let interval: ReturnType<typeof setInterval>
@@ -66,6 +70,15 @@ export function useServiceSettings() {
       clearInterval(interval)
     }
   }, [refresh])
+
+  const checkingVersions = snapshot?.agents.some(
+    (agent) => agent.startup_checking,
+  )
+  useEffect(() => {
+    if (!checkingVersions) return
+    const interval = setInterval(() => void refresh(), 1000)
+    return () => clearInterval(interval)
+  }, [checkingVersions, refresh])
 
   const changeAgent = (id: CliId, patch: Partial<CliConfig>) => {
     setForm(

@@ -6,8 +6,7 @@ use std::{
 #[cfg(unix)]
 use std::{ffi::OsStr, time::Duration};
 
-#[cfg(unix)]
-const SHELL_VARIABLES: &[&str] = &[
+pub(super) const SHELL_VARIABLES: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",

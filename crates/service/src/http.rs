@@ -39,6 +39,7 @@ impl IntoResponse for HttpError {
             "workspace_denied" | "permission_escalation_denied" => StatusCode::FORBIDDEN,
             "idempotency_conflict"
             | "config_changed"
+            | "mcp_target_confirmation_required"
             | "settings_changed"
             | "worktree_changed"
             | "mcp_conflict"

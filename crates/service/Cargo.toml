@@ -37,18 +37,15 @@ toml_edit.workspace = true
 which.workspace = true
 serde_yaml_ng = "0.10"
 yaml-edit = "0.3.6"
+semver = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security"] }
 
 [dev-dependencies]
-semver = "1"
 tempfile.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }

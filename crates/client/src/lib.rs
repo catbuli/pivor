@@ -336,11 +336,27 @@ impl ServiceClient {
         &self,
         request: &DiscoverExecutablesRequest,
     ) -> Result<ExecutableCandidates, ApiError> {
-        self.request(reqwest::Method::POST, "/agents/executables", Some(request))
+        self.post_with_timeout("/agents/executables", request, Duration::from_secs(150))
             .await
+    }
+    async fn post_with_timeout<T: DeserializeOwned, B: Serialize>(
+        &self,
+        route: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<T, ApiError> {
+        let discovery = self.current_discovery().await?;
+        let request = self
+            .authenticated_request(&discovery, reqwest::Method::POST, route)
+            .timeout(timeout)
+            .json(body);
+        self.send(request).await
     }
     pub async fn connections(&self) -> Result<Vec<McpClientStatus>, ApiError> {
         self.get("/connections").await
+    }
+    pub async fn current_connections(&self) -> Result<Vec<McpClientStatus>, ApiError> {
+        self.get("/connections?refresh=false").await
     }
     pub async fn discover_agent_models(
         &self,
@@ -430,7 +446,7 @@ impl ServiceClient {
         .await
     }
     pub async fn start(&self, request: &StartTaskRequest) -> Result<TaskRecord, ApiError> {
-        self.request(reqwest::Method::POST, "/tasks", Some(request))
+        self.post_with_timeout("/tasks", request, Duration::from_secs(90))
             .await
     }
     pub async fn task(&self, id: &str) -> Result<TaskRecord, ApiError> {
@@ -444,10 +460,10 @@ impl ServiceClient {
             .await
     }
     pub async fn resume(&self, request: &ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
-        self.request(
-            reqwest::Method::POST,
+        self.post_with_timeout(
             &format!("/tasks/{}/resume", valid_id(&request.task_id)?),
-            Some(request),
+            request,
+            Duration::from_secs(90),
         )
         .await
     }

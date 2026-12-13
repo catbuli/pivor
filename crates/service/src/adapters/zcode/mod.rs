@@ -10,11 +10,11 @@ use tokio::process::Command;
 const SKILL_VERSION: &str = "1";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
-pub fn executable_candidates() -> Vec<PathBuf> {
+pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let applications = directories::BaseDirs::new()
-            .map(|dirs| dirs.home_dir().join("Applications"))
+        let applications = home
+            .map(|home| home.join("Applications"))
             .into_iter()
             .chain(std::iter::once(PathBuf::from("/Applications")));
         applications
@@ -23,6 +23,7 @@ pub fn executable_candidates() -> Vec<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = home;
         Vec::new()
     }
 }
@@ -216,6 +217,10 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
         .collect()
 }
 
+pub fn shared_config_path(home: &Path) -> PathBuf {
+    home.join(".agents/mcp.json")
+}
+
 pub fn load_mcp_config(
     original: &[u8],
     home: &Path,
@@ -234,7 +239,7 @@ pub fn load_mcp_config(
             .as_object()
             .is_some_and(|servers| servers.is_empty())
     }) {
-        shared = read_config(&home.join(".agents/mcp.json"))?;
+        shared = read_config(&shared_config_path(home))?;
         if !shared.is_empty() {
             let common: Value =
                 serde_json::from_slice(&shared).map_err(|_| invalid_mcp_config())?;

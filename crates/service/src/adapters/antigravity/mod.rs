@@ -62,7 +62,7 @@ pub async fn check_output_schema(
     environment: &ExecutableEnvironment,
 ) -> Result<(), ApiError> {
     let help = environment
-        .help_output(executable, &["--help"])
+        .help_output(pivor_core::CliId::Antigravity, executable, &["--help"])
         .await
         .map_err(|reason| {
             ApiError::new(

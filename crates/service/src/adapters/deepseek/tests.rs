@@ -265,10 +265,10 @@ fn replaces_an_existing_manager_server_without_changing_siblings() {
 #[test]
 fn installs_the_skill_next_to_the_web_profile_patch() {
     let home = Path::new("/clients");
-    let root = deepseek_home(home, true);
+    let root = home.join(".dsh");
     assert_eq!(root, home.join(".dsh"));
-    assert!(mcp_config_path(home, true).starts_with(&root));
-    let files = plugin_files(home, true);
+    assert!(mcp_config_path(&root).starts_with(&root));
+    let files = plugin_files(&root);
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].id, "plugin_skill");
     assert!(!files[0].label.is_empty());

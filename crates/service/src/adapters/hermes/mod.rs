@@ -48,6 +48,7 @@ pub fn configure_command(
     config: &CliConfig,
     request: &StartTaskRequest,
     session_id: Option<&str>,
+    home: Option<&Path>,
 ) -> Result<(), ApiError> {
     if config.permission == PermissionMode::ReadOnly {
         return Err(ApiError::new(
@@ -60,17 +61,12 @@ pub fn configure_command(
     command
         .args(["chat", "--oneshot", "--format", "stream-json", "--in"])
         .arg(&request.cwd);
-    let isolated_home = std::env::var_os("PIVOR_CLIENT_HOME").map(PathBuf::from);
-    let base = isolated_home
-        .clone()
-        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
-        .ok_or_else(|| {
-            ApiError::new(
-                "client_home_unavailable",
-                "Could not locate the Hermes configuration directory",
-            )
-        })?;
-    let home = hermes_home(&base, isolated_home.is_some());
+    let home = home.ok_or_else(|| {
+        ApiError::new(
+            "client_home_unavailable",
+            "Could not locate the Hermes configuration directory",
+        )
+    })?;
     if home
         .parent()
         .and_then(Path::file_name)
@@ -78,7 +74,6 @@ pub fn configure_command(
     {
         command.args(["--profile", "default"]);
     }
-    command.env("HERMES_HOME", home);
     if let Some(effort) = request.reasoning_effort.as_deref() {
         command.args(["--reasoning", effort]);
     }
@@ -124,14 +119,6 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
     }
 }
 
-fn hermes_home(home: &Path, isolated: bool) -> PathBuf {
-    if !isolated && let Some(path) = std::env::var_os("HERMES_HOME").filter(|path| !path.is_empty())
-    {
-        return PathBuf::from(path);
-    }
-    home.join(".hermes")
-}
-
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
     use pivor_core::ExecutionStepState;
     let (title, state) = match kind {
@@ -149,13 +136,16 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
     vec![super::execution_step(None, title, state)]
 }
 
-pub fn mcp_config_path(home: &Path, isolated: bool) -> PathBuf {
-    hermes_home(home, isolated).join("config.yaml")
+pub(super) const DIRECTORIES: super::DirectoryRule =
+    super::DirectoryRule::Managed("HERMES_HOME", ".hermes");
+
+pub fn mcp_config_path(home: &Path) -> PathBuf {
+    home.join("config.yaml")
 }
 
-pub fn plugin_files(home: &Path, isolated: bool) -> Vec<super::PluginFile> {
+pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
     vec![super::PluginFile::delegation_skill(
-        hermes_home(home, isolated).join("skills/pivor/SKILL.md"),
+        home.join("skills/pivor/SKILL.md"),
         SKILL_TEMPLATE,
         SKILL_VERSION,
         true,

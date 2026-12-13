@@ -125,6 +125,7 @@ async fn scanning_and_tasks_follow_installation_changes_with_a_sparse_service_pa
         br##"#!/bin/sh
 PATH="$(/bin/cat "$PIVOR_DISCOVERY_TEST_ROOT/selected-path")"
 export PATH
+printf x >> "$PIVOR_DISCOVERY_TEST_ROOT/shell-count"
 printf 'shell startup output\n'
 exec /bin/sh -c "$4"
 "##,
@@ -270,10 +271,54 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
             .as_encoded_bytes(),
     )
     .unwrap();
+    let working = installations[1].join("codex");
+    let listed = client
+        .discover_executables(&DiscoverExecutablesRequest {
+            cli_id: CliId::Codex,
+            executable: working.to_string_lossy().into_owned(),
+            mode: ExecutableDiscoveryMode::List,
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.resolved_path.as_deref(), working.to_str());
+    assert_eq!(
+        listed.preferred_path.as_deref(),
+        installations[0].join("codex").to_str()
+    );
+    assert!(
+        listed
+            .candidates
+            .iter()
+            .all(|candidate| candidate.startup_checking)
+    );
+    let shell_count = std::fs::read(root.join("shell-count")).unwrap();
+    for path in [&working, &root.join("missing")] {
+        let result = client
+            .discover_executables(&DiscoverExecutablesRequest {
+                cli_id: CliId::Codex,
+                executable: path.to_string_lossy().into_owned(),
+                mode: ExecutableDiscoveryMode::Check,
+            })
+            .await
+            .unwrap();
+        if path == &working {
+            assert_eq!(result.candidates.len(), 1);
+            assert_eq!(result.candidates[0].version.as_deref(), Some("1.0.0"));
+            assert!(!result.candidates[0].startup_checking);
+        } else {
+            assert!(result.resolved_path.is_none());
+            assert!(result.candidates.is_empty());
+        }
+    }
+    assert_eq!(
+        std::fs::read(root.join("shell-count")).unwrap(),
+        shell_count
+    );
     let discovered = client
         .discover_executables(&DiscoverExecutablesRequest {
             cli_id: CliId::Codex,
             executable: "codex".into(),
+            mode: ExecutableDiscoveryMode::Full,
         })
         .await
         .unwrap();
@@ -287,7 +332,6 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
             .detail
             .contains("required helper not found")
     );
-    let working = installations[1].join("codex");
     assert!(
         discovered
             .candidates
@@ -335,7 +379,8 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
         client
             .discover_executables(&DiscoverExecutablesRequest {
                 cli_id: CliId::Codex,
-                executable: String::new()
+                executable: String::new(),
+                mode: ExecutableDiscoveryMode::Full,
             })
             .await
             .unwrap_err()

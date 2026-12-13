@@ -1,27 +1,39 @@
-use crate::{adapters, executables::ExecutableEnvironment};
+use crate::{
+    adapters,
+    executables::{ExecutableEnvironment, StartupCheck},
+};
 use pivor_core::*;
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 pub async fn inspect_cli_availability(
     config: CliConfig,
-    environment: &ExecutableEnvironment,
+    environment: &Arc<ExecutableEnvironment>,
+    stopping: CancellationToken,
 ) -> CliStatus {
     let path = environment.resolve(config.id, &config.executable);
     let check = match path.as_deref() {
-        Some(path) if config.enabled => Some(environment.check_startup(path).await),
+        Some(path) if config.enabled => {
+            Some(environment.startup_status(config.id, path, stopping).await)
+        }
         _ => None,
     };
-    let startup_verified = matches!(check, Some(Ok(())));
-    let available = config.enabled && startup_verified;
+    let available = matches!(check, Some(Ok(_)));
+    let startup_checking = matches!(check, Some(Ok(StartupCheck::Checking)));
+    let startup_verified = matches!(check, Some(Ok(StartupCheck::Verified(_))));
+    let startup_timeout_secs = check
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(StartupCheck::timeout_secs);
     let cancellation = adapters::supports_cancellation(config.id);
     let model_override = adapters::supports_model_override(config.id);
     let reasoning_override = adapters::supports_reasoning_override(config.id);
     let output_schema = adapters::supports_output_schema(config.id);
     CliStatus {
         detail: match check {
-            Some(Ok(())) => "CLI startup check passed. Login and task protocol will be verified when a task runs".into(),
+            Some(Ok(result)) => result.detail(),
             Some(Err(reason)) => format!("CLI startup check failed: {reason}"),
             None if !config.enabled => "Disabled. CLI startup check skipped".into(),
             None => format!(
@@ -31,7 +43,9 @@ pub async fn inspect_cli_availability(
         },
         config,
         available,
+        startup_checking,
         startup_verified,
+        startup_timeout_secs,
         resolved_path: path.map(|path| path.to_string_lossy().into_owned()),
         capabilities: CliCapabilities {
             structured_output: true,

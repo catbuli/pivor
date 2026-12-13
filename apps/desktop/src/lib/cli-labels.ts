@@ -1,5 +1,12 @@
 import { translate } from '@/i18n/locale'
-import type { CliConfig, CliId, CliStatus, McpClientStatus } from '@/bindings'
+import type {
+  CliConfig,
+  CliId,
+  CliStatus,
+  ExecutableCandidate,
+  ExecutableCandidates,
+  McpClientStatus,
+} from '@/bindings'
 
 import type { StatusTone } from '@/components/shared/status-badge'
 
@@ -25,12 +32,95 @@ export const cliDefaultExecutables: Record<CliId, string> = {
 
 export const cliIds = Object.keys(cliNames) as CliId[]
 
-export function executableOrigin(path: string) {
-  const normalizedPath = path.replaceAll('\\', '/')
-  const applicationName = normalizedPath.match(/(?:^|\/)([^/]+\.app)\//i)?.[1]
-  if (applicationName)
-    return translate('executables.appBundled', { app: applicationName })
-  return translate('executables.standalone')
+export function isPinnedExecutable(executable: string) {
+  return /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(executable)
+}
+
+export function executableMode(id: CliId, executable: string) {
+  if (executable === cliDefaultExecutables[id])
+    return translate('executables.byPriority')
+  return translate(
+    isPinnedExecutable(executable)
+      ? 'executables.fixedPath'
+      : 'executables.customCommand',
+  )
+}
+
+export function selectableExecutable(item: ExecutableCandidate) {
+  return (
+    !item.startup_checking &&
+    (item.startup_verified || item.startup_timeout_secs != null)
+  )
+}
+
+export function executableCheckDetail(detail: string) {
+  const seconds = detail
+    .trim()
+    .match(
+      /^(?:CLI startup check failed: )?CLI command timed out after (\d+(?:\.\d+)?) seconds\. Check the executable in a terminal$/,
+    )?.[1]
+  if (seconds) return translate('executables.versionTimeout', { seconds })
+  const exit = detail
+    .trim()
+    .match(
+      /^(?:CLI startup check failed: )?CLI failed \(exit code (\d+)\)(?:\. Error output: (.+))?$/,
+    )
+  if (exit)
+    return [translate('executables.exitCode', { code: exit[1] }), exit[2]]
+      .filter(Boolean)
+      .join(' ')
+  return detail.trim() || translate('executables.startupFailed')
+}
+
+export function executableChoices(scan: ExecutableCandidates) {
+  const visible = (item: ExecutableCandidate) =>
+    item.startup_checking || selectableExecutable(item)
+  return {
+    preferred: scan.candidates.find(
+      (item) => item.path === scan.preferred_path,
+    ),
+    available: scan.candidates.filter(visible),
+    unavailable: scan.candidates.filter((item) => !visible(item)),
+    truncated: scan.truncated,
+  }
+}
+
+export function selectedExecutable(
+  id: CliId,
+  executable: string,
+  choices?: ReturnType<typeof executableChoices>,
+) {
+  const path =
+    executable === cliDefaultExecutables[id]
+      ? choices?.preferred?.path
+      : executable
+  return choices?.available.find((item) => item.path === path)
+}
+
+export function executableOrigin(candidate?: ExecutableCandidate) {
+  if (!candidate) return ''
+  return [
+    candidate.version,
+    candidate.discovered_via &&
+      translate(`executables.${candidate.discovered_via}`),
+    candidate.bundled_app &&
+      translate('executables.appBundled', { app: candidate.bundled_app }),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+export function canInstallMcp(client?: McpClientStatus, replace = false) {
+  return (
+    !!client?.detected &&
+    !!client.locations &&
+    !!client.config_path &&
+    client.locations.target_source !== 'invalid' &&
+    !!client.revision &&
+    (client.state === 'ready' ||
+      (client.state === 'conflict' && replace) ||
+      mcpNeedsUpdate(client))
+  )
 }
 
 export function detectedCliIds(
@@ -61,6 +151,15 @@ export function agentCliState(agent?: CliConfig, status?: CliStatus): CliState {
         ? translate('dashboard.disabled')
         : undefined,
       tone: 'muted',
+    }
+  if (status.startup_checking && status.resolved_path)
+    return { label: translate('agent.versionChecking'), tone: 'muted' }
+  if (status.startup_timeout_secs != null && status.resolved_path)
+    return {
+      label: translate('executables.versionTimeout', {
+        seconds: status.startup_timeout_secs,
+      }),
+      tone: 'warning',
     }
   return status.startup_verified
     ? {
@@ -117,6 +216,8 @@ export function agentNavigationState(
   status?: CliStatus,
   client?: McpClientStatus,
 ): CliState {
+  if (client?.detected && !client.executable && !status?.resolved_path)
+    return { label: translate('mcp.configOnly'), tone: 'muted' }
   const cli = agentCliState(agent, status)
   const mcp = agentMcpState(client)
   if (cli.tone === 'danger') return cli

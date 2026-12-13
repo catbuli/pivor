@@ -228,8 +228,13 @@ async fn cleanup_history(request: CleanupHistoryRequest) -> Result<HistoryCleanu
 }
 
 #[tauri::command]
-async fn scan_mcp_clients() -> Result<Vec<McpClientStatus>, ApiError> {
-    service_client().await?.connections().await
+async fn scan_mcp_clients(refresh: Option<bool>) -> Result<Vec<McpClientStatus>, ApiError> {
+    let client = service_client().await?;
+    if refresh == Some(false) {
+        client.current_connections().await
+    } else {
+        client.connections().await
+    }
 }
 
 #[tauri::command]

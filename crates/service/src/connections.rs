@@ -1,7 +1,12 @@
+use crate::executables::locations::representable;
 use crate::{adapters, executables::ExecutableEnvironment};
 use pivor_core::*;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 mod config;
 mod inspection;
@@ -13,11 +18,77 @@ use config::{Installation, read_existing_file};
 
 pub struct Connections {
     home: PathBuf,
-    isolated: bool,
-    config_paths: [(CliId, PathBuf); CliId::ALL.len()],
+    targets: HashMap<CliId, ConnectionTarget>,
     executable: PathBuf,
     data_dir: PathBuf,
     environment: Arc<ExecutableEnvironment>,
+}
+
+struct ConnectionTarget {
+    path: PathBuf,
+    plugins: Vec<adapters::PluginFile>,
+    obsolete: Vec<PathBuf>,
+    legacy: Vec<PathBuf>,
+    detection: Vec<PathBuf>,
+    shared: Option<PathBuf>,
+    locations: McpLocations,
+    variable: &'static str,
+}
+
+impl ConnectionTarget {
+    fn new(id: CliId, environment: &ExecutableEnvironment) -> Self {
+        let dirs = environment.directories(id);
+        let root = &dirs.target;
+        Self {
+            path: adapters::mcp_config_path(id, root),
+            plugins: adapters::plugin_files(id, root),
+            obsolete: adapters::obsolete_plugin_files(id, root),
+            legacy: adapters::legacy_cleanup_paths(id, root),
+            detection: adapters::extra_detection_paths(id, root),
+            shared: adapters::shared_config_path(id, root),
+            locations: dirs.locations(),
+            variable: dirs.target_variable,
+        }
+    }
+
+    fn validate(&self, isolated: Option<&Path>) -> Result<(), ApiError> {
+        if !representable(&self.path) {
+            return Err(ApiError::new(
+                "invalid_config",
+                format!(
+                    "Set {} to an absolute directory without control characters. Finish running tasks, restart the service and rescan",
+                    self.variable
+                ),
+            ));
+        }
+        if let Some(home) = isolated {
+            let paths = std::iter::once(&self.path)
+                .chain(self.plugins.iter().map(|file| &file.path))
+                .chain(&self.obsolete)
+                .chain(&self.legacy)
+                .chain(&self.shared)
+                .chain(&self.detection);
+            for path in paths {
+                let mut parent = home.to_owned();
+                let relative = path.strip_prefix(home).map_err(crate::internal)?;
+                for component in relative.parent().into_iter().flat_map(Path::components) {
+                    parent.push(component);
+                    match parent.symlink_metadata() {
+                        Ok(meta) if meta.is_symlink() => {
+                            return Err(ApiError::new(
+                                "invalid_config",
+                                "Remove symbolic links from the isolated client directory and rescan",
+                            ));
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                        Err(error) => return Err(crate::internal(error)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Connections {
@@ -25,23 +96,18 @@ impl Connections {
         data_dir: PathBuf,
         environment: Arc<ExecutableEnvironment>,
     ) -> Result<Self, ApiError> {
-        let isolated_home = std::env::var_os("PIVOR_CLIENT_HOME").map(PathBuf::from);
-        let home = isolated_home
+        let home = environment
+            .isolated_home
             .clone()
-            .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
-            .ok_or_else(|| {
-                ApiError::new(
-                    "client_home_unavailable",
-                    "Could not locate the home directory",
-                )
-            })?;
-        let isolated = isolated_home.is_some();
-        let config_paths =
-            CliId::ALL.map(|id| (id, adapters::mcp_config_path(id, &home, isolated)));
+            .or_else(|| environment.home.clone())
+            .unwrap_or_default();
+        let targets = CliId::ALL
+            .into_iter()
+            .map(|id| (id, ConnectionTarget::new(id, &environment)))
+            .collect();
         Ok(Self {
             home,
-            isolated,
-            config_paths,
+            targets,
             executable: std::env::current_exe().map_err(crate::internal)?,
             data_dir,
             environment,
@@ -49,12 +115,7 @@ impl Connections {
     }
 
     fn path(&self, id: CliId) -> PathBuf {
-        self.config_paths
-            .iter()
-            .find(|(client, _)| *client == id)
-            .unwrap()
-            .1
-            .clone()
+        self.targets[&id].path.clone()
     }
 
     fn server(&self, id: CliId) -> Value {
@@ -87,8 +148,8 @@ impl Connections {
             .find(|config| config.id == request.target_cli_id)
             .ok_or_else(|| ApiError::new("unknown_client", "This client is not supported"))?;
         let status = self.inspect(config);
-        if !status.detected {
-            return Err(ApiError::new("client_not_found", status.detail));
+        if status.state == "invalid" {
+            return Err(ApiError::new("invalid_config", status.detail));
         }
         let path = self.path(config.id);
         let snapshot = self.snapshot(config.id)?;
@@ -97,6 +158,16 @@ impl Connections {
             return Err(ApiError::new(
                 "config_changed",
                 "The configuration changed after the scan. Rescan before installing",
+            ));
+        }
+        if !status.detected {
+            return Err(ApiError::new("client_not_found", status.detail));
+        }
+        let target = &self.targets[&config.id];
+        if target.locations.review_reason.is_some() && !request.confirm_target {
+            return Err(ApiError::new(
+                "mcp_target_confirmation_required",
+                "Run pivor connect --scan, review the configuration and related files, then use --client with --confirm-config <absolute file path>. Upgrade or restart Pivor if the confirmation option is missing",
             ));
         }
         let (bytes, merged) = adapters::merge_mcp_config(
@@ -124,18 +195,18 @@ impl Connections {
                 file.backup_on_replace,
             )?;
         }
-        for obsolete in adapters::obsolete_plugin_files(config.id, &self.home) {
-            let current = read_existing_file(&obsolete)?;
-            installation.prepare(obsolete, current, None, false)?;
+        for obsolete in &target.obsolete {
+            let current = read_existing_file(obsolete)?;
+            installation.prepare(obsolete.clone(), current, None, false)?;
         }
-        for legacy in adapters::legacy_cleanup_paths(config.id, &self.home) {
-            let Ok(Some(legacy_bytes)) = read_existing_file(&legacy) else {
+        for legacy in &target.legacy {
+            let Ok(Some(legacy_bytes)) = read_existing_file(legacy) else {
                 continue;
             };
             let Some(cleaned) = adapters::remove_legacy_mcp_entry(config.id, &legacy_bytes) else {
                 continue;
             };
-            installation.prepare(legacy, Some(legacy_bytes), Some(cleaned), true)?;
+            installation.prepare(legacy.clone(), Some(legacy_bytes), Some(cleaned), true)?;
         }
         if self.snapshot(config.id)?.revision != request.expected_revision {
             return Err(ApiError::new(
@@ -173,6 +244,9 @@ impl Connections {
             .find(|config| config.id == request.target_cli_id)
             .ok_or_else(|| ApiError::new("unknown_client", "This client is not supported"))?;
         let status = self.inspect(config);
+        if status.state == "invalid" {
+            return Err(ApiError::new("invalid_config", status.detail));
+        }
         if status.revision != request.expected_revision {
             return Err(ApiError::new(
                 "config_changed",

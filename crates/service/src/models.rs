@@ -8,9 +8,10 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     io,
+    path::PathBuf,
     process::Stdio,
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines, Take},
@@ -25,8 +26,18 @@ const CACHE_DURATION: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub struct ModelDiscovery {
-    cache: Mutex<HashMap<String, (Instant, CliModelCatalog)>>,
-    queries: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    cache: Mutex<HashMap<ModelKey, (Instant, CliModelCatalog)>>,
+    queries: Mutex<HashMap<ModelKey, Weak<Mutex<()>>>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ModelKey {
+    id: CliId,
+    executable: String,
+    path: Option<PathBuf>,
+    execution_root: Option<PathBuf>,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
 }
 
 impl ModelDiscovery {
@@ -60,15 +71,15 @@ impl ModelDiscovery {
         {
             adapters::unavailable_model_catalog(id)
         } else {
-            let path = environment.resolve(id, executable).ok_or_else(|| {
+            let path = key.path.as_deref().ok_or_else(|| {
                 ApiError::new(
                     "agent_unavailable",
                     "CLI not found. Check the path and retry the model query",
                 )
             })?;
             let directory = tempfile::tempdir().map_err(crate::internal)?;
-            let command = environment.command(&path, directory.path());
-            let help = environment.command(&path, directory.path());
+            let command = environment.command(id, path, directory.path());
+            let help = environment.command(id, path, directory.path());
             tokio::time::timeout(QUERY_TIMEOUT, adapters::query_models(id, command, help))
                 .await
                 .map_err(|_| query_error("The query timed out. Check the CLI login and network connection, then try again"))??
@@ -85,24 +96,28 @@ impl ModelDiscovery {
         executable: &str,
         environment: &ExecutableEnvironment,
     ) -> Vec<String> {
+        let key = cache_key(id, executable, environment);
         self.cache
             .lock()
             .await
-            .get(&cache_key(id, executable, environment))
+            .get(&key)
             .filter(|(time, _)| time.elapsed() < CACHE_DURATION)
             .map(|(_, catalog)| catalog.reasoning_efforts.clone())
             .unwrap_or_default()
     }
 }
 
-fn cache_key(id: CliId, executable: &str, environment: &ExecutableEnvironment) -> String {
+fn cache_key(id: CliId, executable: &str, environment: &ExecutableEnvironment) -> ModelKey {
     let path = environment.resolve(id, executable);
     let metadata = path.as_deref().and_then(|path| path.metadata().ok());
-    format!(
-        "{id:?}:{executable}:{path:?}:{:?}:{:?}",
-        metadata.as_ref().map(std::fs::Metadata::len),
-        metadata.and_then(|value| value.modified().ok())
-    )
+    ModelKey {
+        id,
+        executable: executable.into(),
+        path,
+        execution_root: environment.directories(id).execution,
+        size: metadata.as_ref().map(std::fs::Metadata::len),
+        modified: metadata.and_then(|value| value.modified().ok()),
+    }
 }
 
 pub fn query_error(message: impl Into<String>) -> ApiError {

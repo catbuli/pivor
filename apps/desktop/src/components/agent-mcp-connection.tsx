@@ -1,10 +1,17 @@
 import { useI18n, type MessageKey } from '@/i18n'
 import { useEffect, useState } from 'react'
-import { Collapsible } from 'radix-ui'
+import { Collapsible, Dialog } from 'radix-ui'
 import { ChevronRight, Plug, Plus, RefreshCw } from 'lucide-react'
 import type { CliId, McpCheckItemState } from '@/bindings'
 import type { McpConnections } from '@/lib/use-mcp-connections'
-import { agentMcpState, cliNames, mcpNeedsUpdate } from '@/lib/cli-labels'
+import {
+  agentMcpState,
+  canInstallMcp,
+  cliNames,
+  mcpNeedsUpdate,
+} from '@/lib/cli-labels'
+import { ExecutionLocation, ReviewTarget } from '@/components/agent-locations'
+import { mcpDetail, mcpItemLabel } from '@/lib/mcp-labels'
 import { taskStateName, taskStateTones } from '@/lib/task-labels'
 import { EmptyState } from '@/components/shared/empty-state'
 import { CopyButton } from '@/components/shared/copy-button'
@@ -40,13 +47,16 @@ export function AgentMcpConnection({
   agent,
   connections,
   disabled,
+  unsaved,
 }: {
   agent: CliId
   connections: McpConnections
   disabled: boolean
+  unsaved: boolean
 }) {
   const { t } = useI18n()
   const [replace, setReplace] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const {
     clients,
@@ -69,19 +79,35 @@ export function AgentMcpConnection({
   const blocked =
     disabled || scanning || !!installing || !!checking || !!scanError
   const update = mcpNeedsUpdate(client)
+  const locations = client?.locations
+  const reason = locations?.review_reason
+  const canInstall = !blocked && canInstallMcp(client, replace)
   const summary = agentMcpState(scanError ? undefined : client)
   const { protocol, connection, task } = client?.diagnostics ?? {}
+  const protocolDetail = protocol ? mcpDetail(protocol.detail) : ''
   const readyCount = t('mcp.readyCount', {
     ready: items.filter((item) => item.state === 'ready').length,
     total: items.length,
   })
-  const installLabel = update
-    ? t('mcp.update')
-    : conflict
-      ? t('mcp.replace')
-      : t('mcp.install')
+  const installLabel = reason
+    ? t(update ? 'locations.reviewUpdate' : 'locations.review')
+    : update
+      ? t('mcp.update')
+      : conflict
+        ? t('mcp.replace')
+        : t('mcp.install')
 
-  useEffect(() => setReplace(false), [client?.revision, conflict])
+  useEffect(() => {
+    setReviewing(false)
+    setReplace(false)
+  }, [
+    agent,
+    client?.revision,
+    conflict,
+    connections.scanId,
+    installing,
+    checking,
+  ])
 
   return (
     <Section
@@ -94,7 +120,7 @@ export function AgentMcpConnection({
           <div className="min-w-0 flex-1 basis-64 space-y-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <StatusBadge tone={summary.tone}>{summary.label}</StatusBadge>
-              {client && (
+              {client?.config_path && (
                 <div className="flex min-w-0 flex-1 basis-36 items-center gap-1">
                   <code
                     className="min-w-0 truncate rounded-md bg-accent px-1.5 py-0.5 text-xs text-muted-foreground select-text"
@@ -109,13 +135,36 @@ export function AgentMcpConnection({
                 </div>
               )}
             </div>
-            {client && !scanError && (!installed || update) && (
-              <p className="wrap-anywhere text-xs text-muted-foreground select-text">
-                {client.state === 'invalid'
-                  ? client.detail
-                  : t(client.detected ? 'mcp.immediate' : 'mcp.undetected')}
+            {unsaved && (
+              <p className="text-xs text-muted-foreground">
+                {t('mcp.savedOnly')}
               </p>
             )}
+            {client?.detected && !client.executable && !scanError && (
+              <p className="text-xs text-muted-foreground">
+                {t('mcp.configOnly')}
+              </p>
+            )}
+            {client && !scanError && !locations && (
+              <p className="text-xs text-warning">
+                {t('locations.unsupported')}
+              </p>
+            )}
+            {client && !scanError && reason && (
+              <p role="status" className="wrap-anywhere text-xs text-warning">
+                {t(`locations.${reason}`)}
+              </p>
+            )}
+            {client &&
+              !scanError &&
+              (!installed || update) &&
+              (!reason || client.state === 'invalid') && (
+                <p className="wrap-anywhere text-xs text-muted-foreground select-text">
+                  {client.state === 'invalid'
+                    ? mcpDetail(client.detail)
+                    : t(client.detected ? 'mcp.immediate' : 'mcp.undetected')}
+                </p>
+              )}
           </div>
           <div className="flex max-w-full flex-wrap items-center gap-2">
             {installed && (
@@ -133,33 +182,49 @@ export function AgentMcpConnection({
               </Button>
             )}
             {(!installed || update) && (
-              <Button
-                type="button"
-                size="sm"
-                disabled={
-                  blocked ||
-                  !client?.detected ||
-                  client.state === 'invalid' ||
-                  (conflict && !replace)
-                }
-                aria-label={t('mcp.installForAgent', {
-                  action: installLabel,
-                  agent: cliNames[agent],
-                })}
-                onClick={() => {
-                  if (client) void install(client, conflict && replace)
-                }}
+              <Dialog.Root
+                open={reviewing && canInstall && !!reason}
+                onOpenChange={setReviewing}
               >
-                {installing === agent || update ? (
-                  <RefreshCw
-                    className={installing === agent ? 'spin' : ''}
-                    aria-hidden="true"
+                <Dialog.Trigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canInstall}
+                    aria-haspopup={reason ? 'dialog' : undefined}
+                    aria-label={t('mcp.installForAgent', {
+                      action: installLabel,
+                      agent: cliNames[agent],
+                    })}
+                    onClick={(event) => {
+                      if (reason) return
+                      event.preventDefault()
+                      if (client && canInstall)
+                        void install(client, conflict && replace)
+                    }}
+                  >
+                    {installing === agent || update ? (
+                      <RefreshCw
+                        className={installing === agent ? 'spin' : ''}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      !conflict && <Plus aria-hidden="true" />
+                    )}
+                    {installing === agent ? t('mcp.installing') : installLabel}
+                  </Button>
+                </Dialog.Trigger>
+                {client && reason && (
+                  <ReviewTarget
+                    client={client}
+                    onConfirm={() => {
+                      setReviewing(false)
+                      if (canInstall)
+                        void install(client, conflict && replace, true)
+                    }}
                   />
-                ) : (
-                  !conflict && <Plus aria-hidden="true" />
                 )}
-                {installing === agent ? t('mcp.installing') : installLabel}
-              </Button>
+              </Dialog.Root>
             )}
           </div>
         </div>
@@ -211,9 +276,9 @@ export function AgentMcpConnection({
               <p
                 role="status"
                 className="wrap-anywhere text-xs text-danger select-text"
-                title={protocol.detail}
+                title={protocolDetail}
               >
-                {t('mcp.protocolFailureDetail', { detail: protocol.detail })}
+                {t('mcp.protocolFailureDetail', { detail: protocolDetail })}
               </p>
             )}
           </div>
@@ -242,6 +307,15 @@ export function AgentMcpConnection({
             <div className="px-3.5 py-3">
               {client ? (
                 <>
+                  {locations && !scanError && (
+                    <div className="space-y-2 pb-3">
+                      <ExecutionLocation locations={locations} />
+                      <p className="text-xs text-muted-foreground">
+                        {t('mcp.configPath')} ·{' '}
+                        {t(`locations.${locations.target_source}`)}
+                      </p>
+                    </div>
+                  )}
                   {items.length > 0 && (
                     <div className="pb-3">
                       <h3 className="pb-1 text-xs font-semibold text-muted-foreground">
@@ -259,16 +333,23 @@ export function AgentMcpConnection({
                             className="flex items-start justify-between gap-3 py-2 last:pb-0"
                           >
                             <div className="min-w-0 flex-1 space-y-0.5">
-                              <span className="font-medium">{item.label}</span>
+                              <span className="font-medium">
+                                {mcpItemLabel(agent, item)}
+                              </span>
                               <p className="wrap-anywhere text-xs text-muted-foreground select-text">
-                                {item.detail}
+                                {mcpDetail(item.detail)}
                               </p>
-                              {item.path &&
-                                item.path !== client.config_path && (
-                                  <code className="block wrap-anywhere font-mono text-xs text-muted-foreground">
+                              {item.path && (
+                                <div className="flex items-start gap-1">
+                                  <code className="min-w-0 pt-1 whitespace-pre-wrap wrap-anywhere font-mono text-xs text-muted-foreground select-text">
                                     {item.path}
                                   </code>
-                                )}
+                                  <CopyButton
+                                    text={item.path}
+                                    label={mcpItemLabel(agent, item)}
+                                  />
+                                </div>
+                              )}
                             </div>
                             <StatusBadge tone={checkStates[item.state].tone}>
                               {t(checkStates[item.state].label)}
@@ -297,7 +378,10 @@ export function AgentMcpConnection({
                       layout="list"
                       aria-label={t('mcp.diagnostics')}
                       items={[
-                        { label: t('mcp.configuration'), value: client.detail },
+                        {
+                          label: t('mcp.configuration'),
+                          value: mcpDetail(client.detail),
+                        },
                         {
                           label: t('mcp.protocol'),
                           value:
@@ -312,7 +396,7 @@ export function AgentMcpConnection({
                                 {protocol.passed
                                   ? t('mcp.passed')
                                   : t('mcp.failed')}{' '}
-                                - {protocol.detail}
+                                · {protocolDetail}
                                 <EvidenceTime value={protocol.checked_at} />
                               </div>
                             ) : (

@@ -39,10 +39,11 @@ impl TaskManager {
         let mut checks = tokio::task::JoinSet::new();
         for (index, config) in self.settings().await?.agents.into_iter().enumerate() {
             let environment = environment.clone();
+            let stopping = self.0.stopping.clone();
             checks.spawn(async move {
                 (
                     index,
-                    clis::inspect_cli_availability(config, &environment).await,
+                    clis::inspect_cli_availability(config, &environment, stopping).await,
                 )
             });
         }
@@ -71,10 +72,14 @@ impl TaskManager {
         request: DiscoverExecutablesRequest,
     ) -> Result<ExecutableCandidates, ApiError> {
         validate_executable_request(&request.executable)?;
-        self.executable_environment(true)
-            .await
-            .discover(request.cli_id, &request.executable)
-            .await
+        let environment = self
+            .executable_environment(request.mode != ExecutableDiscoveryMode::Check)
+            .await;
+        tokio::select! {
+            biased;
+            _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
+            result = environment.discover(request.cli_id, &request.executable, request.mode) => result,
+        }
     }
 
     pub async fn discover_agent_models(

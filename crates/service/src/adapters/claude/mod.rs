@@ -11,21 +11,19 @@ use tokio::process::Command;
 const SKILL_VERSION: &str = "1";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
-pub fn executable_candidates() -> Vec<PathBuf> {
+pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        directories::BaseDirs::new()
-            .map(|dirs| {
-                bundled_executable_candidates(
-                    &dirs
-                        .home_dir()
-                        .join("Library/Application Support/Claude/claude-code"),
-                )
-            })
-            .unwrap_or_default()
+        home.map(|home| {
+            bundled_executable_candidates(
+                &home.join("Library/Application Support/Claude/claude-code"),
+            )
+        })
+        .unwrap_or_default()
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = home;
         Vec::new()
     }
 }
@@ -228,7 +226,7 @@ pub async fn check_output_schema(
     environment: &ExecutableEnvironment,
 ) -> Result<(), ApiError> {
     let help = environment
-        .help_output(executable, &["--help"])
+        .help_output(pivor_core::CliId::Claude, executable, &["--help"])
         .await
         .map_err(|reason| {
             ApiError::new(
@@ -375,11 +373,14 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
         .collect()
 }
 
-pub fn mcp_config_path(home: &Path, _isolated: bool) -> PathBuf {
+pub(super) const DIRECTORIES: super::DirectoryRule =
+    super::DirectoryRule::Native(Some("CLAUDE_CONFIG_DIR"));
+
+pub fn mcp_config_path(home: &Path) -> PathBuf {
     home.join(".claude.json")
 }
 
-pub fn plugin_files(home: &Path, _isolated: bool) -> Vec<super::PluginFile> {
+pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
     vec![super::PluginFile::delegation_skill(
         home.join(".claude/skills/pivor/SKILL.md"),
         SKILL_TEMPLATE,

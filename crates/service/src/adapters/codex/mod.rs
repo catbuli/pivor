@@ -12,11 +12,19 @@ use toml_edit::{DocumentMut, Item, Table, value};
 const SKILL_VERSION: &str = "1";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
-pub fn executable_candidates() -> Vec<PathBuf> {
+pub fn bundled_app(path: &Path) -> &'static str {
+    if path.ends_with("Codex.app/Contents/Resources/codex") {
+        "Codex"
+    } else {
+        "ChatGPT"
+    }
+}
+
+pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let applications = directories::BaseDirs::new()
-            .map(|dirs| dirs.home_dir().join("Applications"))
+        let applications = home
+            .map(|home| home.join("Applications"))
             .into_iter()
             .chain(std::iter::once(PathBuf::from("/Applications")));
         applications
@@ -30,6 +38,7 @@ pub fn executable_candidates() -> Vec<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = home;
         Vec::new()
     }
 }
@@ -46,7 +55,7 @@ pub async fn check_output_schema(
         &["exec", "--help"]
     };
     let help = environment
-        .help_output(executable, args)
+        .help_output(pivor_core::CliId::Codex, executable, args)
         .await
         .map_err(|reason| {
             ApiError::new(
@@ -268,17 +277,16 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
     vec![super::execution_step(item["id"].as_str(), title, state)]
 }
 
-fn codex_home(home: &Path, isolated: bool) -> PathBuf {
-    super::client_home(home, isolated, "CODEX_HOME", ".codex")
+pub(super) const DIRECTORIES: super::DirectoryRule =
+    super::DirectoryRule::Profile("CODEX_HOME", ".codex");
+
+pub fn mcp_config_path(home: &Path) -> PathBuf {
+    home.join("config.toml")
 }
 
-pub fn mcp_config_path(home: &Path, isolated: bool) -> PathBuf {
-    codex_home(home, isolated).join("config.toml")
-}
-
-pub fn plugin_files(home: &Path, isolated: bool) -> Vec<super::PluginFile> {
+pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
     vec![super::PluginFile::delegation_skill(
-        codex_home(home, isolated).join("skills/pivor/SKILL.md"),
+        home.join("skills/pivor/SKILL.md"),
         SKILL_TEMPLATE,
         SKILL_VERSION,
         false,

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errorMessage } from '@/api'
 import type { CliId, InstallMcpResult, McpClientStatus } from '@/bindings'
 import { useToast } from '@/lib/use-toast'
+import { canInstallMcp } from '@/lib/cli-labels'
 
 export function useMcpConnections(onScan: () => Promise<unknown>) {
   const [clients, setClients] = useState<McpClientStatus[]>([])
@@ -15,16 +16,25 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
     Partial<Record<CliId, InstallMcpResult>>
   >({})
   const busy = useRef(false)
+  const generation = useRef(0)
+  const [scanId, setScanId] = useState(0)
+  const pendingScan = useRef(false)
 
   const scan = useCallback(
-    async (reportFailure = false) => {
-      if (busy.current) return
-      busy.current = true
+    async (reportFailure = false, refresh = true) => {
+      if (busy.current) {
+        pendingScan.current = true
+        return
+      }
+      const current = ++generation.current
+      setScanId(current)
       setScanning(true)
       setScanError('')
       try {
-        setClients(await api.connections())
+        const next = await api.connections(refresh)
+        if (current === generation.current) setClients(next)
       } catch (error) {
+        if (current !== generation.current) return
         const message = errorMessage(error)
         setScanError(message)
         if (reportFailure)
@@ -33,9 +43,8 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
             message: () => translate('mcp.scanFailed', { message }),
           })
       } finally {
-        await onScan()
-        busy.current = false
-        setScanning(false)
+        if (current === generation.current) await onScan()
+        if (current === generation.current) setScanning(false)
       }
     },
     [notify, onScan],
@@ -43,10 +52,34 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
 
   useEffect(() => {
     void scan()
+    return () => {
+      generation.current += 1
+    }
   }, [scan])
 
-  const install = async (client: McpClientStatus, replace: boolean) => {
-    if (busy.current || scanError) return
+  const syncEnvironment = useCallback(() => scan(false, false), [scan])
+
+  const finish = () => {
+    busy.current = false
+    if (pendingScan.current) {
+      pendingScan.current = false
+      void scan(true)
+    }
+  }
+
+  const install = async (
+    client: McpClientStatus,
+    replace: boolean,
+    confirmed = false,
+  ) => {
+    if (
+      busy.current ||
+      scanning ||
+      scanError ||
+      !canInstallMcp(client, replace) ||
+      (client.locations?.review_reason && !confirmed)
+    )
+      return
     busy.current = true
     setInstalling(client.id)
     setResults((current) => ({ ...current, [client.id]: undefined }))
@@ -55,6 +88,7 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
         target_cli_id: client.id,
         expected_revision: client.revision,
         replace,
+        confirm_target: confirmed,
       })
       setResults((current) => ({ ...current, [client.id]: result }))
       setClients((current) =>
@@ -72,13 +106,14 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
           translate('mcp.installFailed', { error: errorMessage(error) }),
       })
     } finally {
-      busy.current = false
       setInstalling(null)
+      finish()
     }
   }
 
   const check = async (client: McpClientStatus) => {
-    if (busy.current || scanError) return
+    if (busy.current || scanning || scanError || client.state !== 'installed')
+      return
     busy.current = true
     setChecking(client.id)
     try {
@@ -105,8 +140,8 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
           translate('mcp.checkFailed', { error: errorMessage(error) }),
       })
     } finally {
-      busy.current = false
       setChecking(null)
+      finish()
     }
   }
 
@@ -118,6 +153,8 @@ export function useMcpConnections(onScan: () => Promise<unknown>) {
     scanError,
     results,
     scan,
+    scanId,
+    syncEnvironment,
     install,
     check,
   }

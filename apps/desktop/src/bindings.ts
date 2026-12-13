@@ -44,7 +44,9 @@ export type CliCapabilities = {
 export type CliStatus = {
   config: CliConfig
   available: boolean
+  startup_checking: boolean
   startup_verified: boolean
+  startup_timeout_secs?: number | null
   resolved_path: string | null
   detail: string
   capabilities: CliCapabilities
@@ -76,16 +78,31 @@ export type CliModelCatalog = {
   detail: string
 }
 
-export type DiscoverExecutablesRequest = { cli_id: CliId; executable: string }
+export type ExecutableDiscoveryMode = 'full' | 'list' | 'check'
+
+export type DiscoverExecutablesRequest = {
+  cli_id: CliId
+  executable: string
+  mode: ExecutableDiscoveryMode
+}
+
+export type DiscoverySource =
+  'explicit_path' | 'shell_path' | 'service_path' | 'common_dir' | 'platform'
 
 export type ExecutableCandidate = {
   path: string
+  discovered_via?: DiscoverySource | null
+  bundled_app?: string | null
+  version?: string | null
+  startup_checking: boolean
   startup_verified: boolean
+  startup_timeout_secs?: number | null
   detail: string
 }
 
 export type ExecutableCandidates = {
   resolved_path: string | null
+  preferred_path?: string | null
   candidates: Array<ExecutableCandidate>
   truncated: boolean
 }
@@ -101,11 +118,24 @@ export type McpCheckItem = {
   detail: string
 }
 
+export type LocationSource =
+  'service_env' | 'login_shell' | 'default' | 'isolated' | 'native' | 'invalid'
+
+export type TargetReviewReason = 'different_roots' | 'custom_unverified'
+
+export type McpLocations = {
+  execution_root: string | null
+  execution_source: LocationSource
+  target_source: LocationSource
+  review_reason: TargetReviewReason | null
+}
+
 export type McpClientStatus = {
   id: CliId
   detected: boolean
   executable: string | null
   config_path: string
+  locations?: McpLocations | null
   revision: string
   state: string
   detail: string
@@ -156,6 +186,7 @@ export type InstallMcpRequest = {
   target_cli_id: CliId
   expected_revision: string
   replace: boolean
+  confirm_target: boolean
 }
 
 export type InstallMcpResult = {

@@ -6,7 +6,7 @@ fn default_concurrency() -> u32 {
     4
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CliId {
     Codex,
@@ -182,28 +182,71 @@ pub struct CliStatus {
     pub config: CliConfig,
     pub available: bool,
     #[serde(default)]
+    pub startup_checking: bool,
+    #[serde(default)]
     pub startup_verified: bool,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub startup_timeout_secs: Option<u32>,
     pub resolved_path: Option<String>,
     pub detail: String,
     pub capabilities: CliCapabilities,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutableDiscoveryMode {
+    #[default]
+    Full,
+    List,
+    Check,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DiscoverExecutablesRequest {
     pub cli_id: CliId,
     pub executable: String,
+    #[serde(default)]
+    pub mode: ExecutableDiscoveryMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoverySource {
+    ExplicitPath,
+    ShellPath,
+    ServicePath,
+    CommonDir,
+    Platform,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExecutableCandidate {
     pub path: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub discovered_via: Option<DiscoverySource>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub bundled_app: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub startup_checking: bool,
     pub startup_verified: bool,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub startup_timeout_secs: Option<u32>,
     pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExecutableCandidates {
     pub resolved_path: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub preferred_path: Option<String>,
     pub candidates: Vec<ExecutableCandidate>,
     pub truncated: bool,
 }

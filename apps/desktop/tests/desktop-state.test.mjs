@@ -1,18 +1,34 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { tsImport } from 'tsx/esm/api'
+import { register } from 'tsx/esm/api'
 
-const options = {
-  parentURL: import.meta.url,
+const loader = register({
+  namespace: 'desktop-state',
   tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
-}
-const { sessionRows } = await tsImport('../src/lib/session-rows.ts', options)
-const { elapsed } = await tsImport('../src/lib/task-progress.ts', options)
-const { agentCliState, agentMcpState } = await tsImport(
-  '../src/lib/cli-labels.ts',
-  options,
+})
+const load = (path) => loader.import(path, import.meta.url)
+const { sessionRows } = await load('../src/lib/session-rows.ts')
+const { elapsed } = await load('../src/lib/task-progress.ts')
+const { setLocale, getLocale } = await load('../src/i18n/locale.ts')
+const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
+const { checkExecutable, scanExecutables } = await load(
+  '../src/lib/executable-scan.ts',
 )
+const {
+  agentCliState,
+  agentMcpState,
+  agentNavigationState,
+  canInstallMcp,
+  detectedCliIds,
+  executableCheckDetail,
+  executableChoices,
+  executableMode,
+  executableOrigin,
+  selectableExecutable,
+  selectedExecutable,
+} = await load('../src/lib/cli-labels.ts')
+await loader.unregister()
 
 const filters = { cli_id: null, cwd: null, query: null }
 const task = {
@@ -93,4 +109,462 @@ test('an unchecked or broken MCP connection retains the full status', () => {
     agentMcpState({ ...client, tracks_client: false }).shortLabel,
     undefined,
   )
+})
+
+test('only scanned targets allow installation and replacement stays independent', () => {
+  const client = {
+    detected: true,
+    config_path: '/home/demo/.codex/config.toml',
+    revision: 'r1',
+    state: 'ready',
+    locations: { target_source: 'default', review_reason: 'different_roots' },
+  }
+  assert.equal(canInstallMcp(client), true)
+  for (const patch of [
+    { detected: false },
+    { locations: undefined },
+    { locations: { target_source: 'invalid' } },
+    { config_path: '' },
+    { revision: '' },
+    { state: 'invalid' },
+    { state: 'missing' },
+  ]) {
+    assert.equal(canInstallMcp({ ...client, ...patch }, true), false)
+  }
+  const conflict = { ...client, state: 'conflict' }
+  assert.equal(canInstallMcp(conflict), false)
+  assert.equal(canInstallMcp(conflict, true), true)
+  const installed = {
+    ...client,
+    state: 'installed',
+    tracks_client: true,
+    items: [],
+  }
+  assert.equal(agentMcpState(installed).tone, 'success')
+  assert.equal(canInstallMcp(installed), false)
+  assert.equal(canInstallMcp({ ...installed, tracks_client: false }), true)
+})
+
+test('a configuration alone remains distinct from a runnable CLI', () => {
+  const client = {
+    id: 'codex',
+    detected: true,
+    executable: null,
+    state: 'ready',
+    items: [],
+  }
+  const config = { id: 'codex', executable: '/removed', enabled: true }
+  const status = { config, resolved_path: null, startup_verified: false }
+  assert.deepEqual(detectedCliIds([status], [client]), [])
+  assert.notEqual(
+    agentNavigationState(config, status, client).label,
+    agentCliState(config, status).label,
+  )
+  assert.deepEqual(
+    detectedCliIds([], [{ ...client, executable: '/bin/codex' }]),
+    ['codex'],
+  )
+})
+
+test('candidate labels require service metadata and preserve independent sources', () => {
+  for (const path of ['/bin/codex', '/Applications/Unknown.app/MacOS/codex']) {
+    assert.equal(executableOrigin({ path }), '')
+  }
+  const candidate = {
+    version: '0.1.2-rc.7',
+    discovered_via: 'shell_path',
+    bundled_app: 'ChatGPT',
+  }
+  const label = executableOrigin(candidate)
+  assert.ok(
+    label.includes(candidate.version) &&
+      label.includes('PATH') &&
+      label.includes('ChatGPT'),
+  )
+})
+
+test('the default follows discovery order while a pinned path keeps its own position and source', () => {
+  const first = {
+    path: '/node/bin/dsh',
+    version: '0.2.2-rc.5',
+    discovered_via: 'shell_path',
+    startup_verified: true,
+  }
+  const shim = { ...first, path: '/shims/dsh' }
+  const scan = {
+    resolved_path: first.path,
+    preferred_path: first.path,
+    candidates: [first, shim],
+    truncated: false,
+  }
+  const original = executableChoices(scan)
+  assert.equal(original.preferred, first)
+  assert.deepEqual(original.available, [first, shim])
+  assert.equal(selectedExecutable('deepseek', 'dsh', original), first)
+  assert.equal(selectedExecutable('deepseek', first.path, original), first)
+  const reordered = executableChoices({
+    ...scan,
+    preferred_path: shim.path,
+    candidates: [shim, first],
+  })
+  assert.deepEqual(reordered.available, [shim, first])
+  assert.equal(selectedExecutable('deepseek', 'dsh', reordered), shim)
+  assert.equal(selectedExecutable('deepseek', first.path, reordered), first)
+  assert.notEqual(
+    executableMode('deepseek', first.path),
+    executableMode('deepseek', 'dsh'),
+  )
+  assert.notEqual(
+    executableMode('deepseek', first.path),
+    executableMode('deepseek', 'my-dsh'),
+  )
+})
+
+test('custom paths remain selectable after the default choices, including at the result limit', () => {
+  const custom = { path: '/custom/codex', startup_verified: true }
+  const paths = Array.from({ length: 16 }, (_, index) => ({
+    path: '/bin/' + index + '/codex',
+    startup_verified: true,
+  }))
+  const choices = executableChoices({
+    resolved_path: custom.path,
+    preferred_path: paths[0].path,
+    candidates: [...paths.slice(0, 15), custom],
+    truncated: true,
+  })
+  assert.equal(choices.truncated, true)
+  assert.equal(choices.preferred, paths[0])
+  assert.deepEqual(choices.available, [...paths.slice(0, 15), custom])
+  assert.equal(selectedExecutable('codex', custom.path, choices), custom)
+  assert.equal(selectedExecutable('codex', 'my-codex', choices), undefined)
+})
+
+test('failed or missing choices never select another available path silently', () => {
+  const broken = {
+    path: '/node/bin/dsh',
+    startup_verified: false,
+    detail: 'Exit code 1',
+  }
+  const shim = { path: '/shims/dsh', startup_verified: true }
+  const scan = {
+    resolved_path: broken.path,
+    preferred_path: broken.path,
+    candidates: [broken, shim],
+    truncated: false,
+  }
+  const choices = executableChoices(scan)
+  assert.equal(choices.preferred, broken)
+  assert.deepEqual(choices.available, [shim])
+  assert.deepEqual(choices.unavailable, [broken])
+  assert.equal(selectedExecutable('deepseek', 'dsh', choices), undefined)
+  assert.equal(selectedExecutable('deepseek', broken.path, choices), undefined)
+  assert.equal(selectedExecutable('deepseek', shim.path, choices), shim)
+  const missing = executableChoices({
+    ...scan,
+    preferred_path: shim.path,
+    resolved_path: null,
+    candidates: [shim],
+  })
+  assert.equal(missing.preferred, shim)
+  assert.equal(selectedExecutable('deepseek', broken.path, missing), undefined)
+  const empty = executableChoices({
+    ...scan,
+    resolved_path: null,
+    candidates: [],
+  })
+  assert.equal(empty.preferred, undefined)
+  assert.equal(selectedExecutable('deepseek', 'dsh', empty), undefined)
+})
+
+test('one scan publishes a pinned path while a slower default is still checking', async () => {
+  const slow = {
+    path: '/bin/hermes',
+    startup_checking: true,
+    startup_verified: false,
+  }
+  const fast = {
+    ...slow,
+    path: '/opt/hermes',
+    discovered_via: 'shell_path',
+    bundled_app: 'Hermes',
+  }
+  const gate = Promise.withResolvers()
+  const calls = []
+  const snapshots = []
+  const discover = async (request) => {
+    calls.push([request.mode, request.executable])
+    if (request.mode === 'list')
+      return {
+        resolved_path: fast.path,
+        preferred_path: slow.path,
+        candidates: [slow, fast],
+      }
+    if (request.executable === slow.path) await gate.promise
+    return {
+      resolved_path: request.executable,
+      candidates: [
+        {
+          path: request.executable,
+          startup_verified: true,
+          version: request.executable === slow.path ? '1.0.0' : '2.0.0',
+          discovered_via: 'explicit_path',
+        },
+      ],
+    }
+  }
+  const scanning = scanExecutables(
+    'hermes',
+    fast.path,
+    () => true,
+    (scan) => snapshots.push(executableChoices(scan)),
+    discover,
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(calls, [
+    ['list', fast.path],
+    ['check', slow.path],
+    ['check', fast.path],
+  ])
+  assert.equal(snapshots.length, 2)
+  assert.equal(snapshots[0].unavailable.length, 0)
+  assert.equal(selectedExecutable('hermes', fast.path, snapshots[0]), fast)
+  assert.equal(selectableExecutable(fast), false)
+  const partial = snapshots[1]
+  assert.equal(partial.preferred.startup_checking, true)
+  const ready = selectedExecutable('hermes', fast.path, partial)
+  assert.equal(ready.version, '2.0.0')
+  assert.equal(ready.discovered_via, 'shell_path')
+  assert.equal(ready.bundled_app, 'Hermes')
+  assert.equal(selectableExecutable(ready), true)
+  gate.resolve()
+  await scanning
+  assert.deepEqual(
+    snapshots[2].available.map((item) => item.version),
+    ['1.0.0', '2.0.0'],
+  )
+  assert.equal(selectedExecutable('hermes', fast.path, snapshots[2]), ready)
+})
+
+test('closing or replacing a scan discards stale checks and stops requesting queued paths', async () => {
+  const gate = Promise.withResolvers()
+  const candidates = Array.from({ length: 8 }, (_, i) => ({
+    path: '/bin/' + i,
+    startup_checking: true,
+  }))
+  const checks = []
+  const results = []
+  let current = true
+  const scanning = scanExecutables(
+    'codex',
+    'codex',
+    () => current,
+    (value) => results.push(value),
+    async (request) => {
+      if (request.mode === 'list')
+        return { candidates, resolved_path: candidates[0].path }
+      checks.push(request.executable)
+      await gate.promise
+      return { candidates: [], resolved_path: null }
+    },
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(checks.length, 4)
+  current = false
+  gate.resolve()
+  await scanning
+  assert.equal(checks.length, 4)
+  assert.equal(results.length, 1)
+})
+
+test('custom paths use exactly one check and never fall back to another path', async () => {
+  const calls = []
+  const result = await checkExecutable(
+    'hermes',
+    '/missing',
+    async (request) => {
+      calls.push(request)
+      return {
+        resolved_path: null,
+        candidates: [{ path: '/bin/hermes', startup_verified: true }],
+      }
+    },
+  )
+  assert.equal(result, undefined)
+  assert.deepEqual(calls, [
+    { cli_id: 'hermes', executable: '/missing', mode: 'check' },
+  ])
+})
+
+test('a running version check stays neutral until the CLI exits', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const config = { id: 'hermes', enabled: true, executable: 'hermes' }
+  const status = {
+    config,
+    resolved_path: '/bin/hermes',
+    available: true,
+    startup_checking: true,
+    startup_verified: false,
+    startup_timeout_secs: null,
+  }
+  assert.deepEqual(agentCliState(config, status), {
+    label: '正在检查版本…',
+    tone: 'muted',
+  })
+  assert.equal(
+    agentCliState({ ...config, enabled: false }, status).shortLabel,
+    '未启用',
+  )
+  const done = { ...status, startup_checking: false }
+  assert.equal(
+    agentCliState(config, { ...done, startup_verified: true }).tone,
+    'success',
+  )
+  assert.equal(
+    agentCliState(config, { ...done, available: false }).tone,
+    'danger',
+  )
+})
+
+test('a version timeout reports the actual limit and keeps the selected path', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const first = {
+    path: '/shims/hermes',
+    startup_verified: false,
+    startup_timeout_secs: 30,
+    detail: 'CLI version check timed out after 30 seconds',
+  }
+  const other = { ...first, path: '/bin/hermes' }
+  const broken = {
+    ...first,
+    path: '/broken/hermes',
+    startup_timeout_secs: null,
+    detail: 'Exit code 127',
+  }
+  const choices = executableChoices({
+    candidates: [first, other, broken],
+    resolved_path: first.path,
+    preferred_path: first.path,
+    truncated: false,
+  })
+  assert.deepEqual(choices.available, [first, other])
+  assert.deepEqual(choices.unavailable, [broken])
+  assert.equal(selectedExecutable('hermes', 'hermes', choices), first)
+  assert.equal(selectedExecutable('hermes', other.path, choices), other)
+  assert.equal(selectableExecutable(first), true)
+  assert.equal(selectableExecutable(broken), false)
+  const config = { id: 'hermes', enabled: true, executable: other.path }
+  const status = {
+    ...other,
+    config,
+    available: true,
+    resolved_path: other.path,
+  }
+  assert.deepEqual(agentCliState(config, status), {
+    label: '版本检查超时（30 秒）',
+    tone: 'warning',
+  })
+  assert.equal(
+    agentCliState({ ...config, enabled: false }, status).tone,
+    'muted',
+  )
+  const recovered = {
+    ...other,
+    startup_verified: true,
+    startup_timeout_secs: null,
+    version: '0.23.6',
+  }
+  const rescanned = executableChoices({
+    candidates: [first, recovered],
+    resolved_path: first.path,
+    preferred_path: first.path,
+    truncated: false,
+  })
+  assert.equal(selectedExecutable('hermes', 'hermes', rescanned), first)
+  assert.equal(selectedExecutable('hermes', other.path, rescanned), recovered)
+  assert.equal(executableOrigin(recovered), '0.23.6')
+  assert.equal(
+    agentCliState(config, { ...status, ...recovered }).tone,
+    'success',
+  )
+})
+
+test('older services keep their timeout diagnostics without advertising unsupported task execution', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const detail =
+    'CLI command timed out after 5 seconds. Check the executable in a terminal'
+  const first = { path: '/shims/hermes', startup_verified: false, detail }
+  const second = { ...first, path: '/bin/hermes' }
+  const scan = {
+    candidates: [first, second],
+    resolved_path: first.path,
+    truncated: false,
+  }
+  const choices = executableChoices(scan)
+  assert.deepEqual(choices.unavailable, [first, second])
+  assert.deepEqual(choices.available, [])
+  assert.equal(selectedExecutable('hermes', 'hermes', choices), undefined)
+  assert.equal(executableCheckDetail(detail), '版本检查超时（5 秒）')
+  assert.equal(
+    executableCheckDetail('CLI startup check failed: ' + detail),
+    executableCheckDetail(detail),
+  )
+  const other = { ...second, detail: 'Unexpected output from /bin/hermes' }
+  assert.equal(executableCheckDetail(other.detail), other.detail)
+  assert.equal(
+    executableCheckDetail(
+      'CLI failed (exit code 1). Error output: ' + other.detail,
+    ),
+    '版本检查失败（退出码 1） ' + other.detail,
+  )
+  setLocale('en')
+  assert.match(executableCheckDetail(detail), /timed out after 5 seconds/)
+})
+
+test('MCP diagnostics localize known messages without dropping paths, errors, or unknown details', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const message =
+    'The pivor MCP entry matches the current configuration and includes a client identifier'
+  const web =
+    'Harness Web profile @deepseek-ai/dsh-mcp-client plugin entry and pivor configuration: ' +
+    message
+  const shared =
+    'The pivor MCP entry in the shared file matches. Update the connection to install it in the native configuration. The native configuration update preserves the servers in the shared file /Users/test user/.agents/mcp.json and leaves that file intact'
+  assert.equal(mcpItemLabel('codex', { id: 'plugin_skill' }), '委派技能')
+  assert.equal(mcpItemLabel('deepseek', { id: 'mcp_config' }), 'MCP 插件配置')
+  assert.equal(
+    mcpItemLabel('codex', { id: 'future', label: 'New check' }),
+    'New check',
+  )
+  assert.match(mcpDetail(message), /客户端标识/)
+  assert.match(mcpDetail(web), /@deepseek-ai\/dsh-mcp-client.*客户端标识/)
+  assert.match(
+    mcpDetail(shared),
+    /共享文件.*\/Users\/test user\/.agents\/mcp.json.*不变/,
+  )
+  assert.match(
+    mcpDetail(
+      'Initialization, discovery of 12 tools, and the cli_list query passed',
+    ),
+    /12 个工具.*cli_list/,
+  )
+  assert.match(
+    mcpDetail('MCP initialization failed: access denied'),
+    /初始化失败.*access denied/,
+  )
+  assert.equal(
+    mcpDetail('Unexpected backend detail'),
+    'Unexpected backend detail',
+  )
+  setLocale('en')
+  assert.equal(mcpDetail(message), message)
+  assert.equal(mcpDetail(shared), shared)
+  assert.equal(mcpDetail(web), web)
 })

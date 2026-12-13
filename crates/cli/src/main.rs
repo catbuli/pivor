@@ -40,6 +40,8 @@ enum Action {
         client: Option<String>,
         #[arg(long, help = "Replace an existing pivor configuration if it differs")]
         replace: bool,
+        #[arg(long, requires = "client", conflicts_with_all = ["scan", "check"], value_name = "ABSOLUTE_FILE", help = "Confirm the exact config_path reviewed in connect --scan")]
+        confirm_config: Option<String>,
         #[arg(long, requires = "client", conflicts_with_all = ["scan", "replace"], help = "Check the client's MCP configuration and protocol without dispatching an Agent task")]
         check: bool,
     },
@@ -224,8 +226,9 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
             client,
             replace,
             check,
+            confirm_config,
         } => {
-            connect(&data_dir, scan, client, replace, check).await?;
+            connect(&data_dir, scan, client, replace, check, confirm_config).await?;
         }
         Action::Bindings { output } => {
             if let Some(parent) = output.parent() {
@@ -322,7 +325,8 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
             let client = ServiceClient::discover(&data_dir).await?;
             let value = match action {
                 Action::Doctor => {
-                    serde_json::json!({ "health":client.health().await?, "agents":client.agents().await?, "connections":client.connections().await?, "connection_history":client.connection_history().await? })
+                    let connections = client.connections().await?;
+                    serde_json::json!({ "health":client.health().await?, "agents":client.agents().await?, "connections":connections, "connection_history":client.connection_history().await? })
                 }
                 Action::Settings { file } => serde_json::to_value(if let Some(file) = file {
                     client
@@ -401,6 +405,7 @@ async fn connect(
     selected: Option<String>,
     replace: bool,
     check: bool,
+    confirm_config: Option<String>,
 ) -> anyhow::Result<()> {
     use std::io::{IsTerminal, Write};
     let client = ensure_service(data_dir, &std::env::current_exe()?).await?;
@@ -413,6 +418,7 @@ async fn connect(
         println!("{}", serde_json::to_string_pretty(&clients)?);
         return Ok(());
     }
+    let interactive = selected.is_none();
     let target = if let Some(selected) = selected {
         let id: CliId = serde_json::from_value(serde_json::Value::String(selected))?;
         clients
@@ -480,11 +486,68 @@ async fn connect(
         );
         return Ok(());
     }
+    let locations = target.locations.as_ref().ok_or_else(|| anyhow::anyhow!(
+        "The service did not provide directory information. Upgrade or restart the service after running tasks finish, then rescan"
+    ))?;
+    anyhow::ensure!(
+        target.state != "invalid" && !target.config_path.is_empty(),
+        "{}",
+        target.detail
+    );
+    let confirm_target = if let Some(path) = confirm_config {
+        anyhow::ensure!(
+            std::path::Path::new(&path).is_absolute() && path == target.config_path,
+            "--confirm-config must match the exact absolute config_path from pivor connect --scan"
+        );
+        true
+    } else if let Some(reason) = locations.review_reason {
+        anyhow::ensure!(
+            interactive,
+            "Run pivor connect --scan and review the target files. Retry with --client and --confirm-config <absolute config_path>. Use --replace separately for conflicts"
+        );
+        eprintln!(
+            "{}",
+            match reason {
+                TargetReviewReason::DifferentRoots =>
+                    "Tasks and MCP use different configuration directories.",
+                TargetReviewReason::CustomUnverified =>
+                    "The client's active directory could not be verified. Review the installation location.",
+            }
+        );
+        eprintln!(
+            "Execution directory ({}): {}",
+            source_name(locations.execution_source),
+            locations.execution_root.as_deref().unwrap_or("unverified")
+        );
+        eprintln!(
+            "MCP configuration ({}): {}",
+            source_name(locations.target_source),
+            target.config_path
+        );
+        for item in &target.items {
+            if item.id != "mcp_config"
+                && let Some(path) = &item.path
+            {
+                eprintln!("{}: {path}", item.label);
+            }
+        }
+        eprint!("Install at this location? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Ok(());
+        }
+        true
+    } else {
+        false
+    };
     let result = client
         .install_mcp(&InstallMcpRequest {
             target_cli_id: target.id,
             expected_revision: target.revision.clone(),
             replace,
+            confirm_target,
         })
         .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
@@ -492,4 +555,15 @@ async fn connect(
         "Configuration verified. Reload MCP in the client or start a new session. The client connection has yet to be verified."
     );
     Ok(())
+}
+
+fn source_name(source: LocationSource) -> &'static str {
+    match source {
+        LocationSource::Default => "default",
+        LocationSource::ServiceEnv => "service environment",
+        LocationSource::LoginShell => "login shell",
+        LocationSource::Native => "managed by CLI",
+        LocationSource::Invalid => "invalid",
+        LocationSource::Isolated => "isolated",
+    }
 }

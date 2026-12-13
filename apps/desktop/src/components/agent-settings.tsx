@@ -3,9 +3,10 @@ import { useState } from 'react'
 import { Collapsible } from 'radix-ui'
 import { Info, SlidersHorizontal, Terminal, TriangleAlert } from 'lucide-react'
 import type { CliConfig, CliId, CliStatus } from '@/bindings'
-import { agentCliState } from '@/lib/cli-labels'
+import { agentCliState, executableCheckDetail } from '@/lib/cli-labels'
 import type { McpConnections } from '@/lib/use-mcp-connections'
 import { AgentMcpConnection } from '@/components/agent-mcp-connection'
+import { ExecutionLocation } from '@/components/agent-locations'
 import { AgentModelSettings } from '@/components/agent-model-settings'
 import { AgentExecutablePicker } from '@/components/agent-executable-picker'
 import { Section } from '@/components/shared/section'
@@ -37,6 +38,9 @@ export function AgentSettings({
     status?: CliStatus
   } | null>(null)
   const cli = agentCliState(agent, status)
+  const locations = connections.clients.find(
+    (item) => item.id === agent.id,
+  )?.locations
   const statusMatches = status?.config.executable === agent.executable
   const verifiedPath =
     verifiedExecutable?.executable === agent.executable &&
@@ -44,13 +48,14 @@ export function AgentSettings({
       ? verifiedExecutable.resolvedPath
       : null
   const path = verifiedPath ?? (statusMatches ? status.resolved_path : null)
-  const issue = verifiedPath
-    ? null
-    : !statusMatches || (agent.enabled && !status.config.enabled)
+  const issue =
+    !statusMatches || (agent.enabled && !status.config.enabled)
       ? t('agent.saveToCheck')
-      : cli.tone === 'danger' || !path
-        ? status.detail
-        : null
+      : !path
+        ? t('executables.notFound')
+        : !verifiedPath && cli.tone === 'danger'
+          ? executableCheckDetail(status.detail)
+          : null
   return (
     <div className="space-y-6">
       <Section title={t('agent.executionSettings')} icon={Terminal}>
@@ -60,6 +65,7 @@ export function AgentSettings({
             executable={agent.executable}
             disabled={disabled || connections.scanning}
             resolvedPath={path}
+            onEnvironmentChanged={connections.syncEnvironment}
             issue={
               issue && (
                 <p
@@ -77,6 +83,11 @@ export function AgentSettings({
               onAgentChange(agent.id, { executable: value })
             }}
           />
+          {locations?.review_reason && !connections.scanError && (
+            <div className="px-3.5 py-2.5">
+              <ExecutionLocation locations={locations} />
+            </div>
+          )}
           <SettingRow
             title={t('agent.permissions')}
             description={t(
@@ -200,10 +211,17 @@ export function AgentSettings({
       <Section title={t('models.title')} icon={SlidersHorizontal}>
         <SurfaceCard padding="none">
           <AgentModelSettings
-            key={agent.executable}
+            key={JSON.stringify([
+              agent.id,
+              agent.executable,
+              path,
+              connections.scanId,
+            ])}
             agent={agent}
             capabilities={status?.capabilities}
-            disabled={disabled}
+            executableFound={!!path}
+            disabled={disabled || connections.scanning}
+            onEnvironmentChanged={connections.syncEnvironment}
             onChange={(patch) => onAgentChange(agent.id, patch)}
           />
         </SurfaceCard>
@@ -212,6 +230,7 @@ export function AgentSettings({
         agent={agent.id}
         connections={connections}
         disabled={disabled}
+        unsaved={!statusMatches}
       />
     </div>
   )

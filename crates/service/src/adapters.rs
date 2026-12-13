@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+#[derive(Clone)]
 pub struct PluginFile {
     pub id: &'static str,
     pub label: &'static str,
@@ -43,19 +44,47 @@ impl PluginFile {
     }
 }
 
-fn client_home(home: &Path, isolated: bool, variable: &str, directory: &str) -> PathBuf {
-    if !isolated && let Some(path) = std::env::var_os(variable) {
-        return PathBuf::from(path);
-    }
-    home.join(directory)
+#[derive(Clone, Copy)]
+pub(crate) enum DirectoryRule {
+    Profile(&'static str, &'static str),
+    Managed(&'static str, &'static str),
+    Native(Option<&'static str>),
 }
 
-pub fn executable_candidates(id: CliId) -> Vec<PathBuf> {
+impl DirectoryRule {
+    pub fn variable(self) -> Option<&'static str> {
+        match self {
+            Self::Profile(name, _) | Self::Managed(name, _) => Some(name),
+            Self::Native(name) => name,
+        }
+    }
+}
+
+pub(crate) fn directory_rule(id: CliId) -> DirectoryRule {
     match id {
-        CliId::Codex => codex::executable_candidates(),
-        CliId::Zcode => zcode::executable_candidates(),
-        CliId::Claude => claude::executable_candidates(),
+        CliId::Codex => codex::DIRECTORIES,
+        CliId::Deepseek => deepseek::DIRECTORIES,
+        CliId::Hermes => hermes::DIRECTORIES,
+        CliId::Claude => claude::DIRECTORIES,
+        CliId::Antigravity | CliId::Zcode => DirectoryRule::Native(None),
+    }
+}
+
+pub fn executable_candidates(id: CliId, home: Option<&Path>) -> Vec<PathBuf> {
+    match id {
+        CliId::Codex => codex::executable_candidates(home),
+        CliId::Zcode => zcode::executable_candidates(home),
+        CliId::Claude => claude::executable_candidates(home),
         _ => Vec::new(),
+    }
+}
+
+pub fn bundled_app(id: CliId, path: &Path) -> Option<&'static str> {
+    match id {
+        CliId::Codex => Some(codex::bundled_app(path)),
+        CliId::Zcode => Some("ZCode"),
+        CliId::Claude => Some("Claude"),
+        _ => None,
     }
 }
 
@@ -140,7 +169,7 @@ pub(crate) async fn prepare_command(
     environment: &ExecutableEnvironment,
     data_dir: &Path,
 ) -> Result<PreparedCommand, ApiError> {
-    let mut command = environment.command(executable, cwd);
+    let mut command = environment.command(config.id, executable, cwd);
     let mut temporary_file = None;
     if matches!(config.id, CliId::Codex | CliId::Antigravity)
         && let Some(schema) = &request.output_schema
@@ -177,7 +206,13 @@ pub(crate) async fn prepare_command(
             temporary_file = Some(patch);
             Ok(())
         }
-        CliId::Hermes => hermes::configure_command(&mut command, config, request, session_id),
+        CliId::Hermes => hermes::configure_command(
+            &mut command,
+            config,
+            request,
+            session_id,
+            environment.directories(config.id).execution.as_deref(),
+        ),
         CliId::Claude => claude::configure_command(&mut command, config, request, session_id),
     }?;
     Ok(PreparedCommand {
@@ -220,14 +255,14 @@ fn execution_step(
     }
 }
 
-pub fn mcp_config_path(id: CliId, home: &Path, isolated: bool) -> PathBuf {
+pub fn mcp_config_path(id: CliId, home: &Path) -> PathBuf {
     match id {
-        CliId::Codex => codex::mcp_config_path(home, isolated),
+        CliId::Codex => codex::mcp_config_path(home),
         CliId::Antigravity => antigravity::mcp_config_path(home),
         CliId::Zcode => zcode::mcp_config_path(home),
-        CliId::Deepseek => deepseek::mcp_config_path(home, isolated),
-        CliId::Hermes => hermes::mcp_config_path(home, isolated),
-        CliId::Claude => claude::mcp_config_path(home, isolated),
+        CliId::Deepseek => deepseek::mcp_config_path(home),
+        CliId::Hermes => hermes::mcp_config_path(home),
+        CliId::Claude => claude::mcp_config_path(home),
     }
 }
 
@@ -275,7 +310,7 @@ pub fn decorate_mcp_item(id: CliId, home: &Path, shared_loaded: bool, item: &mut
             }
             item.detail.push_str(&format!(
                 ". The native configuration update preserves the servers in the shared file {} and leaves that file intact",
-                home.join(".agents/mcp.json").display()
+                zcode::shared_config_path(home).display()
             ));
         }
         CliId::Deepseek => {
@@ -288,6 +323,10 @@ pub fn decorate_mcp_item(id: CliId, home: &Path, shared_loaded: bool, item: &mut
     }
 }
 
+pub fn shared_config_path(id: CliId, home: &Path) -> Option<PathBuf> {
+    (id == CliId::Zcode).then(|| zcode::shared_config_path(home))
+}
+
 pub fn extra_detection_paths(id: CliId, home: &Path) -> Vec<PathBuf> {
     match id {
         CliId::Antigravity => antigravity::extra_detection_paths(home),
@@ -295,14 +334,14 @@ pub fn extra_detection_paths(id: CliId, home: &Path) -> Vec<PathBuf> {
     }
 }
 
-pub fn plugin_files(id: CliId, home: &Path, isolated: bool) -> Vec<PluginFile> {
+pub fn plugin_files(id: CliId, home: &Path) -> Vec<PluginFile> {
     match id {
-        CliId::Codex => codex::plugin_files(home, isolated),
+        CliId::Codex => codex::plugin_files(home),
         CliId::Antigravity => antigravity::plugin_files(home),
-        CliId::Deepseek => deepseek::plugin_files(home, isolated),
+        CliId::Deepseek => deepseek::plugin_files(home),
         CliId::Zcode => zcode::plugin_files(home),
-        CliId::Hermes => hermes::plugin_files(home, isolated),
-        CliId::Claude => claude::plugin_files(home, isolated),
+        CliId::Hermes => hermes::plugin_files(home),
+        CliId::Claude => claude::plugin_files(home),
     }
 }
 

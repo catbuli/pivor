@@ -13,7 +13,9 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 type Props = {
   agent: CliConfig
   capabilities?: CliCapabilities
+  executableFound: boolean
   disabled: boolean
+  onEnvironmentChanged: () => Promise<void>
   onChange: (patch: Partial<CliConfig>) => void
 }
 
@@ -27,7 +29,9 @@ type Query = {
 export function AgentModelSettings({
   agent,
   capabilities,
+  executableFound,
   disabled,
+  onEnvironmentChanged,
   onChange,
 }: Props) {
   const { t } = useI18n()
@@ -45,7 +49,9 @@ export function AgentModelSettings({
       setQuery((previous) => ({
         executable,
         catalog:
-          previous?.executable === executable ? previous.catalog : undefined,
+          !refresh && previous?.executable === executable
+            ? previous.catalog
+            : undefined,
         loading: true,
       }))
       try {
@@ -55,9 +61,8 @@ export function AgentModelSettings({
           refresh,
         })
         if (current === generation.current) {
-          setQuery({ executable, catalog, loading: false })
-          if (refresh)
-            notify({ tone: 'success', message: () => t('models.refreshed') })
+          if (!refresh) setQuery({ executable, catalog, loading: false })
+          else notify({ tone: 'success', message: () => t('models.refreshed') })
         }
       } catch (error) {
         if (current !== generation.current) return
@@ -74,13 +79,16 @@ export function AgentModelSettings({
           loading: false,
           error: message,
         }))
+      } finally {
+        if (refresh && current === generation.current)
+          await onEnvironmentChanged()
       }
     },
-    [agent.id, agent.executable, notify, t],
+    [agent.id, agent.executable, notify, t, onEnvironmentChanged],
   )
 
   useEffect(() => {
-    if (disabled || !supported || !agent.executable.trim()) return
+    if (disabled || !supported || !executableFound) return
     const request = generation.current
     const timer = window.setTimeout(() => {
       if (generation.current === request) void load(false)
@@ -89,7 +97,7 @@ export function AgentModelSettings({
       window.clearTimeout(timer)
       generation.current += 1
     }
-  }, [load, disabled, supported, agent.executable])
+  }, [load, disabled, supported, executableFound])
 
   const current = query?.executable === agent.executable ? query : null
   const catalog = current?.catalog
@@ -175,9 +183,7 @@ export function AgentModelSettings({
               type="button"
               size="icon-sm"
               variant="ghost"
-              disabled={
-                disabled || current?.loading || !agent.executable.trim()
-              }
+              disabled={disabled || current?.loading || !executableFound}
               aria-label={t(
                 agent.id === 'claude' && !catalog?.model_list_supported
                   ? 'models.refreshCapabilities'

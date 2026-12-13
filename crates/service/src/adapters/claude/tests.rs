@@ -251,35 +251,33 @@ fn merges_stdio_mcp_and_preserves_user_and_project_settings() {
 #[test]
 fn installs_a_backed_up_user_skill_and_only_code_mode_mcp() {
     let home = tempfile::tempdir().unwrap();
-    for isolated in [true, false] {
-        assert_eq!(
-            mcp_config_path(home.path(), isolated),
-            home.path().join(".claude.json")
-        );
-        let files = plugin_files(home.path(), isolated);
-        assert_eq!(files.len(), 1);
-        assert_eq!(
-            files[0].path,
-            home.path().join(".claude/skills/pivor/SKILL.md")
-        );
-        assert!(files[0].backup_on_replace);
-        let skill = std::str::from_utf8(&files[0].contents).unwrap();
-        for expected in [
-            "mcp__pivor__",
-            "Bash",
-            "run_in_background: true",
-            "wait_command",
-            "task_wait",
-            "task_result",
-            "idempotency_key",
-            "task_resume",
-            "read_only",
-            "Claude Code",
-        ] {
-            assert!(skill.contains(expected), "{expected}");
-        }
-        assert!(!skill.contains("{{SKILL_VERSION}}"));
+    assert_eq!(
+        mcp_config_path(home.path()),
+        home.path().join(".claude.json")
+    );
+    let files = plugin_files(home.path());
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].path,
+        home.path().join(".claude/skills/pivor/SKILL.md")
+    );
+    assert!(files[0].backup_on_replace);
+    let skill = std::str::from_utf8(&files[0].contents).unwrap();
+    for expected in [
+        "mcp__pivor__",
+        "Bash",
+        "run_in_background: true",
+        "wait_command",
+        "task_wait",
+        "task_result",
+        "idempotency_key",
+        "task_resume",
+        "read_only",
+        "Claude Code",
+    ] {
+        assert!(skill.contains(expected), "{expected}");
     }
+    assert!(!skill.contains("{{SKILL_VERSION}}"));
 }
 
 #[test]

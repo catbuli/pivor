@@ -26,6 +26,7 @@ const routes: Route[] = [
   { method: 'GET', path: '/service' },
   { method: 'GET', path: '/history' },
   { method: 'GET', path: '/connections' },
+  { method: 'GET', path: '/connections', query: '?refresh=false' },
   { method: 'GET', path: '/tasks', query: '?active=true' },
   { method: 'GET', path: '/tasks/:id', query: true },
   { method: 'GET', path: '/tasks/:id/diff', query: true },

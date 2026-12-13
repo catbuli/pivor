@@ -22,12 +22,41 @@ pub enum McpCheckItemState {
     Invalid,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationSource {
+    ServiceEnv,
+    LoginShell,
+    Default,
+    Isolated,
+    Native,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetReviewReason {
+    DifferentRoots,
+    CustomUnverified,
+}
+
+#[derive(Debug, Clone, Hash, Serialize, Deserialize, TS)]
+pub struct McpLocations {
+    pub execution_root: Option<String>,
+    pub execution_source: LocationSource,
+    pub target_source: LocationSource,
+    pub review_reason: Option<TargetReviewReason>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct McpClientStatus {
     pub id: CliId,
     pub detected: bool,
     pub executable: Option<String>,
     pub config_path: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub locations: Option<McpLocations>,
     pub revision: String,
     pub state: String,
     pub detail: String,
@@ -87,6 +116,8 @@ pub struct InstallMcpRequest {
     pub expected_revision: String,
     #[serde(default)]
     pub replace: bool,
+    #[serde(default)]
+    pub confirm_target: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

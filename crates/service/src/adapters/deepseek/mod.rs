@@ -48,7 +48,12 @@ async fn export_configuration(
     profile: &str,
 ) -> Result<Vec<u8>, ApiError> {
     let (stdout, stderr) = environment
-        .configuration_output(executable, &["--profile", profile, "--dump-config"], cwd)
+        .configuration_output(
+            pivor_core::CliId::Deepseek,
+            executable,
+            &["--profile", profile, "--dump-config"],
+            cwd,
+        )
         .await
         .map_err(|reason| {
             runtime_error(format!(
@@ -229,17 +234,16 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &serde_json::
     output.truncated |= value["truncated"] == true;
 }
 
-pub fn deepseek_home(home: &Path, isolated: bool) -> PathBuf {
-    super::client_home(home, isolated, "DSH_HOME", ".dsh")
+pub(super) const DIRECTORIES: super::DirectoryRule =
+    super::DirectoryRule::Profile("DSH_HOME", ".dsh");
+
+pub fn mcp_config_path(home: &Path) -> PathBuf {
+    home.join("profiles/web/cordis.patch.yml")
 }
 
-pub fn mcp_config_path(home: &Path, isolated: bool) -> PathBuf {
-    deepseek_home(home, isolated).join("profiles/web/cordis.patch.yml")
-}
-
-pub fn plugin_files(home: &Path, isolated: bool) -> Vec<super::PluginFile> {
+pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
     vec![super::PluginFile::delegation_skill(
-        deepseek_home(home, isolated).join("skills/pivor/SKILL.md"),
+        home.join("skills/pivor/SKILL.md"),
         SKILL_TEMPLATE,
         PLUGIN_VERSION,
         false,

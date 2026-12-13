@@ -4,14 +4,10 @@ use toml_edit::DocumentMut;
 
 fn setup() -> (tempfile::TempDir, Connections, Settings) {
     let dir = tempfile::tempdir().unwrap();
-    let connections = Connections {
-        home: dir.path().to_path_buf(),
-        isolated: true,
-        config_paths: CliId::ALL.map(|id| (id, adapters::mcp_config_path(id, dir.path(), true))),
-        executable: std::env::current_exe().unwrap(),
-        data_dir: dir.path().join("data with spaces"),
-        environment: Arc::new(ExecutableEnvironment::from_paths(Vec::new())),
-    };
+    let mut environment = ExecutableEnvironment::from_paths(Vec::new());
+    environment.isolated_home = Some(dir.path().to_path_buf());
+    let connections =
+        Connections::new(dir.path().join("data with spaces"), Arc::new(environment)).unwrap();
     let mut settings = Settings::default();
     for agent in &mut settings.agents {
         agent.executable = connections.executable.to_string_lossy().into_owned();
@@ -34,6 +30,7 @@ fn request(connections: &Connections, settings: &Settings, id: CliId) -> Install
         target_cli_id: id,
         expected_revision: status.revision,
         replace: false,
+        confirm_target: false,
     }
 }
 
@@ -269,15 +266,14 @@ fn reports_each_antigravity_asset_independently() {
     for id in ["plugin_manifest", "plugin_skill"] {
         assert_eq!(check_item(&missing, id).state, McpCheckItemState::Missing);
     }
-    for file in adapters::plugin_files(CliId::Antigravity, &connections.home, connections.isolated)
-    {
+    for file in &connections.targets[&CliId::Antigravity].plugins {
         connections
             .install(
                 &settings,
                 request(&connections, &settings, CliId::Antigravity),
             )
             .unwrap();
-        let path = file.path;
+        let path = file.path.clone();
         put(&path, "");
         let outdated = connections.inspect(config);
         assert_eq!(outdated.state, "installed");
@@ -374,7 +370,7 @@ fn installs_the_deepseek_skill_with_the_web_profile_patch() {
     assert!(installed.client.tracks_client);
     assert_eq!(
         std::fs::read(&skill).unwrap(),
-        adapters::plugin_files(id, &connections.home, connections.isolated)[0].contents
+        connections.targets[&id].plugins[0].contents
     );
     assert!(connections.path(id).exists());
     let repeated = connections
@@ -414,9 +410,7 @@ fn installs_and_updates_the_zcode_skill_alongside_the_shared_config() {
     .to_string();
     put(&shared, &shared_original);
     let skill = connections.home.join(".zcode/skills/pivor/SKILL.md");
-    let template = adapters::plugin_files(id, &connections.home, connections.isolated)[0]
-        .contents
-        .clone();
+    let template = connections.targets[&id].plugins[0].contents.clone();
     let missing = connections.inspect(config);
     assert_eq!(missing.state, "installed");
     assert!(!missing.tracks_client);
@@ -612,10 +606,7 @@ fn repairs_hermes_skill_with_revision_check_and_backup() {
         previous_skill
     );
     let template = std::fs::read(&skill).unwrap();
-    assert_eq!(
-        template,
-        adapters::plugin_files(id, &connections.home, true)[0].contents
-    );
+    assert_eq!(template, connections.targets[&id].plugins[0].contents);
     std::fs::remove_file(&skill).unwrap();
     let restored = connections
         .install(&settings, request(&connections, &settings, id))
@@ -675,10 +666,7 @@ fn installs_and_updates_the_codex_skill_without_rewriting_matching_mcp() {
     assert!(installed.changed);
     assert!(installed.client.tracks_client);
     let contents = std::fs::read(&skill).unwrap();
-    assert_eq!(
-        contents,
-        adapters::plugin_files(id, &connections.home, connections.isolated)[0].contents
-    );
+    assert_eq!(contents, connections.targets[&id].plugins[0].contents);
     assert_eq!(std::fs::read(&path).unwrap(), original);
     let repeated = connections
         .install(&settings, request(&connections, &settings, id))
@@ -726,8 +714,12 @@ async fn scan_and_execution_agree_when_an_explicit_path_is_missing() {
         .join("removed/codex")
         .to_string_lossy()
         .into_owned();
-    let availability =
-        crate::clis::inspect_cli_availability(agent.clone(), &connections.environment).await;
+    let availability = crate::clis::inspect_cli_availability(
+        agent.clone(),
+        &connections.environment,
+        Default::default(),
+    )
+    .await;
     let scanned = connections
         .scan(&settings)
         .into_iter()

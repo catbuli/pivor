@@ -174,6 +174,7 @@ async fn cli_and_http_share_scanning_installation_and_revision_checks() {
                 target_cli_id: result.client.id,
                 expected_revision: result.client.revision,
                 replace: false,
+                confirm_target: false,
             })
             .await
             .unwrap();
@@ -359,6 +360,7 @@ async fn cli_and_http_share_scanning_installation_and_revision_checks() {
             target_cli_id: CliId::Codex,
             expected_revision: codex.revision.clone(),
             replace: true,
+            confirm_target: false,
         })
         .await
         .unwrap_err();

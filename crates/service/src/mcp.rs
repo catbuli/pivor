@@ -272,7 +272,7 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "List configured CLIs and their capabilities. model_override and reasoning_override indicate whether overrides are supported. reasoning_efforts is cached from the last query and may be empty before the first query. Use cli_models to get the CLI's current models and effort levels. Hermes is disabled by default and supports neither read-only tasks nor gateway task cancellation. Each CLI manages its own authentication. output_schema indicates whether the CLI supports structured output constraints.",
+        description = "List configured CLIs and their capabilities. available means tasks can be attempted. startup_checking means the version check is still running. Task submission waits for that same check. startup_timeout_secs means the check timed out. Only a successful check sets startup_verified. model_override and reasoning_override indicate whether overrides are supported. reasoning_efforts is cached from the last query and may be empty before the first query. Use cli_models to get the CLI's current models and effort levels. Hermes is disabled by default and supports neither read-only tasks nor gateway task cancellation. Each CLI manages its own authentication. output_schema indicates whether the CLI supports structured output constraints.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

@@ -90,7 +90,12 @@ export function App() {
   const saveBar = useAnimatedPresence<HTMLElement>(dirty)
   const taskActivity = useRef<TaskActivityHandle>(null)
   const detectedIds = detectedCliIds(snapshot?.agents, connections.clients)
-  const undetectedIds = cliIds.filter((id) => !detectedIds.includes(id))
+  const navigationIds = cliIds.filter(
+    (id) =>
+      detectedIds.includes(id) ||
+      connections.clients.some((client) => client.id === id && client.detected),
+  )
+  const undetectedIds = cliIds.filter((id) => !navigationIds.includes(id))
   const firstDetected = useRef<CliId | undefined>(undefined)
   firstDetected.current = detectedIds[0]
   const navigationClients = useRef(connections.clients)
@@ -365,7 +370,7 @@ export function App() {
         snapshot={snapshot}
         form={form}
         clients={connections.scanError ? [] : connections.clients}
-        detectedIds={detectedIds}
+        detectedIds={navigationIds}
         undetectedIds={undetectedIds}
         undetectedOpen={undetectedOpen}
         setUndetectedOpen={setUndetectedOpen}

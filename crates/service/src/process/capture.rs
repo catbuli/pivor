@@ -5,6 +5,21 @@ use tokio::{
     process::Command,
 };
 
+#[derive(Debug)]
+pub(crate) struct CommandTimeout(pub Duration);
+
+impl std::fmt::Display for CommandTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "CLI command timed out after {} seconds. Check the executable in a terminal",
+            self.0.as_secs_f64()
+        )
+    }
+}
+
+impl std::error::Error for CommandTimeout {}
+
 pub(crate) async fn capture_output(
     command: Command,
     max_bytes: u64,
@@ -46,12 +61,14 @@ pub(crate) async fn collect_output(
         })
     };
     let result = match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, capture).await.unwrap_or_else(|_| {
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("CLI command timed out after {} seconds. Check the executable in a terminal", timeout.as_secs_f64()),
-            ))
-        }),
+        Some(timeout) => tokio::time::timeout(timeout, capture)
+            .await
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    CommandTimeout(timeout),
+                ))
+            }),
         None => capture.await,
     };
     if result.is_err() {

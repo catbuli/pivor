@@ -2,6 +2,105 @@ use super::*;
 
 #[cfg(unix)]
 #[tokio::test]
+async fn slow_version_finishes_in_the_background_and_is_shared_by_submissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let harness = Harness::new().await;
+    let launcher = harness.dir.path().join("slow-update-check");
+    let fixture = env!("CARGO_BIN_EXE_pivor-test-agent").replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then printf x >> \"$0.count\"; printf 'codex 1.2.3\\n'; /bin/sleep 6; exit 0; fi\nexec '{fixture}' \"$@\"\n"
+    );
+    std::fs::write(&launcher, script).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut settings = harness.client.settings().await.unwrap();
+    settings.agents[0].executable = launcher.to_string_lossy().into_owned();
+    harness.client.save_settings(&settings).await.unwrap();
+    for _ in 0..2 {
+        let statuses = tokio::time::timeout(Duration::from_secs(3), harness.client.agents())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(statuses[0].startup_checking);
+        assert!(!statuses[0].startup_verified);
+        assert!(statuses[0].available);
+        assert_eq!(statuses[0].startup_timeout_secs, None);
+        assert_eq!(statuses[0].resolved_path.as_deref(), launcher.to_str());
+        assert!(statuses[1].startup_verified);
+    }
+    let started = harness
+        .client
+        .start(&harness.request("ready"))
+        .await
+        .unwrap();
+    let status = &harness.client.agents().await.unwrap()[0];
+    assert!(status.startup_verified);
+    assert!(!status.startup_checking);
+    assert_eq!(status.startup_timeout_secs, None);
+    assert_eq!(
+        std::fs::read(launcher.with_extension("count")).unwrap(),
+        b"x"
+    );
+    assert_eq!(
+        harness.finished(&started.id).await.state,
+        TaskState::Succeeded
+    );
+    harness.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn version_timeout_keeps_the_selected_launcher_available_for_tasks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let harness = Harness::new().await;
+    let launcher = harness.dir.path().join("slow-version");
+    let fixture = env!("CARGO_BIN_EXE_pivor-test-agent").replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then /bin/sleep 60; exit 0; fi\nexec '{fixture}' \"$@\"\n"
+    );
+    std::fs::write(&launcher, script).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut settings = harness.client.settings().await.unwrap();
+    settings.agents[0].executable = launcher.to_string_lossy().into_owned();
+    harness.client.save_settings(&settings).await.unwrap();
+    let scan = harness
+        .client
+        .discover_executables(&DiscoverExecutablesRequest {
+            cli_id: CliId::Codex,
+            executable: settings.agents[0].executable.clone(),
+            mode: ExecutableDiscoveryMode::Check,
+        })
+        .await
+        .unwrap();
+    assert_eq!(scan.resolved_path.as_deref(), launcher.to_str());
+    let candidate = &scan.candidates[0];
+    assert!(!candidate.startup_verified);
+    assert_eq!(candidate.startup_timeout_secs, Some(30));
+    assert_eq!(
+        candidate.detail,
+        "CLI version check timed out after 30 seconds"
+    );
+    assert!(candidate.version.is_none());
+    let status = &harness.client.agents().await.unwrap()[0];
+    assert!(status.available);
+    assert!(!status.startup_verified);
+    assert!(!status.startup_checking);
+    assert_eq!(status.startup_timeout_secs, Some(30));
+    assert_eq!(status.resolved_path.as_deref(), launcher.to_str());
+    assert_eq!(status.detail, candidate.detail);
+    let started = harness
+        .client
+        .start(&harness.request("ready"))
+        .await
+        .unwrap();
+    let finished = harness.finished(&started.id).await;
+    assert_eq!(finished.state, TaskState::Succeeded);
+    harness.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn rejects_broken_launchers_before_queueing_and_explains_runtime_failures() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -19,6 +118,7 @@ async fn rejects_broken_launchers_before_queueing_and_explains_runtime_failures(
     let statuses = harness.client.agents().await.unwrap();
     assert!(!statuses[0].available);
     assert!(!statuses[0].startup_verified);
+    assert_eq!(statuses[0].startup_timeout_secs, None);
     assert_eq!(statuses[0].resolved_path.as_deref(), launcher.to_str());
     let error = harness
         .client
@@ -133,6 +233,7 @@ async fn queued_turns_keep_their_entry_and_switching_entries_preserves_native_se
         .discover_executables(&DiscoverExecutablesRequest {
             cli_id: CliId::Codex,
             executable: settings.agents[0].executable.clone(),
+            mode: ExecutableDiscoveryMode::Full,
         })
         .await
         .unwrap();
@@ -165,6 +266,7 @@ async fn queued_turns_keep_their_entry_and_switching_entries_preserves_native_se
         .discover_executables(&DiscoverExecutablesRequest {
             cli_id: CliId::Codex,
             executable: settings.agents[0].executable.clone(),
+            mode: ExecutableDiscoveryMode::Full,
         })
         .await
         .unwrap();

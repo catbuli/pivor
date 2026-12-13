@@ -110,6 +110,27 @@ pivor connect --client codex --check
 
 Reload MCP or start a new chat in the target client to activate the tools.
 
+#### Check the executable and connection files
+
+Only the client that delegates tasks needs MCP. A CLI can run tasks without MCP installed. You can also manage a client from the sidebar when only its configuration is present.
+
+Choose **Change** in **Execution Settings** to see each CLI path once, in search order, with its discovery source and recognized app bundle. Versions appear as each check finishes. You can pin a ready path while other checks are still running. **Default** marks the first match. The checkmark shows your selection.
+
+- By default, Pivor uses the first match in the login shell PATH, service PATH, common directories, then known desktop app locations. Changes to the search order can change the default path. If the first match fails to start, Pivor prompts you to choose another path.
+- Select any path, click **Pin this path**, then save your settings. Rescanning refreshes the list and keeps the pinned path. If it stops working, choose another path manually. To follow the search order again, click **Restore default** and save.
+- **Custom path** accepts an absolute path or command name. Pivor checks only that path or the first match for the command, then pins the resolved absolute path. Existing custom commands still resolve by name until you make a new selection.
+
+Pivor shows **Checking version…** while `--version` runs. It waits up to 30 seconds per path, then shows the detected version, the error, or **Version check timed out after 30 seconds**. A timeout keeps the current path. You can still select it, save it and try running a task. Switching executables leaves MCP, skills, accounts and session history in place.
+
+Expand **Installation checklist and connection diagnostics** to see the execution directory and connection files. If only the login shell sets `CODEX_HOME` or `DSH_HOME`, tasks use that directory while MCP keeps its default location. When directories differ or a custom client location cannot be verified, review the full paths before installing. Scripts must pass the exact `config_path` returned by the scan.
+
+```sh
+pivor connect --scan
+pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
+```
+
+`--confirm-config` confirms the scanned target. It cannot redirect the installation. Replacing a conflicting entry also requires `--replace`. To change the target, cancel, wait for running tasks to finish, restart the service with the appropriate environment variable and rescan. This may also change where tasks run. Rescanning alone only refreshes the login shell environment. You can also configure `pivor mcp` manually in the client.
+
 ### 3. Delegate Tasks from Your Primary Client
 
 Try a read-only review in your chat first. For tasks that modify files, select the CLI that will run the task under **Local CLIs** in Pivor, set **Task permissions** to **Allow edits**, and click **Save settings**.
