@@ -1,4 +1,4 @@
-use crate::{CliId, TaskState};
+use crate::{CliId, TaskHandoff, TaskState};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,9 @@ pub struct SessionPageRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct SessionSummary {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<TaskHandoff>,
     pub title: String,
     pub cli_id: CliId,
     pub cwd: String,

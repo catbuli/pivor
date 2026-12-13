@@ -1,6 +1,7 @@
 import { useI18n } from '@/i18n'
 import type { ReactNode } from 'react'
 import {
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
   CircleStop,
@@ -8,7 +9,7 @@ import {
   LoaderCircle,
   Terminal,
 } from 'lucide-react'
-import type { CliId, TaskRecord, TaskState } from '@/bindings'
+import type { CliId, TaskHandoff, TaskRecord, TaskState } from '@/bindings'
 import { AgentLogo } from '@/components/agent-logo'
 import { StatusBadge, StatusDot } from '@/components/shared/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -48,6 +49,7 @@ export function taskListTime(dateTime: string, now: number, task?: TaskRecord) {
 
 export function TaskListRow({
   agent,
+  handoff,
   title,
   state,
   cwd,
@@ -58,6 +60,7 @@ export function TaskListRow({
   onOpen,
 }: {
   agent: CliId
+  handoff?: TaskHandoff
   title: string
   state: TaskState
   cwd: string
@@ -67,6 +70,9 @@ export function TaskListRow({
   selected: boolean
   onOpen: (button: HTMLButtonElement) => void
 }) {
+  const { t } = useI18n()
+  const source =
+    handoff && t('handoff.from', { agent: cliNames[handoff.source_cli_id] })
   return (
     <div
       className={cn(
@@ -85,7 +91,22 @@ export function TaskListRow({
         onClick={(event) => onOpen(event.currentTarget)}
       >
         <span className="col-span-2 row-start-1 flex min-w-0 items-start gap-2">
-          <AgentLogo agent={agent} size="sm" />
+          <span
+            className="relative inline-flex shrink-0 items-center gap-1"
+            title={source}
+          >
+            {handoff && (
+              <>
+                <AgentLogo agent={handoff.source_cli_id} />
+                <ArrowRight
+                  className="size-3 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span className="sr-only">{source} </span>
+              </>
+            )}
+            <AgentLogo agent={agent} size="sm" />
+          </span>
           <span className="sr-only">{cliNames[agent]}: </span>
           <span
             className="relative line-clamp-2 min-w-0 flex-1 font-medium wrap-anywhere select-text"

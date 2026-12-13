@@ -262,6 +262,37 @@ export type StartTaskRequest = {
   caller?: string | null
 }
 
+export type HandoffWorkspace = 'source' | 'original'
+
+export type HandoffTaskRequest = {
+  source_task_id: string
+  cli_id: CliId
+  prompt: string
+  workspace?: HandoffWorkspace
+  include_prompt?: boolean
+  include_output?: boolean
+  include_changes?: boolean
+  files?: Array<string>
+  output_schema?: Record<string, unknown>
+  idempotency_key?: string
+  timeout_secs?: number
+  model?: string
+  reasoning_effort?: string
+  permission?: PermissionMode
+  caller?: string
+}
+
+export type TaskHandoff = {
+  source_task_id: string
+  source_session_id: string
+  source_cli_id: CliId
+  workspace: HandoffWorkspace
+  include_prompt: boolean
+  include_output: boolean
+  include_changes: boolean
+  worktree_owner_session_id?: string
+}
+
 export type ResumeTaskRequest = {
   task_id: string
   prompt: string
@@ -319,6 +350,8 @@ export type TaskRecord = {
   id: string
   session_id: string
   parent_task_id: string | null
+  handoff?: TaskHandoff
+  permission?: PermissionMode
   cli_id: CliId
   caller?: string | null
   cwd: string
@@ -364,6 +397,7 @@ export type GetSessionRequest = {
 
 export type SessionSummary = {
   id: string
+  handoff?: TaskHandoff
   title: string
   cli_id: CliId
   cwd: string

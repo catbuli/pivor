@@ -467,6 +467,14 @@ impl ServiceClient {
         )
         .await
     }
+    pub async fn handoff(&self, request: &HandoffTaskRequest) -> Result<TaskRecord, ApiError> {
+        self.post_with_timeout(
+            &format!("/tasks/{}/handoff", valid_id(&request.source_task_id)?),
+            request,
+            Duration::from_secs(90),
+        )
+        .await
+    }
     pub async fn cancel(&self, id: &str) -> Result<TaskRecord, ApiError> {
         self.request::<TaskRecord, ()>(
             reqwest::Method::POST,

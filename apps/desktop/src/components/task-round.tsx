@@ -117,6 +117,22 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
               mono: true,
               copy: task.id,
             },
+            ...(task.handoff
+              ? [
+                  {
+                    label: t('handoff.sessionId'),
+                    value: task.handoff.source_session_id,
+                    mono: true,
+                    copy: task.handoff.source_session_id,
+                  },
+                  {
+                    label: t('handoff.taskId'),
+                    value: task.handoff.source_task_id,
+                    mono: true,
+                    copy: task.handoff.source_task_id,
+                  },
+                ]
+              : []),
           ]}
         />
       </Section>
@@ -200,12 +216,14 @@ export const TaskRound = memo(function TaskRound({
   offline,
   sessionActive,
   onProgress,
+  onOpenOwner,
 }: {
   task: TaskRecord
   alert?: DashboardAlert
   offline: boolean
   sessionActive: boolean
   onProgress: () => void
+  onOpenOwner?: () => void
 }) {
   const { t } = useI18n()
   const [dismissed, setDismissed] = useState(
@@ -408,6 +426,7 @@ export const TaskRound = memo(function TaskRound({
           id={task.id}
           finished={!isTaskActive(task.state)}
           worktreeSessionId={task.worktree_path ? task.session_id : null}
+          onOpenOwner={onOpenOwner}
           offline={offline}
           sessionActive={sessionActive}
         />

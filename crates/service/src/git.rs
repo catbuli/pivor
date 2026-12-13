@@ -1,6 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
-    io,
+    io::{self, Read},
     path::Path,
     process::{Command, ExitStatus, Stdio},
 };
@@ -86,7 +86,30 @@ pub(crate) fn output(command: &mut Command, allow_difference: bool) -> io::Resul
     Ok(output.stdout)
 }
 
-pub(crate) fn check_status(status: ExitStatus, allow_difference: bool) -> io::Result<()> {
+pub(crate) fn append_output(
+    command: &mut Command,
+    allow_difference: bool,
+    buffer: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<()> {
+    let remaining = limit.saturating_sub(buffer.len());
+    if remaining == 0 {
+        return Ok(());
+    }
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let mut stdout = child.stdout.take().unwrap();
+    let result = stdout
+        .by_ref()
+        .take(remaining as u64)
+        .read_to_end(buffer)
+        .and_then(|_| io::copy(&mut stdout, &mut io::sink()));
+    drop(stdout);
+    check_status(child.wait()?, allow_difference)?;
+    result?;
+    Ok(())
+}
+
+fn check_status(status: ExitStatus, allow_difference: bool) -> io::Result<()> {
     if status.success() || (allow_difference && status.code() == Some(1)) {
         Ok(())
     } else {

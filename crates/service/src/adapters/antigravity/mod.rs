@@ -220,7 +220,7 @@ fn plugin_manifest_bytes() -> Vec<u8> {
     let manifest = serde_json::json!({
         "name": "pivor",
         "displayName": "Pivor",
-        "description": "Antigravity skill and MCP integration for Pivor. Delegates tasks directly to local Agent CLIs (Codex, ZCode, DeepSeek, Antigravity, Hermes) with isolated context, multi-turn task_resume follow-ups, cancellation, permission downgrade, and zero-polling wait_command support.",
+        "description": "Antigravity skill and MCP integration for Pivor. Delegates tasks directly to local Agent CLIs (Codex, ZCode, DeepSeek, Antigravity, Hermes) with isolated context, multi-turn task_resume follow-ups, independent task_handoff reviews, cancellation, permission downgrade, and zero-polling wait_command support.",
         "version": PLUGIN_VERSION,
         "suggestedPrompts": [
             "Use Pivor to have Codex review the changes in this workspace",

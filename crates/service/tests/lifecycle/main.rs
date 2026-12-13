@@ -185,6 +185,7 @@ async fn wait_for_cleanup_preview(
 }
 
 mod adapters;
+mod handoff;
 mod history;
 mod inputs;
 mod models;

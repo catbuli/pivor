@@ -12,6 +12,11 @@ type OutputEvent = Result<(bool, String, bool), ApiError>;
 
 struct OutputReaders([tokio::task::JoinHandle<()>; 2]);
 
+pub(super) struct ExecutionRequest {
+    pub task: StartTaskRequest,
+    pub source_context: Option<serde_json::Value>,
+}
+
 impl Drop for OutputReaders {
     fn drop(&mut self) {
         for reader in &self.0 {
@@ -170,7 +175,7 @@ impl TaskManager {
         &self,
         active: &Active,
         config: &CliConfig,
-        request: &StartTaskRequest,
+        execution: ExecutionRequest,
         execution_cwd: &Path,
         environment: &ExecutableEnvironment,
         registered: tokio::sync::oneshot::Sender<()>,
@@ -203,14 +208,29 @@ impl TaskManager {
             return self.transition(active, TaskState::Cancelled).await;
         }
         self.transition(active, TaskState::Starting).await?;
-        let (id, session_id, worktree_path) = {
+        let (id, session_id, worktree_path, handoff) = {
             let record = active.record.lock().await;
             (
                 record.id.clone(),
                 record.provider_session_id.clone(),
                 record.worktree_path.clone(),
+                record.handoff.as_ref().map(|_| record.clone()),
             )
         };
+        let ExecutionRequest {
+            task: mut request,
+            mut source_context,
+        } = execution;
+        if let Some(record) = handoff {
+            let data_dir = self.0.data_dir.clone();
+            let cwd = execution_cwd.to_owned();
+            source_context = service_log::spawn_blocking(move || {
+                super::handoff::prepare_execution(&data_dir, &record, &cwd, &mut source_context)?;
+                Ok::<_, ApiError>(source_context)
+            })
+            .await
+            .map_err(crate::internal)??;
+        }
         if request.files.is_some()
             && inputs::resolve_files(
                 request.files.as_deref(),
@@ -224,6 +244,7 @@ impl TaskManager {
                 "A path in files changed while the task was queued",
             ));
         }
+        inputs::attach_references(&mut request, source_context.as_ref())?;
         let clis::PreparedCommand {
             mut command,
             temporary_file,
@@ -232,7 +253,7 @@ impl TaskManager {
             _ = active.cancel.cancelled() => return self.transition(active, TaskState::Cancelled).await,
             result = clis::prepare_cli_command(
                 config,
-                request,
+                &request,
                 execution_cwd,
                 session_id.as_deref(),
                 environment,

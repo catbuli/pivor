@@ -82,6 +82,10 @@ enum Action {
     Start { file: PathBuf },
     #[command(about = "Resume an existing task's native session from a JSON file")]
     Resume { file: PathBuf },
+    #[command(
+        about = "Hand off a finished task to a new session from a JSON file (read-only by default)"
+    )]
+    Handoff { file: PathBuf },
     #[command(about = "Show a task")]
     Status { id: String },
     #[command(about = "Wait up to 20 seconds for a task")]
@@ -146,6 +150,7 @@ async fn main() -> anyhow::Result<()> {
         Action::Session { .. } => "session",
         Action::Start { .. } => "start",
         Action::Resume { .. } => "resume",
+        Action::Handoff { .. } => "handoff",
         Action::Status { .. } => "status",
         Action::Wait { .. } => "wait",
         Action::Cancel { .. } => "cancel",
@@ -376,6 +381,13 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                 Action::Resume { file } => serde_json::to_value(
                     client
                         .resume(&serde_json::from_slice::<ResumeTaskRequest>(
+                            &std::fs::read(file)?,
+                        )?)
+                        .await?,
+                )?,
+                Action::Handoff { file } => serde_json::to_value(
+                    client
+                        .handoff(&serde_json::from_slice::<HandoffTaskRequest>(
                             &std::fs::read(file)?,
                         )?)
                         .await?,

@@ -76,17 +76,10 @@ pub(crate) async fn prepare_cli_command(
     let path = environment
         .resolve(config.id, &config.executable)
         .ok_or_else(|| ApiError::new("agent_unavailable", "Agent CLI not found. Check the path"))?;
-    let mut execution_request = StartTaskRequest {
+    let execution_request = StartTaskRequest {
         cwd: execution_cwd.to_string_lossy().into_owned(),
         ..request.clone()
     };
-    if let Some(files) = &request.files {
-        let paths = serde_json::to_string_pretty(files).map_err(crate::internal)?;
-        execution_request.prompt = format!(
-            "Reference files (paths are relative to the task working directory). Read these files directly as needed:\n{paths}\n\nTask instructions:\n{}",
-            request.prompt
-        );
-    }
     adapters::prepare_command(
         config,
         &execution_request,

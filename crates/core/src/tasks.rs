@@ -103,6 +103,62 @@ pub struct StartTaskRequest {
     pub caller: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffWorkspace {
+    #[default]
+    Source,
+    Original,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffTaskRequest {
+    pub source_task_id: String,
+    pub cli_id: CliId,
+    pub prompt: String,
+    #[ts(optional)]
+    pub workspace: Option<HandoffWorkspace>,
+    #[ts(optional)]
+    pub include_prompt: Option<bool>,
+    #[ts(optional)]
+    pub include_output: Option<bool>,
+    #[ts(optional)]
+    pub include_changes: Option<bool>,
+    #[ts(optional)]
+    pub files: Option<Vec<String>>,
+    #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
+    #[ts(optional, type = "Record<string, unknown>")]
+    pub output_schema: Option<serde_json::Value>,
+    #[ts(optional)]
+    pub idempotency_key: Option<String>,
+    #[ts(optional)]
+    pub timeout_secs: Option<u32>,
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[ts(optional)]
+    pub reasoning_effort: Option<String>,
+    #[ts(optional)]
+    pub permission: Option<PermissionMode>,
+    #[schemars(skip)]
+    #[ts(optional)]
+    pub caller: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TaskHandoff {
+    pub source_task_id: String,
+    pub source_session_id: String,
+    pub source_cli_id: CliId,
+    pub workspace: HandoffWorkspace,
+    pub include_prompt: bool,
+    pub include_output: bool,
+    pub include_changes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub worktree_owner_session_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ResumeTaskRequest {
     pub task_id: String,
@@ -192,6 +248,12 @@ pub struct TaskRecord {
     pub session_id: String,
     #[serde(default)]
     pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<TaskHandoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission: Option<PermissionMode>,
     pub cli_id: CliId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
@@ -238,6 +300,12 @@ pub struct TaskRecord {
     pub events: Vec<TaskEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_command: Option<String>,
+}
+
+impl TaskRecord {
+    pub fn borrowed_worktree_owner(&self) -> Option<&str> {
+        self.handoff.as_ref()?.worktree_owner_session_id.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]

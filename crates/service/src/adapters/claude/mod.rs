@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-const SKILL_VERSION: &str = "1";
+const SKILL_VERSION: &str = "2";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
 pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {

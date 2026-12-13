@@ -23,6 +23,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod configuration;
 mod execution;
+mod handoff;
 mod history;
 mod inputs;
 mod output;
@@ -264,8 +265,17 @@ impl TaskManager {
         task.state.is_terminal().then(|| task.clone())
     }
 
-    pub async fn session_worktree(&self, id: String) -> Result<SessionWorktreeStatus, ApiError> {
+    async fn worktree_usage(&self, id: String) -> Result<(TaskRecord, bool), ApiError> {
         let (task, active) = self.0.store.session_worktree_task(id).await?;
+        let in_use = match &task.worktree_path {
+            Some(path) => active || self.0.scheduler.lock().await.uses_worktree(path),
+            None => active,
+        };
+        Ok((task, in_use))
+    }
+
+    pub async fn session_worktree(&self, id: String) -> Result<SessionWorktreeStatus, ApiError> {
+        let (task, active) = self.worktree_usage(id).await?;
         let data_dir = self.0.data_dir.clone();
         service_log::spawn_blocking(move || {
             worktree::SessionWorktree::open(&data_dir, &task)?.status(active)
@@ -280,11 +290,11 @@ impl TaskManager {
         request: CleanupWorktreeRequest,
     ) -> Result<(), ApiError> {
         let guard = self.0.starts.clone().lock_owned().await;
-        let (task, active) = self.0.store.session_worktree_task(id).await?;
+        let (task, active) = self.worktree_usage(id).await?;
         if active {
             return Err(ApiError::new(
                 "session_busy",
-                "Wait for all active tasks in this session to finish",
+                "Wait for all tasks using this worktree to finish",
             ));
         }
         let data_dir = self.0.data_dir.clone();

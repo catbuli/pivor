@@ -36,7 +36,9 @@ impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let status = match self.0.code.as_str() {
             "task_not_found" | "session_not_found" | "worktree_not_found" => StatusCode::NOT_FOUND,
-            "workspace_denied" | "permission_escalation_denied" => StatusCode::FORBIDDEN,
+            "workspace_denied" | "permission_escalation_denied" | "worktree_not_owner" => {
+                StatusCode::FORBIDDEN
+            }
             "idempotency_conflict"
             | "config_changed"
             | "mcp_target_confirmation_required"
@@ -121,6 +123,7 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/api/v1/tasks/{id}/wait", post(wait_task))
         .route("/api/v1/tasks/{id}/resume", post(resume_task))
+        .route("/api/v1/tasks/{id}/handoff", post(handoff_task))
         .route("/api/v1/shutdown", post(shutdown))
         .route_service("/mcp", mcp)
         .layer(DefaultBodyLimit::max(1024 * 1024))

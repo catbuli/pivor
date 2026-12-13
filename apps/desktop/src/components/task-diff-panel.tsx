@@ -57,12 +57,14 @@ export function TaskDiffPanel({
   id,
   finished,
   worktreeSessionId,
+  onOpenOwner,
   offline,
   sessionActive,
 }: {
   id: string
   finished: boolean
   worktreeSessionId: string | null
+  onOpenOwner?: () => void
   offline: boolean
   sessionActive: boolean
 }) {
@@ -230,6 +232,7 @@ export function TaskDiffPanel({
       {worktreeSessionId && (
         <TaskWorktreePanel
           sessionId={worktreeSessionId}
+          onOpenOwner={onOpenOwner}
           offline={offline}
           active={sessionActive}
           refreshKey={worktreeRefreshKey + Number(sessionActive)}

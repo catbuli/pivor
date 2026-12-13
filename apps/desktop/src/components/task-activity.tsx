@@ -45,6 +45,7 @@ type Selection = {
   taskId?: string
   navigationKey?: number
   alert?: DashboardAlert
+  from?: Selection
 }
 export type TaskActivityHandle = { focusSearch: () => void }
 
@@ -304,6 +305,13 @@ export function TaskActivity({
     setShowDetail(true)
   }
 
+  const navigate = (next: Selection) => {
+    setNavigationSession(null)
+    setSelection({ ...next, navigationKey: Date.now() })
+    setShowDetail(true)
+  }
+
+  const previous = current?.from
   const showRow = (row: SessionSummary | TaskRecord) => {
     const task = 'session_id' in row ? row : undefined
     const session = 'session_id' in row ? summaryFor(row) : row
@@ -312,6 +320,7 @@ export function TaskActivity({
       <li key={id}>
         <TaskListRow
           agent={row.cli_id}
+          handoff={row.handoff}
           title={'prompt' in row ? (session?.title ?? row.prompt) : row.title}
           state={row.state}
           cwd={row.cwd}
@@ -537,6 +546,19 @@ export function TaskActivity({
                 initialAlert={current.alert}
                 focusDetail={showDetail}
                 focusNavigation={current.navigationKey !== undefined}
+                onOpenRelated={(task, sessionId, taskId) =>
+                  navigate({
+                    sessionId,
+                    taskId,
+                    from: {
+                      ...current,
+                      taskId: task.id,
+                      alert:
+                        task.id === current.taskId ? current.alert : undefined,
+                    },
+                  })
+                }
+                onReturn={previous ? () => navigate(previous) : undefined}
                 refreshKey={refreshKey}
                 offline={offline}
                 cancelling={cancelling}

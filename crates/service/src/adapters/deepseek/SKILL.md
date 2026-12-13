@@ -13,7 +13,7 @@ Delegate execution to a local Agent CLI without repeating the assignment or answ
 All tools use the `mcp__pivor__` prefix:
 
 - Read-only queries: `cli_list`, `cli_models`, `session_list`, `session_get`
-- Dispatch and resume: `task_start`, `task_resume`
+- Dispatch, resume and hand off with `task_start`, `task_resume` and `task_handoff`
 - Fallback wait: `task_wait`
 - Retrieve results: `task_result`
 - Cancel: `task_cancel`
@@ -21,17 +21,23 @@ All tools use the `mcp__pivor__` prefix:
 ## Before dispatching
 
 1. Check that the target Agent is `available` with `cli_list` before dispatching.
-2. Set `cwd` to an absolute path to an existing directory. Registration is optional by default.
+2. For `task_start`, set `cwd` to an absolute path to an existing directory. Registration is optional by default.
 3. Set `cli_id` to the CLI the user requested, or `codex` if no CLI was specified.
 4. Request stricter permissions only. For example, set `permission: read_only` when the Agent allows edits. Requests for additional permissions are rejected.
 5. Use a unique `idempotency_key` per operation and reuse it on retries.
 6. Pass `model` and `reasoning_effort` only when the user requests them. Check valid values with `cli_models`.
 
+## Hand off a finished task
+
+For an authorized independent review or transfer, the lead agent calls `task_handoff` with the latest finished `source_task_id`, target `cli_id`, a new `prompt` and a fresh `idempotency_key`. It starts a separate session in the same live workspace, including any worktree. Use `workspace: original` only when the user wants the original directory instead. The new session and its resumes default to read-only. Set `permission: allow_edits` only for an authorized write turn when the target allows edits.
+
+The target CLI can read files and send data to its provider. Share only user-authorized context. Leave `include_prompt`, `include_output` and `include_changes` off unless needed. They add the source turn's prompt, output or current Git base and changed paths, respectively. Changes require the source workspace and Git. Wait for the new task ID and verify its result. Never transfer work automatically on failure.
+
 ## Wait
 
-`timeout_secs` on `task_start` and `task_resume` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+`timeout_secs` on `task_start`, `task_resume` and `task_handoff` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
 
-`task_start` and `task_resume` return an `id` and may include a `wait_command`.
+`task_start`, `task_resume` and `task_handoff` return an `id` and may include a `wait_command`.
 
 - If there is a `wait_command`, run it with the `bash` tool and set `run_in_background: true`. End the turn immediately and wait for the completion notification without polling or repeatedly checking status. When notified, call `task_result`.
 - If there is no `wait_command`, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state.

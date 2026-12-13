@@ -38,6 +38,13 @@ impl Scheduler {
         self.queued.push(task);
     }
 
+    pub fn uses_worktree(&self, path: &str) -> bool {
+        self.queued
+            .iter()
+            .chain(self.running.values())
+            .any(|task| task.cwd.starts_with(path))
+    }
+
     pub fn position(&self, id: &str) -> Option<u32> {
         self.queued
             .iter()

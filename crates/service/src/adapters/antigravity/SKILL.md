@@ -19,13 +19,13 @@ The lead agent dispatches tasks directly through the `pivor_mcp` MCP server. Ext
 Use `call_mcp_tool` with `ServerName: "pivor_mcp"` and one of these `ToolName` values:
 
 - Read-only queries: `cli_list`, `cli_models`, `session_list`, `session_get`
-- Dispatch and resume: `task_start`, `task_resume`
+- Dispatch, resume and hand off with `task_start`, `task_resume` and `task_handoff`
 - Wait and retrieve results: `task_wait`, `task_result`. Use `task_status` for progress
 - Cancel: `task_cancel`
 
 Check that the target Agent is `available` with `cli_list`. Honor the user's choice and report why it is unavailable if necessary. If the user did not specify an Agent, choose based on the task and availability.
 
-Set `cwd` to an absolute path to an existing directory. Override `model` and `reasoning_effort` only when the task requires it. Check support with `cli_models` and pass `refresh: true` if needed. Prefer `permission: read_only` for analysis and review when supported. A task can only request stricter permissions than the Agent's current configuration.
+For `task_start`, set `cwd` to an absolute path to an existing directory. Override `model` and `reasoning_effort` only when the task requires it. Check support with `cli_models` and pass `refresh: true` if needed. Prefer `permission: read_only` for analysis and review when supported. A task can only request stricter permissions than the Agent's current configuration.
 
 ## Prepare and dispatch
 
@@ -33,11 +33,17 @@ Provide the goal, relevant context and files, allowed changes, and acceptance cr
 
 Dispatch with `task_start`. Use a unique `idempotency_key` for each operation and reuse it on retries. Record the returned task `id` and stable `session_id`. Use the task ID for follow-up queries. Dispatch independent tasks in parallel. Give concurrent write tasks separate directories or worktrees.
 
+## Hand off a finished task
+
+For an authorized independent review or transfer, the lead agent calls `task_handoff` with the latest finished `source_task_id`, target `cli_id`, a new `prompt` and a fresh `idempotency_key`. It starts a separate session in the same live workspace, including any worktree. Use `workspace: original` only when the user wants the original directory instead. The new session and its resumes default to read-only. Set `permission: allow_edits` only for an authorized write turn when the target allows edits.
+
+The target CLI can read files and send data to its provider. Share only user-authorized context. Leave `include_prompt`, `include_output` and `include_changes` off unless needed. They add the source turn's prompt, output or current Git base and changed paths, respectively. Changes require the source workspace and Git. Wait for the new task ID and verify its result. Never transfer work automatically on failure.
+
 ## Wait and retrieve results
 
-`timeout_secs` on `task_start` and `task_resume` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+`timeout_secs` on `task_start`, `task_resume` and `task_handoff` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
 
-`task_start` and `task_resume` return immediately and may include a `wait_command`. A queued or started task still needs to finish.
+`task_start`, `task_resume` and `task_handoff` return immediately and may include a `wait_command`. A queued or started task still needs to finish.
 
 - If a nonempty `wait_command` is returned, pass it unchanged to `run_command` with `BypassSandbox: false` and `WaitMsBeforeAsync: 10000`. If it goes into the background after 10 seconds, stop calling tools and end the turn. Wait for the system notification without polling `task_wait` or `manage_task`.
 - Do not derive `NotificationTimeoutSeconds` from `timeout_secs` or an estimated runtime. Use an unbounded notification wait if the tool supports it; otherwise use its longest supported notification wait. A notification timeout only ends the wait: check the original task with `task_status` once and continue with `task_wait` if it is still active.

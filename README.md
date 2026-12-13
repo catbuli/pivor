@@ -15,7 +15,8 @@ Pivor 不是又一个 AI 聊天窗口，而是一个纯本地运行的 Agent CLI
 
 ## 核心特性
 
-- **统一 MCP 入口**：提供 stdio 与 Streamable HTTP 双入口、10 个标准工具与 3 个协作 Prompt 模板，主 Agent 可直接派发、等待、取消和检索任务。
+- **统一 MCP 入口**支持 stdio 与 Streamable HTTP，提供 11 个工具和 3 个协作 Prompt 模板。
+- **跨 Agent 交接**让另一个 CLI 在同一份代码上独立复核或继续工作。新会话默认只读，保留来源，按需分享上一轮的指令、输出和改动路径。
 - **独立 Rust 后台**：关闭桌面窗口或断开客户端连接不会中断正在运行的任务；支持 1–8 并发（默认 4）、同目录写冲突保护、防重复派发、大输出分页读取与异常进程回收。
 - **原生会话续接与跨聊天检索**：基于各 CLI 原生会话 ID 续接上下文，换了主聊天也能按目录、Agent 和关键词找回历史会话并继续推进。
 - **Git Worktree 隔离**：可为写任务自动或按需创建独立 Worktree 与 `pivor/*` 分支。桌面端可查看改动、复制合并命令和清理 Worktree。共用目录时，「当前工作区改动」展示整个工作区相对 HEAD 的差异。
@@ -138,6 +139,7 @@ pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
 - `用 Codex 只读审查当前目录的改动，列出潜在边界问题`
 - `派发一个独立任务给 Antigravity，排查 src/ 中的这个报错并在独立 worktree 中修复`
 - `找回刚才那个 Codex 会话，继续补充单元测试`
+- `让 Claude Code 在刚才 Codex 的 Worktree 里只读复核改动，别转发 Codex 的回答`
 
 ---
 
@@ -153,12 +155,34 @@ pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
 | `session_get` | 查看会话详情、最新任务 ID 与回合摘要 |
 | `task_start` | 派发新任务，支持只读降权、模型/强度覆盖、文件引用、Worktree、输出 Schema 与幂等键 |
 | `task_resume` | 基于最新已结束的原生回合续接，可按 CLI 能力指定文件和输出 Schema |
+| `task_handoff` | 把最新已结束的任务交给指定 CLI，另开会话并记录来源 |
 | `task_status` | 查询任务状态、排队位置与增量执行步骤 |
 | `task_wait` | 有界等待任务进展（支持 MCP 进度通知与后台 `wait_command`） |
 | `task_result` | 分页读取任务输出，查看退出信息、原始错误和可识别的失败类别 |
 | `task_cancel` | 取消排队或运行中的受管任务 |
 
 同时提供 `code-review`、`second-opinion`、`bug-triage` 三个原生 MCP Prompt 模板。
+
+### 把实现交给另一个 Agent 复核
+
+主 Agent 用 `session_get` 确认来源会话的最新一轮已结束，将 `latest_task_id` 填入 `source_task_id`。可直接调用 `task_handoff`，也可将下面的参数保存为 `handoff.json` 并执行 `pivor handoff handoff.json`。
+
+```json
+{
+  "source_task_id": "<最新任务 ID>",
+  "cli_id": "claude",
+  "prompt": "独立复核当前改动，列出可能的回归和缺少的测试。",
+  "include_changes": true
+}
+```
+
+- 默认沿用来源的实际工作目录，包括尚未清理的 Worktree。交接不会新建 Worktree，即使允许修改且开启了自动创建。只有创建它的会话可以清理，且需等待所有共用任务结束。若明确要在原始目录工作，请传 `"workspace": "original"` 并省略 `include_changes`。
+- 目标 CLI 可读取工作区文件，也可能将内容发送给其模型服务商。主 Agent 只应转发用户授权的内容。三个共享开关默认关闭，仅对首轮生效。Pivor 不会自动转发完整对话或原生会话 ID。
+- `include_prompt` 最多附上该轮 4 KiB 指令，`include_output` 最多附上 8 KiB 输出。分享指令或输出时会一并附上来源回合的结束状态。
+- `include_changes` 要求 Git 仓库至少有一次提交。它提供执行时的 Git 基线及当前任务目录内最多 32 条变更路径（合计 8 KiB），可能包含其他人的改动。普通目录与当前 HEAD 比较，受管 Worktree 与它和主工作区的共同祖先比较。清单不含文件内容。
+- 交接会话每轮默认只读。若用户授权修改且目标 CLI 设置允许，每个写回合都要显式传 `"permission": "allow_edits"`。Hermes 不支持只读。
+- 用返回的新任务 `id` 等待和取结果。交接无需来源的原生会话 ID。要让原 Agent 按复核意见修改，请用原会话的最新任务 ID 调用 `task_resume`，在新指令里写明已确认的意见。Pivor 不自动转派失败的任务。
+- 在桌面端的「任务记录」里，点击「由 … 交接」可以查看当时的来源回合。点击「返回交接任务」可逐级返回。
 
 ### 常用 CLI 命令
 

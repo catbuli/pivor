@@ -67,17 +67,50 @@ async fn stdio_bridge_autostarts_shared_service_and_disconnect_keeps_it_alive() 
             .unwrap();
     let tools = service.list_tools(Default::default()).await.unwrap().tools;
     assert!(tools_match_contract(&tools));
-    for name in ["task_start", "cli_models", "session_list"] {
+    for name in ["task_start", "task_handoff", "cli_models", "session_list"] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         assert!(tool.input_schema["properties"]["cli_id"].is_object());
         assert!(tool.input_schema["properties"].get("agent_id").is_none());
     }
-    for name in ["task_start", "task_resume"] {
+    for name in ["task_start", "task_resume", "task_handoff"] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         assert!(tool.input_schema["properties"]["reasoning_effort"].is_object());
         assert!(tool.input_schema["properties"]["files"].is_object());
         assert!(tool.input_schema["properties"]["output_schema"].is_object());
     }
+    let handoff = tools
+        .iter()
+        .find(|tool| tool.name == "task_handoff")
+        .unwrap();
+    let properties = &handoff.input_schema["properties"];
+    for name in [
+        "source_task_id",
+        "workspace",
+        "permission",
+        "include_prompt",
+        "include_output",
+        "include_changes",
+    ] {
+        assert!(properties[name].is_object());
+    }
+    assert!(properties.get("caller").is_none());
+    assert!(properties.get("cwd").is_none());
+    let missing = service
+        .call_tool(
+            CallToolRequestParams::new("task_handoff").with_arguments(
+                serde_json::json!({"source_task_id":"missing","cli_id":"claude","prompt":"Review"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.is_error, Some(true));
+    assert_eq!(
+        missing.structured_content.unwrap()["code"],
+        "task_not_found"
+    );
     let result = service
         .call_tool(CallToolRequestParams::new("cli_list"))
         .await
@@ -172,6 +205,10 @@ async fn delegated_stdio_client_cannot_dispatch_recursively() {
         (
             "task_resume",
             serde_json::json!({"task_id":"parent-task","prompt":"test"}),
+        ),
+        (
+            "task_handoff",
+            serde_json::json!({"source_task_id":"parent-task","cli_id":"claude","prompt":"test"}),
         ),
     ] {
         let result = service

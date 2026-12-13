@@ -99,6 +99,21 @@ pub(super) async fn resume_task(
     }
     Ok(Json(state.manager.resume(request).await?))
 }
+pub(super) async fn handoff_task(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+    payload: Result<Json<HandoffTaskRequest>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<TaskRecord> {
+    let request = body(payload)?;
+    if request.source_task_id != id {
+        return Err(ApiError::new(
+            "invalid_request",
+            "The task ID in the path does not match source_task_id",
+        )
+        .into());
+    }
+    Ok(Json(state.manager.handoff(request).await?))
+}
 pub(super) async fn wait_task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,

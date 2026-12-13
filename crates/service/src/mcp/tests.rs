@@ -193,6 +193,7 @@ printf '%s\n' '{"type":"turn.completed"}'
         for expected in [
             "cli_list",
             "task_start",
+            "task_handoff",
             "read_only",
             "files",
             "test-target",
@@ -375,6 +376,50 @@ printf '%s\n' '{"type":"turn.completed"}'
     assert_eq!(next.state, TaskState::Succeeded);
     assert_eq!(next.provider_session_id.as_deref(), Some("http-claude"));
     assert_eq!(next.parent_task_id.as_deref(), Some(task_id));
+    let arguments = json!({
+        "source_task_id":next.id,"cli_id":"codex","prompt":"Independent review",
+        "include_prompt":true,"idempotency_key":"http-handoff"
+    });
+    let mismatched = call(
+        router.clone(),
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/tasks/{task_id}/handoff"))
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer http-test-token")
+            .header("Content-Type", "application/json")
+            .body(Body::from(arguments.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(mismatched.status(), 400);
+    let response = rpc(
+        "tools/call",
+        json!({"name":"task_handoff","arguments":arguments}),
+    )
+    .await;
+    let handoff = &response.last().unwrap()["result"]["structuredContent"];
+    assert_eq!(handoff["handoff"]["source_task_id"], next.id);
+    assert_eq!(handoff["handoff"]["source_session_id"], task_id);
+    assert_eq!(handoff["handoff"]["source_cli_id"], "claude");
+    assert_eq!(handoff["caller"], "wire-test");
+    assert_eq!(handoff["permission"], "read_only");
+    assert_eq!(handoff["session_id"], handoff["id"]);
+    assert_ne!(handoff["session_id"], next.session_id);
+    assert!(handoff["parent_task_id"].is_null());
+    let reviewed = manager
+        .wait(handoff["id"].as_str().unwrap(), 5)
+        .await
+        .unwrap();
+    assert_eq!(reviewed.state, TaskState::Succeeded);
+    assert_eq!(
+        reviewed.provider_session_id.as_deref(),
+        Some("http-fixture")
+    );
+    let sent = std::fs::read_to_string(data_dir.join("received-prompt.txt")).unwrap();
+    assert!(sent.contains("Independent review"));
+    assert!(sent.contains("Continue"));
+    assert!(!sent.contains("http-claude"));
     stop.cancel();
     manager.shutdown().await;
 }

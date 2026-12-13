@@ -125,6 +125,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "session_get",
     "task_start",
     "task_resume",
+    "task_handoff",
     "task_status",
     "task_wait",
     "task_result",
@@ -194,6 +195,19 @@ impl PivorMcp {
             .lock()
             .ok()
             .and_then(|name| name.clone())
+    }
+
+    fn prepare_dispatch(&self, caller: &mut Option<String>) -> Result<(), ApiError> {
+        if self.nested {
+            return Err(ApiError::new(
+                "nested_dispatch_denied",
+                "Pivor subtasks cannot dispatch further Pivor tasks",
+            ));
+        }
+        if caller.is_none() {
+            *caller = self.caller_label();
+        }
+        Ok(())
     }
 
     pub fn with_client(mut self, client_id: Option<CliId>) -> Self {
@@ -327,7 +341,7 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Get session information by stable session_id, with turn summaries in chronological order. limit defaults to 20 and has a maximum of 50. Use next_cursor to fetch the next page and task_result to page through task output. Before resuming, check latest_task_id, state, and has_native_session. task_resume requires a finished turn and a native session ID. A catalog entry does not guarantee the CLI's native session still exists.",
+        description = "Get session information by stable session_id, including any handoff source and turn summaries in chronological order. limit defaults to 20 and has a maximum of 50. Use next_cursor to fetch the next page and task_result to page through task output. Before resuming, check latest_task_id, state, and has_native_session. task_resume requires a finished turn and a native session ID. A catalog entry does not guarantee the CLI's native session still exists.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -351,14 +365,8 @@ impl PivorMcp {
         &self,
         Parameters(mut request): Parameters<StartTaskRequest>,
     ) -> Result<CallToolResult, McpError> {
-        if self.nested {
-            return result(Err::<TaskRecord, _>(ApiError::new(
-                "nested_dispatch_denied",
-                "Pivor subtasks cannot dispatch further Pivor tasks",
-            )));
-        }
-        if request.caller.is_none() {
-            request.caller = self.caller_label();
+        if let Err(error) = self.prepare_dispatch(&mut request.caller) {
+            return result(Err::<TaskRecord, _>(error));
         }
         result(match &self.backend {
             Backend::Local(manager) => manager.with_service_log(manager.start(request)).await,
@@ -389,24 +397,34 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Append a prompt to the native session of the latest finished task, reusing its CLI and working directory. Returns a new task ID and may include a local wait_command that requires no network. If the previous turn used worktree: true, the new turn uses the same worktree path and branch. A removed worktree returns worktree_missing. Optional permission can only make permissions stricter. Optional model and reasoning_effort override the CLI's current values in Pivor, which take precedence over CLI defaults or native session behavior. Overrides from the previous turn are not copied. timeout_secs is an inactivity timeout in seconds (default 300, range 1..=3600). Each stdout or stderr output event resets it. There is no hard limit on total task duration. Usually omit timeout_secs. Set task_id to the id returned for the latest turn and reuse the same idempotency_key for retries. A missing native session ID or a busy session returns an error without starting a new session. Prefer wait_command when available, or call task_wait and task_result. Set files and output_schema for this turn as needed."
+        description = "Append a prompt to the native session of the latest finished task, reusing its CLI and working directory. Returns a new task ID and may include a local wait_command that requires no network. If the previous turn used worktree: true, the new turn uses the same worktree path and branch. A removed worktree returns worktree_missing. Optional permission can only make permissions stricter. Optional model and reasoning_effort override the CLI's current values in Pivor, which take precedence over CLI defaults or native session behavior. Overrides from the previous turn are not copied. timeout_secs is an inactivity timeout in seconds (default 300, range 1..=3600). Each stdout or stderr output event resets it. There is no hard limit on total task duration. Usually omit timeout_secs. Set task_id to the id returned for the latest turn and reuse the same idempotency_key for retries. For sessions created by task_handoff, permission defaults to read_only on every turn. A missing native session ID or a busy session returns an error without starting a new session. Prefer wait_command when available, or call task_wait and task_result. Set files and output_schema for this turn as needed."
     )]
     async fn task_resume(
         &self,
         Parameters(mut request): Parameters<ResumeTaskRequest>,
     ) -> Result<CallToolResult, McpError> {
-        if self.nested {
-            return result(Err::<TaskRecord, _>(ApiError::new(
-                "nested_dispatch_denied",
-                "Pivor subtasks cannot dispatch further Pivor tasks",
-            )));
-        }
-        if request.caller.is_none() {
-            request.caller = self.caller_label();
+        if let Err(error) = self.prepare_dispatch(&mut request.caller) {
+            return result(Err::<TaskRecord, _>(error));
         }
         result(match &self.backend {
             Backend::Local(manager) => manager.with_service_log(manager.resume(request)).await,
             Backend::Remote(client) => client.resume(&request).await,
+        })
+    }
+
+    #[tool(
+        description = "Start an independent session for review or continuation. Pass source_task_id (the latest finished turn), target cli_id and a new prompt. No native session ID is needed or transferred. workspace defaults to source, sharing the live working directory including any managed worktree. Choose original explicitly for the original cwd without that worktree. The target can read workspace files and may send content to its provider. With user authorization, opt in to include_prompt (up to 4 KiB of the source turn), include_output (up to 8 KiB) or include_changes (Git base and up to 32 changed paths at execution time, requires source and Git). Sharing the prompt or output includes the source turn’s final state. All three default to false. This session and its resumes default to read_only. Set permission to allow_edits explicitly on each authorized write turn if the target allows it. Use a unique idempotency_key and reuse it on retries. Other task options follow task_start. Wait for the new task id with wait_command when available or task_wait, then retrieve task_result."
+    )]
+    async fn task_handoff(
+        &self,
+        Parameters(mut request): Parameters<HandoffTaskRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.prepare_dispatch(&mut request.caller) {
+            return result(Err::<TaskRecord, _>(error));
+        }
+        result(match &self.backend {
+            Backend::Local(manager) => manager.with_service_log(manager.handoff(request)).await,
+            Backend::Remote(client) => client.handoff(&request).await,
         })
     }
 
@@ -523,7 +541,7 @@ impl ServerHandler for PivorMcp {
                 )
             })?;
         let mut prompt = format!(
-            "Call cli_list to check availability, then have the lead agent select a CLI and call task_start. Prefer permission: read_only and pass relevant files from the working directory via files. Give the CLI the instructions below, then have the lead agent verify and summarize the result.\n\n{}\n{}: {required}",
+            "Have the lead agent call cli_list and select an available CLI. For an authorized independent review of a finished Pivor task, use task_handoff with the latest source_task_id, target cli_id and review prompt. Share prior content only with the user's authorization. For a new task, use task_start. Prefer permission: read_only and pass relevant files from the working directory via files. Give the CLI the instructions below, then have the lead agent verify and summarize the result.\n\n{}\n{}: {required}",
             preset.task, preset.required
         );
         if let Some(optional) = value(preset.optional)?.filter(|value| !value.is_empty()) {
@@ -580,6 +598,6 @@ impl ServerHandler for PivorMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().build())
             .with_server_info(Implementation::from_build_env())
-            .with_instructions("Pivor delegates tasks to installed local CLIs. Call cli_list to check availability, then task_start, and use task_wait and task_result to get the result. Set cwd to an absolute path to an existing directory. Registration is optional unless working directory restrictions are enabled, in which case cwd must be within an allowed directory. Use session_list to find a previous session by working directory, CLI, or initial prompt. Call session_get(session_id) to verify the turns and latest task ID. To continue the same session, call task_resume with the latest finished task ID. Each turn returns a new task ID for waiting, querying, and resuming. The stable session_id stays the same. Use a unique idempotency_key for each new task or resumed turn and reuse it on retries. CLIs use their own logins. Manage settings through the Pivor UI or CLI. Tasks can edit files, so delegate according to the user's intent and avoid assigning the same files to multiple CLIs at once.")
+            .with_instructions("Pivor delegates tasks to installed local CLIs. Call cli_list to check availability, then task_start, and use task_wait and task_result to get the result. For task_start, set cwd to an absolute path to an existing directory. Registration is optional unless working directory restrictions are enabled, in which case cwd must be within an allowed directory. Use session_list to find a previous session by working directory, CLI, or initial prompt. Call session_get(session_id) to verify the turns and latest task ID. Use task_resume with the latest finished task ID to continue the same native session. For an authorized independent review or transfer to another CLI, use task_handoff with source_task_id, cli_id and prompt. This opens a new session and shares the current workspace by default. Each operation returns a new task ID. Use a unique idempotency_key for each operation and reuse it on retries. CLIs use their own logins. Manage settings through the Pivor UI or CLI. Tasks can edit files, so delegate according to the user's intent and avoid assigning the same files to multiple CLIs at once.")
     }
 }

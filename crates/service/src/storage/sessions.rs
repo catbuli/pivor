@@ -9,6 +9,7 @@ use std::path::Path;
 const SESSION_QUERY: &str = "
 SELECT json_object(
   'id', grouped.session_id,
+  'handoff', json_extract(first.data, '$.handoff'),
   'title', substr(json_extract(first.data, '$.prompt'), 1, 1024),
   'cli_id', json_extract(first.data, '$.cli_id'),
   'cwd', json_extract(first.data, '$.cwd'),
@@ -93,15 +94,37 @@ fn summary(data: &str) -> Result<SessionSummary, ApiError> {
 }
 
 impl Store {
+    pub async fn latest_turn_for_task(&self, id: String) -> Result<(TaskRecord, bool), ApiError> {
+        self.run(move |connection| {
+            let (data, pending): (String, bool) = connection
+                .query_row(
+                    "SELECT data, EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id)
+                     FROM tasks WHERE json_extract(data, '$.session_id') =
+                        (SELECT json_extract(data, '$.session_id') FROM tasks WHERE id = ?1)
+                     ORDER BY rowid DESC LIMIT 1",
+                    [&id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(failure)?
+                .ok_or_else(|| ApiError::new("task_not_found", "Source task not found"))?;
+            Ok((serde_json::from_str(&data).map_err(failure)?, pending))
+        })
+        .await
+    }
+
     pub async fn session_worktree_task(&self, id: String) -> Result<(TaskRecord, bool), ApiError> {
         validate_session_id(&id)?;
         self.run(move |connection| {
             let row: Option<(String, bool)> = connection
                 .query_row(
-                    "SELECT data, EXISTS(
+                    "SELECT latest.data, EXISTS(
                         SELECT 1 FROM tasks WHERE json_extract(data, '$.session_id') = ?1
                         AND json_extract(data, '$.state') IN ('queued','starting','running','cancelling')
-                    ) FROM tasks WHERE json_extract(data, '$.session_id') = ?1
+                    ) OR EXISTS(
+                        SELECT 1 FROM task_processes p JOIN tasks t ON p.task_id = t.id
+                        WHERE json_extract(t.data, '$.worktree_path') = json_extract(latest.data, '$.worktree_path')
+                    ) FROM tasks latest WHERE json_extract(latest.data, '$.session_id') = ?1
                     ORDER BY rowid DESC LIMIT 1",
                     [id],
                     |row| Ok((row.get(0)?, row.get(1)?)),

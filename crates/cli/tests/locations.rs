@@ -157,6 +157,61 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
 }
 
 #[tokio::test]
+async fn cli_handoff_uses_the_sources_workspace_and_a_separate_session() {
+    let fixture = Fixture::start(&[]).await;
+    script(
+        &fixture.root.join("bin/claude"),
+        r#"
+if [ "$1" = --version ]; then echo 'Claude Code 1.0'; exit 0; fi
+printf '%s\n' "$@" > handoff-args
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"review","result":"reviewed"}'
+"#,
+    );
+    let mut settings = fixture.client.settings().await.unwrap();
+    let target = settings
+        .agents
+        .iter_mut()
+        .find(|agent| agent.id == CliId::Claude)
+        .unwrap();
+    target.enabled = true;
+    target.permission = PermissionMode::AllowEdits;
+    fixture.client.save_settings(&settings).await.unwrap();
+    let source = fixture
+        .client
+        .start(&fixture.task(CliId::Codex))
+        .await
+        .unwrap();
+    fixture.wait(source.id.clone()).await;
+    let file = fixture.root.join("handoff.json");
+    let request = serde_json::json!({"source_task_id":source.id, "cli_id":"claude", "prompt":"Review independently"});
+    fs::write(&file, request.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pivor"))
+        .env_clear()
+        .env("HOME", &fixture.root)
+        .arg("--data-dir")
+        .arg(fixture.root.join("data"))
+        .arg("handoff")
+        .arg(&file)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let review: TaskRecord = serde_json::from_slice(&result.stdout).unwrap();
+    assert_ne!(review.session_id, source.session_id);
+    assert_eq!(review.handoff.unwrap().source_task_id, source.id);
+    fixture.wait(review.id).await;
+    let args = fs::read_to_string(fixture.root.join("work/handoff-args")).unwrap();
+    assert!(args.contains("--permission-mode\nplan\n"));
+    assert!(!args.contains("--resume"));
+    assert!(args.ends_with("Review independently\n"));
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn execution_and_installation_respect_their_own_directory_sources() {
     for (env, shell, source, target) in [
         (None, false, "default", ".codex"),

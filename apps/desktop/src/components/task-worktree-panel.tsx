@@ -8,6 +8,7 @@ import { Section } from '@/components/shared/section'
 import { SurfaceCard } from '@/components/shared/surface-card'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { worktreeDetail } from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
 
 export function TaskWorktreePanel({
@@ -16,12 +17,14 @@ export function TaskWorktreePanel({
   active,
   refreshKey,
   onCleanupSettled,
+  onOpenOwner,
 }: {
   sessionId: string
   offline: boolean
   active: boolean
   refreshKey: number
   onCleanupSettled: () => void
+  onOpenOwner?: () => void
 }) {
   const { t } = useI18n()
   const load = useCallback(() => api.sessionWorktree(sessionId), [sessionId])
@@ -42,8 +45,13 @@ export function TaskWorktreePanel({
   const deleteId = useId()
   const forceId = useId()
   const exists = status?.exists && !cleaned
-  const blocked =
-    status?.cleanup_blocked ?? (active ? t('worktree.waitForActive') : null)
+  const blocked = status?.cleanup_blocked
+    ? worktreeDetail(status.cleanup_blocked)
+    : onOpenOwner
+      ? t('worktree.ownerOnly')
+      : active
+        ? t('worktree.waitForActive')
+        : null
   const disabled = offline || loading || !!error || !exists || !!blocked || busy
   const ahead = status?.ahead_commits
   const commits =
@@ -71,7 +79,7 @@ export function TaskWorktreePanel({
       setCleaned(true)
       setOpen(false)
     } catch (error) {
-      setCleanupError(errorMessage(error))
+      setCleanupError(worktreeDetail(errorMessage(error)))
     } finally {
       retry()
       onCleanupSettled()
@@ -169,21 +177,33 @@ export function TaskWorktreePanel({
                 {blocked}
               </p>
             )}
-            <Button
-              ref={trigger}
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={disabled}
-              onClick={() => {
-                setDeleteBranch(false)
-                setForce(false)
-                setCleanupError('')
-                setOpen(true)
-              }}
-            >
-              {t('worktree.remove')}
-            </Button>
+            {onOpenOwner ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={offline}
+                onClick={onOpenOwner}
+              >
+                {t('worktree.openOwner')}
+              </Button>
+            ) : (
+              <Button
+                ref={trigger}
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={disabled}
+                onClick={() => {
+                  setDeleteBranch(false)
+                  setForce(false)
+                  setCleanupError('')
+                  setOpen(true)
+                }}
+              >
+                {t('worktree.remove')}
+              </Button>
+            )}
             {cleaned && (
               <p className="text-xs text-success" role="status">
                 {t('worktree.removalComplete')}

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use toml_edit::{DocumentMut, Item, Table, value};
 
-const SKILL_VERSION: &str = "1";
+const SKILL_VERSION: &str = "2";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
 pub fn bundled_app(path: &Path) -> &'static str {

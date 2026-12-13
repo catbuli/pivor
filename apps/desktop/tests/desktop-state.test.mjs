@@ -13,6 +13,9 @@ const { elapsed } = await load('../src/lib/task-progress.ts')
 const { dashboardAlerts, dismissAlert, readDismissedAlerts } = await load(
   '../src/lib/dashboard-alerts.ts',
 )
+const { handoffContext, handoffWorkspace, worktreeDetail } = await load(
+  '../src/lib/task-labels.ts',
+)
 const { setLocale, getLocale } = await load('../src/i18n/locale.ts')
 const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
 const { checkExecutable, scanExecutables } = await load(
@@ -184,6 +187,65 @@ test('finished tasks without an end timestamp do not show a running clock', () =
   const now = Date.parse(started.started_at) + 5000
   assert.ok(elapsed(started, now).label)
   assert.equal(elapsed({ ...started, state: 'failed' }, now).label, null)
+})
+
+test('handoff labels reflect the selected first-turn context', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const source = {
+    source_task_id: 'source-id',
+    source_session_id: 'source-session',
+    include_prompt: false,
+    include_output: false,
+    include_changes: false,
+  }
+  assert.equal(handoffContext(source), '首轮未选择共享来源内容')
+  const selected = { ...source, include_output: true, include_changes: true }
+  const zh = handoffContext(selected)
+  assert.match(zh, /原任务状态/)
+  assert.match(zh, /原任务输出/)
+  assert.match(zh, /Git 基线与变更文件名/)
+  assert.doesNotMatch(zh, /原指令|source-id|source-session/)
+  assert.doesNotMatch(
+    handoffContext({ ...source, include_changes: true }),
+    /原任务状态/,
+  )
+  assert.equal(
+    handoffWorkspace({ ...source, workspace: 'source' }),
+    '来源任务目录',
+  )
+  assert.equal(
+    handoffWorkspace({ ...source, workspace: 'original' }),
+    '原始目录',
+  )
+  assert.equal(
+    handoffWorkspace({
+      ...source,
+      workspace: 'source',
+      worktree_owner_session_id: 'other-session',
+    }),
+    '共用 Worktree',
+  )
+  setLocale('en')
+  assert.match(
+    handoffContext({ ...source, include_prompt: true }),
+    /source prompt/,
+  )
+  assert.doesNotMatch(handoffContext(selected), /source prompt/)
+})
+
+test('shared worktree messages distinguish the owner and active tasks', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const busy = 'Wait for all tasks using this worktree to finish'
+  const owner = 'Only the original session can clean up this shared worktree'
+  assert.match(worktreeDetail(busy), /所有使用此 Worktree 的任务/)
+  assert.match(worktreeDetail(owner), /创建此 Worktree 的会话/)
+  assert.equal(worktreeDetail('Git error'), 'Git error')
+  setLocale('en')
+  assert.equal(worktreeDetail(busy), busy)
 })
 
 test('a newly enabled CLI is pending until the saved configuration is checked', () => {

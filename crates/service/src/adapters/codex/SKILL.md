@@ -12,13 +12,13 @@ The lead agent dispatches tasks directly through Pivor MCP. External CLIs use a 
 Tools are usually prefixed with `mcp__pivor__`. If they are not loaded, discover them first and use the parameters exposed in the current session.
 
 - Read-only queries: `cli_list`, `cli_models`, `session_list`, `session_get`
-- Dispatch and resume: `task_start`, `task_resume`
+- Dispatch, resume and hand off with `task_start`, `task_resume` and `task_handoff`
 - Wait and retrieve results: `task_wait`, `task_result`. Use `task_status` for progress
 - Cancel: `task_cancel`
 
 Check that the target Agent is `available` with `cli_list`. Honor the user's choice and report why it is unavailable if necessary. If the user did not specify an Agent, choose based on the task and availability.
 
-Set `cwd` to an absolute path to an existing directory. Override the model and reasoning effort only when the task requires it. Check support with `cli_models`. Prefer `permission: read_only` for analysis and review when supported. A task can only request stricter permissions than the Agent's current configuration.
+For `task_start`, set `cwd` to an absolute path to an existing directory. Override the model and reasoning effort only when the task requires it. Check support with `cli_models`. Prefer `permission: read_only` for analysis and review when supported. A task can only request stricter permissions than the Agent's current configuration.
 
 ## Prepare and dispatch
 
@@ -28,11 +28,17 @@ Dispatch with `task_start`. Use a unique `idempotency_key` for each operation an
 
 Dispatch independent tasks in parallel and continue with work that does not depend on them. For concurrent write tasks, use separate directories or worktrees and avoid editing the same files. Directory conflict checks do not isolate shared Git state.
 
+## Hand off a finished task
+
+For an authorized independent review or transfer, the lead agent calls `task_handoff` with the latest finished `source_task_id`, target `cli_id`, a new `prompt` and a fresh `idempotency_key`. It starts a separate session in the same live workspace, including any worktree. Use `workspace: original` only when the user wants the original directory instead. The new session and its resumes default to read-only. Set `permission: allow_edits` only for an authorized write turn when the target allows edits.
+
+The target CLI can read files and send data to its provider. Share only user-authorized context. Leave `include_prompt`, `include_output` and `include_changes` off unless needed. They add the source turn's prompt, output or current Git base and changed paths, respectively. Changes require the source workspace and Git. Wait for the new task ID and verify its result. Never transfer work automatically on failure.
+
 ## Wait and retrieve results
 
-`timeout_secs` on `task_start` and `task_resume` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+`timeout_secs` on `task_start`, `task_resume` and `task_handoff` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
 
-`task_start` and `task_resume` return immediately. A queued or started task still needs to finish.
+`task_start`, `task_resume` and `task_handoff` return immediately. A queued or started task still needs to finish.
 
 - By default, call `task_wait` with `timeout_secs: 20`. Keep waiting if the task is still active. Repeated `task_status` calls are unnecessary.
 - If a `wait_command` is returned and the current terminal can reach Pivor's local IPC, you can run the command unchanged. If the terminal returns a running session ID, continue waiting with its terminal tool. Use that tool's own parameters and do not assume clients' `run_in_background` options or completion notifications apply here.

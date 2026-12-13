@@ -15,7 +15,8 @@ Pivor is not another AI chat window. It is a local-first dispatcher for coding A
 
 ## Features
 
-- **Unified MCP Entry Point**: Exposes both stdio and Streamable HTTP transports, 10 standard tools, and 3 collaboration prompt templates so your lead agent can dispatch, wait on, cancel, and search tasks directly.
+- **Unified MCP entry point** with stdio and Streamable HTTP transports, 11 tools, and 3 collaboration prompt templates.
+- **Cross-agent handoff** lets another CLI review or continue work in the same workspace. The new session starts read-only and records its source. Choose whether to share the previous turn’s prompt, output, or changed paths.
 - **Detached Rust Background Service**: Closing the desktop window or disconnecting a client does not interrupt running tasks. Supports 1–8 concurrent tasks (default 4), same-directory write conflict protection, duplicate-dispatch prevention, paginated output reading, and orphaned process cleanup.
 - **Native Session Resume & Cross-Chat Search**: Continues conversations using each CLI's native session ID. Even after switching chats, you can search past sessions by directory, agent, or keyword and pick up right where you left off.
 - **Git Worktree Isolation**: Create a separate Git worktree and `pivor/*` branch for write tasks, automatically or on demand. Inspect diffs, copy merge commands, and clean up worktrees from the desktop app. For shared directories, Current Workspace Changes shows the entire workspace diff against HEAD.
@@ -138,6 +139,7 @@ Try a read-only review in your chat first. For tasks that modify files, select t
 - `Use Codex in read-only mode to review the current git diff and flag edge cases.`
 - `Dispatch a task to Antigravity in an isolated worktree to investigate and fix the error in src/.`
 - `Find my previous Codex session for this repo and resume it to add unit tests.`
+- `Ask Claude Code to review the changes in the Codex worktree in read-only mode. Leave out the Codex answer.`
 
 ---
 
@@ -153,12 +155,33 @@ Try a read-only review in your chat first. For tasks that modify files, select t
 | `session_get` | Inspect session metadata, latest task ID, and paginated turn summaries |
 | `task_start` | Start a task with optional read-only downgrade, model or effort overrides, file references, a worktree, an output schema, and an idempotency key |
 | `task_resume` | Continue a native session from its latest finished turn, with optional file references and an output schema where supported |
+| `task_handoff` | Start a separate session with a selected CLI and link it to the latest finished task |
 | `task_status` | Read task state, queue position, and incremental execution steps |
 | `task_wait` | Bounded wait for progress (supports MCP progress notifications and background `wait_command`) |
 | `task_result` | Read paginated output, exit information, the original error, and the failure category when available |
 | `task_cancel` | Cancel a queued or running managed task |
 
 Pivor also exposes three native MCP prompt templates: `code-review`, `second-opinion`, and `bug-triage`.
+
+### Hand off an implementation for independent review
+
+The lead agent uses `session_get` to verify that the latest turn has finished, then passes its `latest_task_id` as `source_task_id`. Call `task_handoff` directly or save these arguments in `handoff.json` and run `pivor handoff handoff.json`.
+
+```json
+{
+  "source_task_id": "<latest task ID>",
+  "cli_id": "claude",
+  "prompt": "Review the current changes independently. Identify potential regressions and missing tests.",
+  "include_changes": true
+}
+```
+
+- By default, the target runs in the source task’s working directory, including its managed worktree. A handoff never creates a worktree, even when automatic creation is enabled for write tasks. Only the owning session can clean up that worktree, once all tasks using it have finished. To use the original directory explicitly, set `"workspace": "original"` and omit `include_changes`.
+- The target CLI can read workspace files and may send content to its model provider. Share only what the user authorizes. All three switches default to off and apply only to the first turn. Use `include_prompt` for up to 4 KiB of the source turn’s prompt and `include_output` for up to 8 KiB of output. Either also includes the source turn’s final state. Pivor does not automatically transfer the full conversation or native session ID.
+- `include_changes` requires at least one Git commit. It provides the baseline and up to 32 changed paths (8 KiB total) under the task directory at execution time. The list may include other people’s changes and omits file contents. The baseline is HEAD in a regular directory or the common ancestor with the main checkout in a managed worktree.
+- Every turn in the new session defaults to read-only. When the user authorizes edits and the target configuration allows them, set `"permission": "allow_edits"` on each write turn. Hermes cannot run read-only tasks.
+- Wait for the new task `id` and retrieve its result. No native source session ID is required. To send verified findings back to the original agent, call `task_resume` with that session’s latest task ID and include the findings in the prompt. Pivor never transfers failed tasks automatically.
+- In the desktop app’s task history, select **Handoff from …** to open the exact source turn. Use **Back to handoff** to retrace each step.
 
 ### Common CLI Commands
 

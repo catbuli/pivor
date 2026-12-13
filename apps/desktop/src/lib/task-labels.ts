@@ -1,5 +1,5 @@
 import { getLocale, translate, type MessageKey } from '@/i18n/locale'
-import type { TaskRecord, TaskState } from '@/bindings'
+import type { TaskHandoff, TaskRecord, TaskState } from '@/bindings'
 
 const taskStateLabels: Record<TaskState, MessageKey> = {
   queued: 'taskState.queued',
@@ -14,6 +14,39 @@ const taskStateLabels: Record<TaskState, MessageKey> = {
 
 export function taskStateName(state: TaskState) {
   return translate(taskStateLabels[state])
+}
+
+export function handoffContext(handoff: TaskHandoff) {
+  const items = [
+    (handoff.include_prompt || handoff.include_output) &&
+      translate('handoff.state'),
+    handoff.include_prompt && translate('handoff.prompt'),
+    handoff.include_output && translate('handoff.output'),
+    handoff.include_changes && translate('handoff.changes'),
+  ].filter((item): item is string => !!item)
+  if (!items.length) return translate('handoff.noContext')
+  const locale = getLocale()
+  return translate('handoff.context', {
+    items:
+      locale === 'zh-CN'
+        ? items.join('、')
+        : new Intl.ListFormat(locale).format(items),
+  })
+}
+
+export function handoffWorkspace(handoff: TaskHandoff) {
+  if (handoff.worktree_owner_session_id) return translate('handoff.shared')
+  return translate(
+    handoff.workspace === 'original' ? 'handoff.original' : 'handoff.source',
+  )
+}
+
+export function worktreeDetail(message: string) {
+  if (message === 'Wait for all tasks using this worktree to finish')
+    return translate('worktree.waitForShared')
+  if (message === 'Only the original session can clean up this shared worktree')
+    return translate('worktree.ownerOnly')
+  return message
 }
 
 export const isTaskActive = (state: TaskState) =>

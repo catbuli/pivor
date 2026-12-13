@@ -1,4 +1,4 @@
-use super::{Active, TaskManager, inputs};
+use super::{Active, TaskManager, execution::ExecutionRequest, handoff, inputs};
 use crate::{executables::ExecutableEnvironment, scheduler::ScheduledTask, service_log, worktree};
 use pivor_core::*;
 use std::{
@@ -11,9 +11,40 @@ use std::{
 use tokio::sync::{Mutex, Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
+enum Origin {
+    New,
+    Resume(Box<TaskRecord>),
+    Handoff(Box<TaskRecord>, TaskHandoff),
+}
+
+impl Origin {
+    fn previous_turn(&self) -> Option<&TaskRecord> {
+        match self {
+            Self::Resume(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    fn workspace_source(&self) -> Option<&TaskRecord> {
+        match self {
+            Self::Resume(task) => Some(task),
+            Self::Handoff(task, info) if info.workspace == HandoffWorkspace::Source => Some(task),
+            _ => None,
+        }
+    }
+
+    fn handoff(&self) -> Option<&TaskHandoff> {
+        match self {
+            Self::New => None,
+            Self::Resume(task) => task.handoff.as_ref(),
+            Self::Handoff(_, info) => Some(info),
+        }
+    }
+}
+
 struct Submission {
     request: StartTaskRequest,
-    previous: Option<TaskRecord>,
+    origin: Origin,
     canonical_request: String,
     settings: Settings,
     config: CliConfig,
@@ -30,7 +61,7 @@ impl TaskManager {
         tokio::select! {
             biased;
             _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
-            result = self.start_with_session(request, None, None) => result,
+            result = self.start_with_session(request, Origin::New, None) => result,
         }
     }
 
@@ -42,17 +73,78 @@ impl TaskManager {
         }
     }
 
+    pub async fn handoff(&self, request: HandoffTaskRequest) -> Result<TaskRecord, ApiError> {
+        tokio::select! {
+            biased;
+            _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
+            result = self.prepare_handoff(request) => result,
+        }
+    }
+
+    async fn replay(
+        &self,
+        key: Option<&str>,
+        canonical_request: &str,
+    ) -> Result<Option<TaskRecord>, ApiError> {
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        if let Some(record) = self
+            .0
+            .store
+            .idempotent_task(Some(key.to_owned()), canonical_request.to_owned())
+            .await?
+        {
+            let task = self.task(&record.id).await?;
+            return Ok(Some(task));
+        }
+        Ok(None)
+    }
+
+    async fn prepare_handoff(
+        &self,
+        mut request: HandoffTaskRequest,
+    ) -> Result<TaskRecord, ApiError> {
+        inputs::normalize_files(&mut request.files)?;
+        inputs::validate_schema(request.output_schema.as_ref())?;
+        let canonical = serde_json::to_string(&request).map_err(crate::internal)?;
+        if let Some(task) = self
+            .replay(request.idempotency_key.as_deref(), &canonical)
+            .await?
+        {
+            return Ok(self.attach_wait_command(task));
+        }
+        let source = self.handoff_source(&request.source_task_id).await?;
+        let info = handoff::details(&source, &request)?;
+        self.start_with_session(
+            StartTaskRequest {
+                cli_id: request.cli_id,
+                cwd: source.cwd.clone(),
+                worktree: None,
+                prompt: request.prompt,
+                files: request.files,
+                output_schema: request.output_schema,
+                idempotency_key: request.idempotency_key,
+                timeout_secs: request.timeout_secs,
+                model: request.model,
+                reasoning_effort: request.reasoning_effort,
+                permission: request.permission,
+                caller: request.caller,
+            },
+            Origin::Handoff(Box::new(source), info),
+            Some(canonical),
+        )
+        .await
+    }
+
     async fn prepare_resume(&self, mut request: ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
         inputs::normalize_files(&mut request.files)?;
         inputs::validate_schema(request.output_schema.as_ref())?;
         let canonical_request = serde_json::to_string(&request).map_err(crate::internal)?;
-        if let Some(record) = self
-            .0
-            .store
-            .idempotent_task(request.idempotency_key.clone(), canonical_request.clone())
+        if let Some(task) = self
+            .replay(request.idempotency_key.as_deref(), &canonical_request)
             .await?
         {
-            let task = self.task(&record.id).await?;
             return Ok(self.attach_wait_command(task));
         }
         let previous = self.resumable_task(&request.task_id).await?;
@@ -71,7 +163,7 @@ impl TaskManager {
                 permission: request.permission,
                 caller: request.caller,
             },
-            Some(previous),
+            Origin::Resume(Box::new(previous)),
             Some(canonical_request),
         )
         .await
@@ -132,13 +224,13 @@ impl TaskManager {
     async fn start_with_session(
         &self,
         mut request: StartTaskRequest,
-        previous: Option<TaskRecord>,
+        origin: Origin,
         canonical_request: Option<String>,
     ) -> Result<TaskRecord, ApiError> {
         if self.0.stopping.is_cancelled() {
             return Err(Self::stopping_error());
         }
-        if previous.is_none() {
+        if matches!(origin, Origin::New) {
             inputs::normalize_files(&mut request.files)?;
             inputs::validate_schema(request.output_schema.as_ref())?;
         }
@@ -209,6 +301,12 @@ impl TaskManager {
                 "The task working directory does not exist",
             )
         })?;
+        if origin.handoff().is_some() && cwd != Path::new(&request.cwd) {
+            return Err(ApiError::new(
+                "invalid_workspace",
+                "The original working directory has changed",
+            ));
+        }
         if !cwd.is_dir() {
             return Err(ApiError::new(
                 "invalid_workspace",
@@ -236,24 +334,27 @@ impl TaskManager {
         request.cwd = cwd.to_string_lossy().into_owned();
         let canonical_request = match canonical_request {
             Some(value) => value,
-            None => serde_json::to_string(&request).map_err(crate::internal)?,
+            None => {
+                let canonical = serde_json::to_string(&request).map_err(crate::internal)?;
+                if let Some(task) = self
+                    .replay(request.idempotency_key.as_deref(), &canonical)
+                    .await?
+                {
+                    return Ok(self.attach_wait_command(task));
+                }
+                canonical
+            }
         };
-        if let Some(record) = self
-            .0
-            .store
-            .idempotent_task(request.idempotency_key.clone(), canonical_request.clone())
-            .await?
-        {
-            let task = self.task(&record.id).await?;
-            return Ok(self.attach_wait_command(task));
-        }
         let mut config = settings
             .agents
             .iter()
             .find(|agent| agent.id == request.cli_id && agent.enabled)
             .cloned()
             .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is disabled"))?;
-        if let Some(requested) = request.permission {
+        let requested = request
+            .permission
+            .or_else(|| origin.handoff().map(|_| PermissionMode::ReadOnly));
+        if let Some(requested) = requested {
             if config.permission == PermissionMode::ReadOnly
                 && requested == PermissionMode::AllowEdits
             {
@@ -269,12 +370,20 @@ impl TaskManager {
             }
             config.permission = requested;
         }
-        let existing_worktree = previous
-            .as_ref()
+        let existing_worktree = origin
+            .workspace_source()
             .and_then(|task| task.worktree_path.clone());
         let (execution_cwd, original_root) = if let Some(path) = existing_worktree.clone() {
             let original_cwd = cwd.clone();
+            let data_dir = self.0.data_dir.clone();
+            let shared_task = origin
+                .workspace_source()
+                .filter(|_| origin.handoff().is_some())
+                .cloned();
             let (execution_cwd, original_root) = crate::service_log::spawn_blocking(move || {
+                if let Some(task) = shared_task {
+                    worktree::SessionWorktree::open(&data_dir, &task)?.check_branch()?;
+                }
                 worktree::resolve_existing_worktree(&path, &original_cwd)
             })
             .await
@@ -284,8 +393,8 @@ impl TaskManager {
                     ServiceLogLevel::Warn,
                     "service/worktree",
                     "Could not use the task's Git worktree",
-                    previous
-                        .as_ref()
+                    origin
+                        .workspace_source()
                         .map(|task| format!("{} | {}", service_log::task_detail(task), error.code)),
                 );
             })?;
@@ -303,7 +412,7 @@ impl TaskManager {
                 .query(config.id, &config.executable, &environment, false)
                 .await?;
             let selected = config.model.as_deref().or_else(|| {
-                if previous.is_none() {
+                if origin.previous_turn().is_none() {
                     catalog.default_model.as_deref()
                 } else {
                     None
@@ -354,7 +463,7 @@ impl TaskManager {
                 config.id,
                 &executable,
                 &environment,
-                previous.is_some(),
+                origin.previous_turn().is_some(),
             )
             .await?;
         }
@@ -367,7 +476,7 @@ impl TaskManager {
         }
         let submission = Submission {
             request,
-            previous,
+            origin,
             canonical_request,
             settings,
             config,
@@ -401,7 +510,7 @@ impl TaskManager {
         }
         let Submission {
             mut request,
-            previous,
+            origin,
             canonical_request,
             settings,
             config,
@@ -413,7 +522,7 @@ impl TaskManager {
             worktree_revision,
         } = submission;
         let id = uuid::Uuid::new_v4().to_string();
-        let should_use_default_worktree = previous.is_none()
+        let should_use_default_worktree = matches!(origin, Origin::New)
             && request.worktree.is_none()
             && settings.default_worktree
             && config.permission == PermissionMode::AllowEdits;
@@ -456,8 +565,8 @@ impl TaskManager {
             ),
             None => (
                 existing_worktree,
-                previous
-                    .as_ref()
+                origin
+                    .workspace_source()
                     .and_then(|task| task.worktree_branch.clone()),
             ),
         };
@@ -492,7 +601,7 @@ impl TaskManager {
                 &request,
                 &canonical_request,
                 &settings,
-                previous.as_ref(),
+                &origin,
                 worktree_revision,
             )
             .await;
@@ -523,14 +632,16 @@ impl TaskManager {
                 .collect();
             (!trimmed.is_empty()).then_some(trimmed)
         });
+        let previous = origin.previous_turn();
         let record = TaskRecord {
             session_id: previous
-                .as_ref()
                 .map(|task| task.session_id.clone())
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| id.clone()),
             id,
-            parent_task_id: previous.as_ref().map(|task| task.id.clone()),
+            parent_task_id: previous.map(|task| task.id.clone()),
+            handoff: origin.handoff().cloned(),
+            permission: Some(config.permission),
             cli_id: request.cli_id,
             caller: request.caller.clone(),
             cwd: request.cwd.clone(),
@@ -547,7 +658,7 @@ impl TaskManager {
             finished_at: None,
             last_activity_at: None,
             queue_position: None,
-            provider_session_id: previous.and_then(|task| task.provider_session_id),
+            provider_session_id: previous.and_then(|task| task.provider_session_id.clone()),
             output: String::new(),
             output_offset: None,
             output_total_bytes: None,
@@ -558,6 +669,10 @@ impl TaskManager {
             output_truncated: false,
             events: Vec::new(),
             wait_command: None,
+        };
+        let source_context = match origin {
+            Origin::Handoff(source, info) => handoff::source_context(&source, &info),
+            _ => None,
         };
         let inserted = self
             .0
@@ -612,7 +727,10 @@ impl TaskManager {
                 .execute(
                     &active,
                     &config,
-                    &request,
+                    ExecutionRequest {
+                        task: request,
+                        source_context,
+                    },
                     &execution_cwd,
                     &environment,
                     registered,
@@ -630,22 +748,17 @@ impl TaskManager {
         request: &StartTaskRequest,
         canonical_request: &str,
         settings: &Settings,
-        previous: Option<&TaskRecord>,
+        origin: &Origin,
         worktree_revision: u64,
     ) -> Result<Option<TaskRecord>, ApiError> {
         if self.0.stopping.is_cancelled() {
             return Err(Self::stopping_error());
         }
-        if let Some(record) = self
-            .0
-            .store
-            .idempotent_task(
-                request.idempotency_key.clone(),
-                canonical_request.to_owned(),
-            )
+        if let Some(task) = self
+            .replay(request.idempotency_key.as_deref(), canonical_request)
             .await?
         {
-            return self.task(&record.id).await.map(Some);
+            return Ok(Some(task));
         }
         let current = self.settings().await?;
         if serde_json::to_value(&current).map_err(crate::internal)?
@@ -656,16 +769,24 @@ impl TaskManager {
                 "Settings changed while preparing this task. Retry with the current settings",
             ));
         }
-        if let Some(previous) = previous {
-            self.resumable_task(&previous.id).await?;
-            if previous.worktree_path.is_some()
-                && self.0.worktree_revision.load(Ordering::Relaxed) != worktree_revision
-            {
-                return Err(ApiError::new(
-                    "worktree_changed",
-                    "A session worktree changed while preparing this task. Retry after checking its current state",
-                ));
+        match origin {
+            Origin::New => {}
+            Origin::Resume(previous) => {
+                self.resumable_task(&previous.id).await?;
             }
+            Origin::Handoff(source, _) => {
+                self.handoff_source(&source.id).await?;
+            }
+        }
+        if origin
+            .workspace_source()
+            .is_some_and(|task| task.worktree_path.is_some())
+            && self.0.worktree_revision.load(Ordering::Relaxed) != worktree_revision
+        {
+            return Err(ApiError::new(
+                "worktree_changed",
+                "A session worktree changed while preparing this task. Retry after checking its current state",
+            ));
         }
         if self.active_count().await >= 32 {
             return Err(ApiError::new(

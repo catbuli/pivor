@@ -11,6 +11,7 @@ pub(crate) struct SessionWorktree<'a> {
     main: PathBuf,
     branch: Option<&'a str>,
     exists: bool,
+    borrowed: bool,
 }
 
 impl<'a> SessionWorktree<'a> {
@@ -22,7 +23,8 @@ impl<'a> SessionWorktree<'a> {
             .ok_or_else(|| {
                 ApiError::new("worktree_not_found", "This session has no managed worktree")
             })?;
-        let exists = managed_path_exists(data_dir, path, &task.session_id)?;
+        let owner = task.borrowed_worktree_owner();
+        let exists = managed_path_exists(data_dir, path, owner.unwrap_or(&task.session_id))?;
         let repository = Git::new(Path::new(&task.cwd));
         let listing = repository
             .output(["worktree", "list", "--porcelain", "-z"])
@@ -62,7 +64,26 @@ impl<'a> SessionWorktree<'a> {
             main,
             branch: task.worktree_branch.as_deref(),
             exists,
+            borrowed: owner.is_some(),
         })
+    }
+
+    pub fn check_branch(&self) -> Result<(), ApiError> {
+        if !self.exists {
+            return Err(ApiError::new(
+                "worktree_missing",
+                "The shared Git worktree is missing",
+            ));
+        }
+        let current = Git::new(self.path).reference(["symbolic-ref", "--quiet", "HEAD"]);
+        if current.is_none() || current != self.branch.map(|branch| format!("refs/heads/{branch}"))
+        {
+            return Err(ApiError::new(
+                "worktree_changed",
+                "The shared worktree is no longer on the original branch",
+            ));
+        }
+        Ok(())
     }
 
     pub fn status(&self, active: bool) -> Result<SessionWorktreeStatus, ApiError> {
@@ -106,8 +127,11 @@ impl<'a> SessionWorktree<'a> {
             })
             .transpose()?;
         let mut uncommitted_changes = false;
-        let mut cleanup_blocked =
-            active.then(|| "Wait for all active tasks in this session to finish".into());
+        let mut cleanup_blocked = if self.borrowed {
+            Some("Only the original session can clean up this shared worktree".into())
+        } else {
+            active.then(|| "Wait for all tasks using this worktree to finish".into())
+        };
         if self.exists {
             let mut linked = Git::new(self.path);
             linked
@@ -167,11 +191,17 @@ impl<'a> SessionWorktree<'a> {
             merge_command,
             merge_hint: merge_hint.map(str::to_owned),
             cleanup_blocked,
-            can_delete_branch: managed_branch && ahead_commits.is_some(),
+            can_delete_branch: !self.borrowed && managed_branch && ahead_commits.is_some(),
         })
     }
 
     pub fn cleanup(&self, request: CleanupWorktreeRequest) -> Result<(), ApiError> {
+        if self.borrowed {
+            return Err(ApiError::new(
+                "worktree_not_owner",
+                "Only the original session can clean up this shared worktree",
+            ));
+        }
         let force = request.force.unwrap_or_default();
         let delete_branch = request.delete_branch.unwrap_or_default();
         if delete_branch

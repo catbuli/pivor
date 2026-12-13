@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Folder } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Folder } from 'lucide-react'
 import { Tabs } from 'radix-ui'
 import { api } from '@/api'
 import type { SessionSummary, TaskRecord } from '@/bindings'
@@ -19,7 +19,12 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cliNames } from '@/lib/cli-labels'
 import type { DashboardAlert } from '@/lib/dashboard-alerts'
-import { isTaskActive, shortPath } from '@/lib/task-labels'
+import {
+  handoffContext,
+  handoffWorkspace,
+  isTaskActive,
+  shortPath,
+} from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { cn } from '@/lib/utils'
 
@@ -43,6 +48,8 @@ export function TaskSessionDetail({
   focusDetail,
   focusNavigation,
   onSession,
+  onOpenRelated,
+  onReturn,
 }: TaskActions & {
   sessionId: string
   initialTaskId?: string
@@ -51,6 +58,8 @@ export function TaskSessionDetail({
   focusDetail: boolean
   focusNavigation: boolean
   onSession?: (session: SessionSummary) => void
+  onOpenRelated: (task: TaskRecord, sessionId: string, taskId?: string) => void
+  onReturn?: () => void
 }) {
   const { t } = useI18n()
   const [cursors, setCursors] = useState<(string | null)[] | null>(null)
@@ -102,6 +111,12 @@ export function TaskSessionDetail({
     taskId: selectedId ?? '',
   })
   const task = taskQuery.value
+  const handoff = task?.handoff
+  const ownerId = handoff?.worktree_owner_session_id
+  const readError = error || taskQuery.error
+  const missingRelated =
+    onReturn &&
+    (readError === 'Session not found' || readError === 'Task not found')
 
   useEffect(() => {
     const viewport = pane.current
@@ -176,6 +191,12 @@ export function TaskSessionDetail({
     >
       <Tabs.Root value={tab} onValueChange={selectTab} className="@container">
         <header className="space-y-1 px-4 pt-4 pb-1">
+          {onReturn && (
+            <Button type="button" variant="ghost" size="xs" onClick={onReturn}>
+              <ArrowLeft aria-hidden="true" />
+              {t('handoff.return')}
+            </Button>
+          )}
           <div className="flex min-h-7 min-w-0 items-center gap-2">
             <h2
               ref={heading}
@@ -243,6 +264,38 @@ export function TaskSessionDetail({
                 ))}
             </dl>
           </div>
+          {task && handoff && (
+            <div className="space-y-0.5 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="link"
+                  className="max-w-full px-0"
+                  title={handoff.source_task_id}
+                  disabled={offline}
+                  onClick={() =>
+                    onOpenRelated(
+                      task,
+                      handoff.source_session_id,
+                      handoff.source_task_id,
+                    )
+                  }
+                >
+                  <span className="truncate">
+                    {t('handoff.from', {
+                      agent: cliNames[handoff.source_cli_id],
+                    })}
+                  </span>
+                  <ArrowUpRight aria-hidden="true" />
+                </Button>
+                <span className="select-text">{handoffWorkspace(handoff)}</span>
+              </div>
+              <p className="wrap-anywhere select-text">
+                {handoffContext(handoff)}
+              </p>
+            </div>
+          )}
         </header>
         <div
           className={cn(
@@ -289,7 +342,7 @@ export function TaskSessionDetail({
                 (loading && !value) ||
                 (!!selectedId && taskQuery.loading && !task)
               }
-              error={error || taskQuery.error}
+              error={missingRelated ? t('handoff.unavailable') : readError}
               label={t(error || !value ? 'session.label' : 'session.turnLabel')}
               onRetry={error ? retry : taskQuery.retry}
             />
@@ -312,6 +365,9 @@ export function TaskSessionDetail({
             task={task}
             offline={offline}
             onProgress={openProgress}
+            onOpenOwner={
+              ownerId ? () => onOpenRelated(task, ownerId) : undefined
+            }
             sessionActive={isTaskActive(session?.state ?? task.state)}
           />
         )}

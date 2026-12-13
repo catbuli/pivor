@@ -1,6 +1,6 @@
 use crate::{
     ApiResult, AppState,
-    git::{Git, check_status, fields, os_string, output, strip_newline},
+    git::{Git, append_output, fields, os_string, output, strip_newline},
 };
 use axum::{
     Json,
@@ -9,9 +9,8 @@ use axum::{
 use pivor_core::{MAX_OUTPUT_BYTES, TaskDiffFile, TaskDiffSummary, TaskRecord};
 use std::{
     collections::HashMap,
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 const DIFF_OPTIONS: [&str; 7] = [
@@ -117,12 +116,13 @@ fn read_summary(mut git: Git<'_>, worktree: bool) -> io::Result<TaskDiffSummary>
             let (additions, deletions) = stats.get(path).copied().unwrap_or_default();
             files.push(diff_file(path, status, additions, deletions));
         }
-        git.append_patch(
+        append_output(
             git.command()
                 .args(DIFF_OPTIONS)
                 .args(["--patch", &base, "--"]),
             false,
             &mut patch,
+            MAX_OUTPUT_BYTES + 1,
         )?;
     }
     for path in fields(&untracked) {
@@ -137,16 +137,15 @@ fn read_summary(mut git: Git<'_>, worktree: bool) -> io::Result<TaskDiffSummary>
             if let Some((_, lines)) = parse_numstat(&stats) {
                 counts = lines;
             }
-            if patch.len() <= MAX_OUTPUT_BYTES {
-                git.append_patch(
-                    git.command()
-                        .args(DIFF_OPTIONS)
-                        .args(["--no-index", "--patch", "--", "/dev/null"])
-                        .arg(&name),
-                    true,
-                    &mut patch,
-                )?;
-            }
+            append_output(
+                git.command()
+                    .args(DIFF_OPTIONS)
+                    .args(["--no-index", "--patch", "--", "/dev/null"])
+                    .arg(&name),
+                true,
+                &mut patch,
+                MAX_OUTPUT_BYTES + 1,
+            )?;
         }
         files.push(diff_file(path, b"?", counts.0, counts.1));
     }
@@ -171,26 +170,6 @@ impl Git<'_> {
                 .args([format, "-z", base, "--"]),
             false,
         )
-    }
-
-    fn append_patch(
-        &self,
-        command: &mut Command,
-        allow_difference: bool,
-        patch: &mut Vec<u8>,
-    ) -> io::Result<()> {
-        let mut child = command.stdout(Stdio::piped()).spawn()?;
-        let mut stdout = child.stdout.take().unwrap();
-        let remaining = MAX_OUTPUT_BYTES + 1 - patch.len();
-        let result = stdout
-            .by_ref()
-            .take(remaining as u64)
-            .read_to_end(patch)
-            .and_then(|_| io::copy(&mut stdout, &mut io::sink()));
-        drop(stdout);
-        check_status(child.wait()?, allow_difference)?;
-        result?;
-        Ok(())
     }
 }
 

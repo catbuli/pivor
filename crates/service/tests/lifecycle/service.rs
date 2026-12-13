@@ -10,7 +10,7 @@ async fn http_mcp_lists_tools_and_dispatches_into_same_store() {
     let service = harness.mcp().await;
     let tools = service.list_tools(Default::default()).await.unwrap();
     assert!(tools_match_contract(&tools.tools));
-    for name in ["task_start", "task_resume"] {
+    for name in ["task_start", "task_resume", "task_handoff"] {
         let tool = tools.tools.iter().find(|tool| tool.name == name).unwrap();
         assert!(tool.input_schema["properties"]["reasoning_effort"].is_object());
         assert!(
