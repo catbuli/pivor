@@ -63,6 +63,7 @@ impl Fixture {
             store.clone(),
             self.data.clone(),
             Arc::new(ServiceLog::new(self.data.clone())),
+            pivor_core::ServiceOrigin::Cli,
         );
         (store, manager)
     }

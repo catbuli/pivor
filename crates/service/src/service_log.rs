@@ -20,7 +20,7 @@ tokio::task_local! {
 
 pub(crate) struct ServiceLog {
     data_dir: PathBuf,
-    stderr: bool,
+    pub(super) stderr: bool,
     next_id: Mutex<u64>,
     updates: broadcast::Sender<ServiceLogEntry>,
 }
@@ -29,7 +29,7 @@ impl ServiceLog {
     pub(crate) fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
-            stderr: std::env::var_os("PIVOR_SERVICE_DETACHED").is_none(),
+            stderr: true,
             next_id: Mutex::new(1),
             updates: broadcast::channel(256).0,
         }

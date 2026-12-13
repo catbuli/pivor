@@ -300,6 +300,18 @@ pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
     )]
 }
 
+pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {
+    let doc = std::str::from_utf8(bytes)
+        .ok()?
+        .parse::<DocumentMut>()
+        .ok()?;
+    doc.get("mcp_servers")?
+        .get("pivor")?
+        .get("command")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub fn merge_mcp_config(
     bytes: &[u8],
     server: &Value,

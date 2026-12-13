@@ -281,6 +281,24 @@ pub fn execution_steps(kind: &str, value: &serde_json::Value) -> Vec<pivor_core:
     )]
 }
 
+pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {
+    fn find(entries: &[Value]) -> Option<&str> {
+        entries.iter().find_map(|entry| {
+            let config = &entry["config"];
+            if entry["id"].as_str() == Some(ENTRY_ID)
+                || config["serverName"].as_str() == Some("pivor")
+            {
+                return config["command"].as_str();
+            }
+            config["servers"]["pivor"]["command"]
+                .as_str()
+                .or_else(|| find(entry["insert"].as_sequence()?))
+        })
+    }
+    let doc: Value = serde_yaml_ng::from_slice(bytes).ok()?;
+    find(doc.as_sequence()?).map(str::to_owned)
+}
+
 pub fn merge_mcp_config(
     bytes: &[u8],
     server: &serde_json::Value,

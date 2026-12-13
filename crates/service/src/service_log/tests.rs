@@ -24,14 +24,17 @@ async fn call(
 }
 
 #[tokio::test]
-async fn startup_lock_conflict_is_written_to_application_log() {
+async fn concurrent_start_is_logged_without_a_startup_error() {
     let dir = tempfile::tempdir().unwrap();
     let lock = fs::File::create(dir.path().join("service.lock")).unwrap();
     fs2::FileExt::lock_exclusive(&lock).unwrap();
     let error = crate::serve(dir.path().into()).await.unwrap_err();
     assert_eq!(error.code, "already_running");
     let log = fs::read_to_string(app_log::path(dir.path())).unwrap();
-    assert!(log.contains(" ERROR [service/lifecycle] Startup failed | A service is already running for this data directory"));
+    assert!(
+        log.contains("[service/lifecycle] A service is already running for this data directory")
+    );
+    assert!(!log.contains("Startup failed"));
     assert!(!dir.path().join("runtime.json").exists());
 }
 
@@ -57,7 +60,12 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
     let log = Arc::new(open(dir.path()));
     let stop = tokio_util::sync::CancellationToken::new();
     let state = AppState {
-        manager: crate::TaskManager::new(store.clone(), dir.path().into(), log.clone()),
+        manager: crate::TaskManager::new(
+            store.clone(),
+            dir.path().into(),
+            log.clone(),
+            pivor_core::ServiceOrigin::Cli,
+        ),
         discovery: Arc::new(pivor_core::Discovery {
             endpoint: "http://127.0.0.1:0".into(),
             token: "service-log-test-bearer".into(),
@@ -217,7 +225,12 @@ exit 1
         .await
         .unwrap();
     let log = Arc::new(open(data));
-    let manager = crate::TaskManager::new(store, data.into(), log.clone());
+    let manager = crate::TaskManager::new(
+        store,
+        data.into(),
+        log.clone(),
+        pivor_core::ServiceOrigin::Cli,
+    );
     let mut settings = Settings::default();
     settings
         .agents

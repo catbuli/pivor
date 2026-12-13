@@ -118,7 +118,8 @@ export function canInstallMcp(client?: McpClientStatus, replace = false) {
     client.locations.target_source !== 'invalid' &&
     !!client.revision &&
     (client.state === 'ready' ||
-      (client.state === 'conflict' && replace) ||
+      ((client.state === 'conflict' || client.state === 'different_command') &&
+        replace) ||
       mcpNeedsUpdate(client))
   )
 }
@@ -177,6 +178,8 @@ export function agentCliState(agent?: CliConfig, status?: CliStatus): CliState {
 
 export function agentMcpState(client?: McpClientStatus): CliState {
   if (!client) return { label: translate('agent.mcpUnchecked'), tone: 'muted' }
+  if (client.state === 'different_command')
+    return { label: translate('mcp.commandChanged'), tone: 'warning' }
   if (client.state === 'conflict')
     return { label: translate('agent.mcpConflict'), tone: 'danger' }
   if (client.state === 'invalid')

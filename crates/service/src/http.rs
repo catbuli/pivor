@@ -233,6 +233,10 @@ fn http_rejection(status: StatusCode, code: &str, message: &'static str) -> Resp
 }
 async fn health(State(state): State<AppState>) -> Json<Health> {
     Json(Health {
+        origin: state.manager.origin(),
+        mcp_command: std::env::current_exe()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
         api_version: SERVICE_COMPAT_VERSION,
         version: env!("CARGO_PKG_VERSION").into(),
         instance_id: state.discovery.instance_id.clone(),

@@ -24,6 +24,7 @@ import type {
   DiscoverCliModelsRequest,
   CliModelCatalog,
   ExecutableCandidates,
+  ServiceStart,
   ServiceStatus,
   StopServiceRequest,
   HistoryUsage,
@@ -143,11 +144,12 @@ export const api = {
     isTauri()
       ? invoke<ServiceStatus>('get_service_status')
       : preview<ServiceStatus>('/service'),
+  takeServiceStartup: () => invoke<ServiceStart | null>('take_service_startup'),
   controlService: (
-    action: 'start' | 'stop' | 'restart',
+    action: 'start' | 'stop' | 'restart' | 'switch',
     request?: StopServiceRequest,
   ) =>
-    invoke<ServiceStatus | null>('control_service', {
+    invoke<ServiceStart | null>('control_service', {
       action,
       request: request ?? null,
     }),
@@ -375,6 +377,15 @@ function queryString(
   return `?${query}`
 }
 export function errorMessage(error: unknown) {
+  if (typeof error === 'object' && error && 'code' in error) {
+    if (error.code === 'service_version_mismatch')
+      return translate('service.switchRequired')
+    if (
+      error.code === 'instance_mismatch' ||
+      error.code === 'service_tasks_changed'
+    )
+      return translate('service.reviewAgain')
+  }
   if (error instanceof Error) return error.message
   if (typeof error === 'object' && error && 'message' in error)
     return String(error.message)

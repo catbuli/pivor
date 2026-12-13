@@ -265,6 +265,13 @@ pub fn load_mcp_config(
     Ok((effective, shared))
 }
 
+pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {
+    let doc: Value = serde_json::from_slice(bytes).ok()?;
+    doc["mcp"]["servers"]["pivor"]["command"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub fn merge_mcp_config(
     bytes: &[u8],
     server: &Value,

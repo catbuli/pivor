@@ -69,7 +69,7 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 
 在这些客户端中调用 Pivor，可将任务派发给上表中的任意可用 CLI。
 
-升级后请重新加载 MCP 连接。打开桌面端或重连 stdio MCP 会自动替换已核实的空闲旧后台（兼容版本 2）。如果旧后台仍有任务，请等任务结束后再连接。
+升级后请重新加载 MCP 连接。如果新版本无法核实原服务或不支持其停服协议，请等任务结束，在原终端停止服务或使用与原服务匹配的 `pivor stop`。
 
 默认 stdio 接入无需手动填写令牌。自行接入 HTTP `/mcp` 时，请使用本机 `runtime.json` 的 `mcp_token` 作为 Bearer 令牌。管理接口 `/api/v1` 使用独立的 `token`，请勿将它提供给 MCP 客户端。
 
@@ -115,7 +115,13 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 
 打开 Pivor，在侧栏的 **「本机 CLI」** 下选择你平时用来聊天的客户端，在 **「MCP 接入」** 中点击 **「安装 MCP」**。
 
-也可以用命令行接入。如果只安装了桌面应用，以下命令中的 `pivor` 可替换为 `/Applications/Pivor.app/Contents/MacOS/pivor`。
+桌面端和 CLI 默认共用设置、任务历史和审批。每个数据目录只运行一个后台。`pivor paths` 可以查看当前目录。要使用独立环境，可设置 `PIVOR_DATA_DIR`，或为 CLI 指定 `--data-dir <目录>`。已经安装的 MCP 配置会继续使用安装时的目录。
+
+- 启动桌面或运行 `pivor serve` 时，已有同版本后台会提示来源并复用。第二次执行 `serve` 会返回，不占用另一个终端。版本不同时，两端都先显示版本、来源和受影响的任务。确认切换会取消列出的活动任务并从当前端启动新版本。取消或在非交互环境中执行时，原服务保持运行。桌面可在设置的「服务与连接」中重新发起切换。
+- 打开桌面应用时，没有后台就启动内置版本。关窗会隐藏到托盘。退出最后一个桌面应用后，桌面管理的后台会等已接收的任务结束再停止。
+- 只用 CLI 时，先在一个终端运行 `pivor serve`，保持该终端打开，另开终端执行下面的接入命令。用 `pivor stop` 在空闲时停止，或在原终端按 `Ctrl+C` 停服并取消活动任务。桌面端退出或更新都不会停止 CLI 启动的服务。
+
+如果只安装了桌面应用，以下命令中的 `pivor` 可替换为 `/Applications/Pivor.app/Contents/MacOS/pivor`。
 
 ```sh
 pivor connect --scan              # 只读扫描本机支持的客户端
@@ -125,6 +131,8 @@ pivor connect --client codex --check
 ```
 
 安装完成后，在目标客户端中**重新加载 MCP 或新建聊天**即可生效。
+
+一键安装和桌面手动配置使用运行中后台的 `pivor` 绝对路径和数据目录。切换服务不会改写已有配置。只要原程序仍可运行且协议兼容，`pivor mcp` 会通过同一目录的 `runtime.json` 找到新后台。扫描发现仅程序路径不同时，会列出两条路径供核对。原程序已删除或不兼容时，可在桌面确认替换，或核对 `pivor connect --scan` 后运行 `pivor connect --client codex --replace`，再重新加载 MCP。
 
 #### 核对执行入口和接入位置
 
@@ -212,6 +220,8 @@ pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
 ### 常用 CLI 命令
 
 ```sh
+pivor serve                                           # 在当前终端运行后台
+pivor paths                                           # 查看数据目录、可执行文件和兼容版本
 pivor doctor                                          # 检查后台连接与各 CLI 状态
 pivor sessions --cwd /abs/path --agent codex          # 检索历史会话
 pivor session <会话ID> --limit 20                     # 查看会话回合摘要
@@ -220,7 +230,7 @@ pivor stop                                            # 后台空闲时停止
 pivor stop --cancel-active                            # 取消当前后台的活动任务并停止
 ```
 
-如需手动配置 stdio MCP 客户端，将 `command` 设为 `pivor` 的绝对路径，`args` 设为 `["mcp"]`（后台未运行时会自动拉起）。
+如需手动配置 stdio MCP 客户端，将 `command` 设为 `pivor` 的绝对路径，`args` 设为 `["mcp"]`。`pivor mcp`、`connect`、`doctor` 和 `mcp-check` 只连接已有服务。如果后台未运行，先打开桌面应用或运行 `pivor serve`，再重新连接。
 
 ---
 
@@ -239,7 +249,9 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-`pnpm run dev` 会同时启动 Rust 后台、Vite 前端与 Tauri 桌面（`Ctrl+C` 一并退出）。
+`pnpm run dev` 并行启动 Vite 和编译 CLI，编译完成后启动 Tauri。开发桌面与安装版使用相同的服务管理规则。前端支持热更新。仅用浏览器预览时，分别运行 `pnpm run service` 和 `pnpm run web`。
+
+已运行的服务保留原来的代码。修改后端后，运行 `cargo build --locked -p pivor-cli`，再从桌面服务页重启桌面管理的后台。CLI 管理的后台请在原终端停止后重新运行 `pnpm run service`。
 
 ### 本地打包与安装（macOS）
 

@@ -96,6 +96,7 @@ async fn stored_output_preserves_long_protocol_lines_and_utf8_page_boundaries() 
             .unwrap(),
         dir.path().to_owned(),
         Arc::new(ServiceLog::new(dir.path().to_path_buf())),
+        pivor_core::ServiceOrigin::Cli,
     );
     let answer = "€✓🙂\n".repeat(16_000);
     let line = serde_json::to_vec(&serde_json::json!({

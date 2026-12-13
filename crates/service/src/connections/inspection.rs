@@ -7,6 +7,21 @@ use pivor_core::*;
 use std::path::PathBuf;
 
 impl Connections {
+    fn other_command(&self, id: CliId, bytes: &[u8]) -> Option<String> {
+        let command = adapters::configured_mcp_command(id, bytes)?;
+        let path = std::path::Path::new(&command);
+        if !crate::executables::locations::representable(path) || path == self.executable {
+            return None;
+        }
+        let mut expected = self.server(id);
+        expected["command"] = serde_json::json!(command);
+        matches!(
+            adapters::merge_mcp_config(id, bytes, &expected, false),
+            Ok((_, false))
+        )
+        .then_some(command)
+    }
+
     fn mcp_check_item(&self, id: CliId) -> McpCheckItem {
         let path = self.path(id);
         let mut item = McpCheckItem {
@@ -167,6 +182,8 @@ impl Connections {
             detected,
             executable: executable.map(|path| path.to_string_lossy().into_owned()),
             config_path: String::new(),
+            mcp_command: self.executable.to_str().map(str::to_owned),
+            other_mcp_command: None,
             locations: Some(target.locations.clone()),
             revision: String::new(),
             state: "missing".into(),
@@ -232,6 +249,21 @@ impl Connections {
                             status.state = "installed".into();
                             status.detail = "Configuration is installed. Update the connection to identify which client connects".into();
                             status.config_key = Some(server_key(&self.legacy_server()));
+                            return status;
+                        }
+                        if error.code == "mcp_conflict"
+                            && let Some(command) =
+                                self.other_command(config.id, &snapshot.effective)
+                        {
+                            status.state = "different_command".into();
+                            status.detail = "Only the MCP executable path differs. The previous path is unverified and stays unchanged when switching services".into();
+                            status.other_mcp_command = Some(command);
+                            if let Some(item) =
+                                status.items.iter_mut().find(|item| item.id == "mcp_config")
+                            {
+                                item.state = McpCheckItemState::Outdated;
+                                item.detail = status.detail.clone();
+                            }
                             return status;
                         }
                         status.state = if error.code == "mcp_conflict" {

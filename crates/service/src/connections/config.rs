@@ -193,6 +193,8 @@ impl Connections {
         } = self.load_config(id)?;
         let mut digest = DefaultHasher::new();
         id.hash(&mut digest);
+        self.executable.hash(&mut digest);
+        self.data_dir.hash(&mut digest);
         target.path.as_os_str().hash(&mut digest);
         target.locations.hash(&mut digest);
         if self.environment.isolated_home.is_none() {

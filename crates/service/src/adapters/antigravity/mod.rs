@@ -263,6 +263,13 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
     Vec::new()
 }
 
+pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {
+    let doc: Value = serde_json::from_slice(bytes).ok()?;
+    doc["mcpServers"]["mcp"]["command"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub fn merge_mcp_config(
     bytes: &[u8],
     server: &Value,

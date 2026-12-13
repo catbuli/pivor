@@ -14,6 +14,7 @@ import { ToastViewport } from '@/components/shared/toast-viewport'
 import { UpdateDialog } from '@/components/update-dialog'
 import { AgentSettings } from '@/components/agent-settings'
 import { Dashboard } from '@/components/dashboard'
+import { useServiceStartup } from '@/components/service-startup'
 import { SettingsView, type SettingsTab } from '@/components/settings-view'
 import {
   TaskActivity,
@@ -89,6 +90,10 @@ export function App() {
     save,
     revert,
   } = useServiceSettings()
+  const startup = useServiceStartup(() => {
+    void connections.scan(false, false)
+    setActivityRefreshKey((key) => key + 1)
+  })
   const saveBar = useAnimatedPresence<HTMLElement>(dirty)
   const taskActivity = useRef<TaskActivityHandle>(null)
   const detectedIds = detectedCliIds(snapshot?.agents, connections.clients)
@@ -474,6 +479,7 @@ export function App() {
                 <SettingsView
                   tab={settingsTab}
                   onTabChange={setSettingsTab}
+                  onStart={startup.start}
                   snapshot={snapshot}
                   settings={form}
                   disabled={disabled}
@@ -525,6 +531,7 @@ export function App() {
           </ScrollArea>
         )}
         <div className="relative shrink-0">
+          {startup.dialog}
           <ToastViewport />
           {saveBar.mounted && (
             <footer

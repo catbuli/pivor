@@ -43,6 +43,7 @@ struct Active {
 }
 
 struct Inner {
+    origin: ServiceOrigin,
     store: Store,
     log: Arc<ServiceLog>,
     data_dir: PathBuf,
@@ -62,8 +63,14 @@ struct Inner {
 pub struct TaskManager(Arc<Inner>);
 
 impl TaskManager {
-    pub(crate) fn new(store: Store, data_dir: PathBuf, log: Arc<ServiceLog>) -> Self {
+    pub(crate) fn new(
+        store: Store,
+        data_dir: PathBuf,
+        log: Arc<ServiceLog>,
+        origin: ServiceOrigin,
+    ) -> Self {
         Self(Arc::new(Inner {
+            origin,
             store,
             log,
             data_dir,
@@ -104,6 +111,16 @@ impl TaskManager {
 
     pub async fn record_connection(&self, event: McpConnectionEvent) -> Result<(), ApiError> {
         crate::diagnostics::record_connection(&self.0.store, event).await
+    }
+
+    pub(crate) fn origin(&self) -> ServiceOrigin {
+        self.0.origin
+    }
+
+    fn accepting_tasks(&self) -> bool {
+        !self.0.stopping.is_cancelled()
+            && (self.origin() != ServiceOrigin::Desktop
+                || matches!(pivor_client::desktop_running(&self.0.data_dir), Ok(true)))
     }
 
     pub async fn active_count(&self) -> u32 {

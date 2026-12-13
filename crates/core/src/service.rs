@@ -2,8 +2,22 @@ use crate::{CliId, TaskFailureCategory, TaskRecord, TaskState};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceOrigin {
+    #[default]
+    Unknown,
+    Cli,
+    Desktop,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Health {
+    #[serde(default)]
+    pub origin: ServiceOrigin,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub mcp_command: Option<String>,
     pub api_version: u32,
     pub version: String,
     pub instance_id: String,
@@ -115,6 +129,14 @@ impl TaskActivitySummary {
 pub struct ServiceStatus {
     pub health: Health,
     pub recent_tasks: Vec<TaskActivitySummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", content = "status", rename_all = "snake_case")]
+pub enum ServiceStart {
+    Started(ServiceStatus),
+    Reused(ServiceStatus),
+    VersionMismatch(ServiceStatus),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

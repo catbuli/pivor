@@ -56,6 +56,12 @@ pub struct McpClientStatus {
     pub config_path: String,
     #[serde(default)]
     #[ts(optional = nullable)]
+    pub mcp_command: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub other_mcp_command: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
     pub locations: Option<McpLocations>,
     pub revision: String,
     pub state: String,

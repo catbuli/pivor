@@ -67,18 +67,39 @@ struct AppState {
 }
 
 pub async fn serve(data_dir: PathBuf) -> Result<(), ApiError> {
-    let log = Arc::new(ServiceLog::new(data_dir.clone()));
-    service_log::CURRENT
-        .scope(log.clone(), serve_instance(data_dir, log))
-        .await
+    run_service(data_dir, ServiceOrigin::Cli).await
+}
+
+pub async fn serve_desktop(data_dir: PathBuf) -> Result<(), ApiError> {
+    if !matches!(pivor_client::desktop_running(&data_dir), Ok(true)) {
+        return Err(ApiError::new(
+            "desktop_unavailable",
+            "The desktop app is not running",
+        ));
+    }
+    run_service(data_dir, ServiceOrigin::Desktop).await
+}
+
+async fn run_service(data_dir: PathBuf, origin: ServiceOrigin) -> Result<(), ApiError> {
+    let mut log = ServiceLog::new(data_dir.clone());
+    log.stderr = origin == ServiceOrigin::Cli || cfg!(debug_assertions);
+    let log = Arc::new(log);
+    let shutdown = CancellationToken::new();
+    let mut service = std::pin::pin!(service_log::CURRENT.scope(
+        log.clone(),
+        serve_instance(data_dir, log, origin, shutdown.clone()),
+    ));
+    tokio::select! {
+        result = &mut service => result,
+        _ = shutdown_signal() => {
+            shutdown.cancel();
+            service.await
+        }
+    }
 }
 
 fn startup_failure(reason: &'static str, error: ApiError) -> ApiError {
-    let detail = if error.code == "already_running" {
-        reason.to_owned()
-    } else {
-        format!("{reason} | {}", error.code)
-    };
+    let detail = format!("{reason} | {}", error.code);
     record(
         ServiceLogLevel::Error,
         "service/lifecycle",
@@ -88,7 +109,12 @@ fn startup_failure(reason: &'static str, error: ApiError) -> ApiError {
     error
 }
 
-async fn serve_instance(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), ApiError> {
+async fn serve_instance(
+    data_dir: PathBuf,
+    log: Arc<ServiceLog>,
+    origin: ServiceOrigin,
+    shutdown: CancellationToken,
+) -> Result<(), ApiError> {
     let prepare_error =
         |error| startup_failure("Could not prepare the data directory", internal(error));
     pivor_client::app_log::ensure_file(&data_dir).map_err(prepare_error)?;
@@ -112,7 +138,8 @@ async fn serve_instance(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), A
     FileExt::try_lock_exclusive(&lock).map_err(|error| {
         if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
             let reason = "A service is already running for this data directory";
-            startup_failure(reason, ApiError::new("already_running", reason))
+            record(ServiceLogLevel::Info, "service/lifecycle", reason, None);
+            ApiError::new("already_running", reason)
         } else {
             startup_failure(
                 "Could not acquire the service instance lock",
@@ -120,17 +147,22 @@ async fn serve_instance(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), A
             )
         }
     })?;
-    let result = serve_locked(data_dir, log).await;
+    let result = serve_locked(data_dir, log, origin, shutdown).await;
     FileExt::unlock(&lock).map_err(internal)?;
     result
 }
 
-async fn serve_locked(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), ApiError> {
+async fn serve_locked(
+    data_dir: PathBuf,
+    log: Arc<ServiceLog>,
+    origin: ServiceOrigin,
+    stop: CancellationToken,
+) -> Result<(), ApiError> {
     let store = storage::Store::open(&data_dir.join("pivor.sqlite3"))
         .await
         .map_err(|error| startup_failure("Could not open the task database", error))?;
     files::clear_runtime_files(&data_dir);
-    let manager = TaskManager::new(store.clone(), data_dir.clone(), log.clone());
+    let manager = TaskManager::new(store.clone(), data_dir.clone(), log.clone(), origin);
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|error| startup_failure("Could not bind the local listener", internal(error)))?;
@@ -152,7 +184,6 @@ async fn serve_locked(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), Api
         pid: std::process::id(),
         api_version: SERVICE_COMPAT_VERSION,
     });
-    let stop = CancellationToken::new();
     let state = AppState {
         manager: manager.clone(),
         discovery: discovery.clone(),
@@ -191,10 +222,17 @@ async fn serve_locked(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), Api
             }
         }
     }));
-    let result = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
-        tokio::select! { _ = stop.cancelled() => {}, _ = shutdown_signal() => { stop.cancel(); } }
-        manager.shutdown().await;
-    }).await.map_err(internal);
+    let data_dir_for_shutdown = data_dir.clone();
+    let result = axum::serve(listener, router(state))
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = stop.cancelled() => {},
+                _ = wait_for_desktop_exit(&data_dir_for_shutdown, &manager), if origin == ServiceOrigin::Desktop => stop.cancel(),
+            }
+            manager.shutdown().await;
+        })
+        .await
+        .map_err(internal);
     maintenance_shutdown.cancel();
     let _ = maintenance.await;
     if result.is_ok() {
@@ -213,6 +251,17 @@ async fn serve_locked(data_dir: PathBuf, log: Arc<ServiceLog>) -> Result<(), Api
         let _ = std::fs::remove_file(data_dir.join("runtime.json"));
     }
     result
+}
+
+async fn wait_for_desktop_exit(data_dir: &Path, manager: &TaskManager) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if matches!(pivor_client::desktop_running(data_dir), Ok(false))
+            && manager.prepare_shutdown(Vec::new()).await.is_ok()
+        {
+            return;
+        }
+    }
 }
 
 fn write_discovery(data_dir: &Path, discovery: &Discovery) -> Result<(), ApiError> {

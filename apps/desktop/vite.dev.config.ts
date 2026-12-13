@@ -50,15 +50,18 @@ const previewHost = '127.0.0.1'
 const previewApi = '/__pivor'
 const taskStream = '/api/v1/tasks/stream'
 const logStream = '/api/v1/logs/stream'
-export default defineConfig(async () => {
+async function runtimePaths() {
   const { stdout } = await promisify(execFile)(
     'cargo',
     ['run', '--quiet', '--locked', '-p', 'pivor-cli', '--', 'paths'],
     { cwd: root },
   )
-  const paths = JSON.parse(stdout) as RuntimePaths
+  return JSON.parse(stdout) as RuntimePaths
+}
+
+export default defineConfig(() => {
   return mergeConfig(baseConfig, {
-    plugins: [localPreview(paths)],
+    plugins: [localPreview()],
     server: { host: previewHost, port: 1420, strictPort: true },
     clearScreen: false,
   })
@@ -84,7 +87,15 @@ async function readDiscovery(paths: RuntimePaths): Promise<Discovery> {
   return discovery as Discovery
 }
 
-function localPreview(paths: RuntimePaths): Plugin {
+function localPreview(): Plugin {
+  let pending: Promise<RuntimePaths> | undefined
+  function getPaths() {
+    pending ??= runtimePaths().catch((error) => {
+      pending = undefined
+      throw error
+    })
+    return pending
+  }
   return {
     name: 'pivor-local-preview',
     apply: 'serve',
@@ -179,7 +190,7 @@ function localPreview(paths: RuntimePaths): Plugin {
             url.slice(previewApi.length),
             request,
             response,
-            paths,
+            getPaths,
           )
           return
         }
@@ -190,7 +201,7 @@ function localPreview(paths: RuntimePaths): Plugin {
         const abort = new AbortController()
         response.once('close', () => abort.abort())
         try {
-          const discovery = await readDiscovery(paths)
+          const discovery = await readDiscovery(await getPaths())
           const upstream = await fetch(`${discovery.endpoint}${pathname}`, {
             headers: {
               Authorization: `Bearer ${discovery.token}`,
@@ -229,7 +240,7 @@ async function proxyPreviewApi(
   path: string,
   request: IncomingMessage,
   response: ServerResponse,
-  paths: RuntimePaths,
+  getPaths: () => Promise<RuntimePaths>,
 ) {
   response.setHeader('Content-Type', 'application/json')
   response.setHeader('Cache-Control', 'no-store')
@@ -240,6 +251,7 @@ async function proxyPreviewApi(
     return
   }
   try {
+    const paths = await getPaths()
     const discovery = await readDiscovery(paths)
     const call = async (endpoint: string, method = 'GET', body?: string) => {
       const result = await fetch(`${discovery.endpoint}/api/v1${endpoint}`, {
@@ -269,7 +281,7 @@ async function proxyPreviewApi(
           health,
           settings,
           agents,
-          cli_path: paths.cli_path,
+          cli_path: health.mcp_command ?? paths.cli_path,
         }),
       )
     } else {

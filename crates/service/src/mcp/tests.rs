@@ -85,7 +85,12 @@ printf '%s\n' '{"type":"turn.completed"}'
         .await
         .unwrap();
     let log = Arc::new(crate::service_log::ServiceLog::new(data_dir.clone()));
-    let manager = crate::TaskManager::new(store.clone(), data_dir.clone(), log.clone());
+    let manager = crate::TaskManager::new(
+        store.clone(),
+        data_dir.clone(),
+        log.clone(),
+        pivor_core::ServiceOrigin::Cli,
+    );
     let mut settings = Settings::default();
     settings.agents[0].executable = fake_codex.to_string_lossy().into_owned();
     manager.save_settings(settings).await.unwrap();

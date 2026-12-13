@@ -1,4 +1,4 @@
-use pivor_client::{ServiceClient, app_log, default_data_dir, ensure_service};
+use pivor_client::{ServiceClient, app_log, default_data_dir};
 use pivor_core::*;
 use std::{process::Stdio, time::Duration};
 
@@ -37,27 +37,8 @@ fn cli_path() -> Result<std::path::PathBuf, ApiError> {
 }
 
 async fn service_client() -> Result<ServiceClient, ApiError> {
-    let _operation = runtime::SERVICE_OPERATION.lock().await;
-    let data_dir = default_data_dir();
-    let stopped = runtime::is_stopped();
-    if cfg!(debug_assertions) || stopped {
-        ServiceClient::discover(&data_dir).await.map_err(|error| {
-            if error.code == "service_unavailable" {
-                ApiError::new(
-                    "service_unavailable",
-                    if stopped {
-                        "The service was stopped. Start it from the service settings"
-                    } else {
-                        "The service is not running. Run pnpm run service in a separate terminal"
-                    },
-                )
-            } else {
-                error
-            }
-        })
-    } else {
-        ensure_service(&data_dir, &cli_path()?).await
-    }
+    let _operation = runtime::service::SERVICE_OPERATION.lock().await;
+    ServiceClient::for_desktop(&default_data_dir()).await
 }
 
 #[tauri::command]
@@ -145,12 +126,16 @@ async fn open_external_url(url: String) -> Result<(), ApiError> {
 #[tauri::command]
 async fn snapshot() -> Result<Snapshot, ApiError> {
     let client = service_client().await?;
-    let path = cli_path()?;
+    let health = client.health().await?;
+    let cli_path = match &health.mcp_command {
+        Some(path) => path.clone(),
+        None => cli_path()?.to_string_lossy().into_owned(),
+    };
     Ok(Snapshot {
-        health: client.health().await?,
+        health,
         settings: client.settings().await?,
         agents: client.agents().await?,
-        cli_path: path.to_string_lossy().into_owned(),
+        cli_path,
     })
 }
 #[tauri::command]
@@ -332,6 +317,7 @@ pub fn run() {
             discover_agent_models,
             install_mcp,
             check_mcp,
+            runtime::take_service_startup,
             runtime::service::get_service_status,
             runtime::service::control_service,
             runtime::service::open_data_directory,

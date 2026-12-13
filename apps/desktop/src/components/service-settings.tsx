@@ -16,9 +16,9 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { api, errorMessage } from '@/api'
-import type { ServiceStatus } from '@/bindings'
-import { cliNames } from '@/lib/cli-labels'
-import { isTaskActive, taskStateName } from '@/lib/task-labels'
+import type { ServiceStart, ServiceStatus } from '@/bindings'
+import { AffectedTasks } from '@/components/service-startup'
+import { isTaskActive } from '@/lib/task-labels'
 import { duration } from '@/lib/task-progress'
 import { useNow } from '@/lib/use-now'
 import { useTaskQuery } from '@/lib/use-task-query'
@@ -31,9 +31,11 @@ type Confirmation = { action: 'stop' | 'restart'; status: ServiceStatus }
 export function ServiceSettings({
   refreshKey,
   onChanged,
+  onStart,
 }: {
   refreshKey: number
   onChanged: () => void
+  onStart: (result?: ServiceStart) => Promise<void>
 }) {
   const { t } = useI18n()
   const { value, error, loading, retry } = useTaskQuery(
@@ -58,6 +60,7 @@ export function ServiceSettings({
   }, [restoreFocus, busy, loading, confirmation])
   const online = !!value && !error
   const health = value?.health
+  const managed = health?.origin === 'desktop'
   const desktopVersion = desktop.value
   const versionMismatch =
     online && health && desktopVersion && health.version !== desktopVersion
@@ -87,7 +90,12 @@ export function ServiceSettings({
           : 'service.restarting',
     )
     try {
-      await api.controlService(
+      if (action === 'start') {
+        await onStart()
+        retry()
+        return
+      }
+      const result = await api.controlService(
         action,
         confirmation
           ? {
@@ -97,14 +105,15 @@ export function ServiceSettings({
           : undefined,
       )
       setConfirmation(null)
+      if (result && result.kind !== 'started') {
+        await onStart(result)
+        retry()
+        return
+      }
       notify({
         tone: 'success',
         message: () =>
-          action === 'stop'
-            ? t('service.stopped')
-            : action === 'restart'
-              ? t('service.restarted')
-              : t('service.started'),
+          action === 'stop' ? t('service.stopped') : t('service.restarted'),
       })
       onChanged()
       retry()
@@ -140,12 +149,24 @@ export function ServiceSettings({
         title={t('service.title')}
         headingRef={title}
         actions={
-          <StatusBadge tone={loading ? 'muted' : online ? 'success' : 'danger'}>
+          <StatusBadge
+            tone={
+              loading
+                ? 'muted'
+                : versionMismatch
+                  ? 'warning'
+                  : online
+                    ? 'success'
+                    : 'danger'
+            }
+          >
             {loading
               ? t('service.loading')
-              : online
-                ? t('service.connected')
-                : t('service.disconnected')}
+              : versionMismatch
+                ? t('service.switchPending')
+                : online
+                  ? t('service.connected')
+                  : t('service.disconnected')}
           </StatusBadge>
         }
       >
@@ -173,7 +194,15 @@ export function ServiceSettings({
                     desktop: desktopVersion,
                   })}
                 </p>
-                {restartButton}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!api.native || !!busy}
+                  onClick={() => void control('start')}
+                >
+                  {t('service.reviewSwitch')}
+                </Button>
               </AlertDescription>
             </Alert>
           )}
@@ -207,11 +236,22 @@ export function ServiceSettings({
                 },
               ]}
             />
+            {online && (
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  managed
+                    ? 'service.desktopManaged'
+                    : health?.origin === 'cli'
+                      ? 'service.cliManaged'
+                      : 'service.unknownOrigin',
+                )}
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
               <div className="flex flex-wrap items-center gap-2">
-                {online ? (
+                {online && managed && !versionMismatch ? (
                   <>
-                    {!versionMismatch && restartButton}
+                    {restartButton}
                     <Button
                       type="button"
                       size="sm"
@@ -226,7 +266,7 @@ export function ServiceSettings({
                       {t('service.stop')}
                     </Button>
                   </>
-                ) : (
+                ) : !online ? (
                   <Button
                     type="button"
                     size="sm"
@@ -237,7 +277,7 @@ export function ServiceSettings({
                     <Play />
                     {t('service.start')}
                   </Button>
-                )}
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -314,26 +354,7 @@ export function ServiceSettings({
           if (confirmation) void control(confirmation.action)
         }}
       >
-        {!!active.length && (
-          <ul className="max-h-44 divide-y divide-border overflow-y-auto rounded-lg border border-border text-xs">
-            {active.map((task) => (
-              <li key={task.id} className="space-y-1 px-3 py-2">
-                <p className="font-medium">
-                  {cliNames[task.cli_id]} - {taskStateName(task.state)}
-                </p>
-                <p className="wrap-anywhere select-text">
-                  {task.prompt_preview}
-                </p>
-                <code className="block wrap-anywhere font-mono text-muted-foreground">
-                  {task.id}
-                </code>
-              </li>
-            ))}
-          </ul>
-        )}
-        {active.some((task) => task.cli_id === 'hermes') && (
-          <p className="text-xs text-warning">{t('service.verifyHermes')}</p>
-        )}
+        <AffectedTasks active={active} />
       </ConfirmDialog>
     </div>
   )

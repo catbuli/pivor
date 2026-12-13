@@ -153,6 +153,8 @@ export type McpClientStatus = {
   detected: boolean
   executable: string | null
   config_path: string
+  mcp_command?: string | null
+  other_mcp_command?: string | null
   locations?: McpLocations | null
   revision: string
   state: string
@@ -495,7 +497,11 @@ export type TaskQuery = {
 
 export type WaitTaskRequest = { task_id: string; timeout_secs: number | null }
 
+export type ServiceOrigin = 'unknown' | 'cli' | 'desktop'
+
 export type Health = {
+  origin: ServiceOrigin
+  mcp_command?: string | null
   api_version: number
   version: string
   instance_id: string
@@ -558,6 +564,11 @@ export type ServiceStatus = {
   health: Health
   recent_tasks: Array<TaskActivitySummary>
 }
+
+export type ServiceStart =
+  | { kind: 'started'; status: ServiceStatus }
+  | { kind: 'reused'; status: ServiceStatus }
+  | { kind: 'version_mismatch'; status: ServiceStatus }
 
 export type StopServiceRequest = {
   instance_id: string

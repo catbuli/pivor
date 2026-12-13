@@ -93,7 +93,7 @@ fn lock(data_dir: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn private_file(path: &Path) -> io::Result<File> {
+pub(super) fn private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).read(true).append(true);
     #[cfg(unix)]

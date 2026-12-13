@@ -392,6 +392,13 @@ pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
     )]
 }
 
+pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {
+    let doc: Value = serde_json::from_slice(bytes).ok()?;
+    doc["mcpServers"]["pivor"]["command"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub fn merge_mcp_config(
     bytes: &[u8],
     server: &Value,

@@ -195,6 +195,49 @@ async fn service_lock_shutdown_and_restart_preserve_records() {
 }
 
 #[tokio::test]
+async fn desktop_exit_finishes_accepted_tasks_before_stopping() {
+    let harness = Harness::new().await;
+    let data = harness.dir.path().join("data");
+    let request = harness.request("mcp-progress");
+    let after_reopen = harness.request("progress");
+    harness.client.shutdown().await.unwrap();
+    harness.server.await.unwrap().unwrap();
+    let session = pivor_client::desktop_session(&data).unwrap();
+    let server = tokio::spawn(pivor_service::serve_desktop(data.clone()));
+    let client = connect(&data).await;
+    let task = client.start(&request).await.unwrap();
+    wait_until_running(&client, &task.id).await;
+    assert_eq!(
+        pivor_client::stop_desktop_service_for_update(&data, false)
+            .await
+            .unwrap_err()
+            .code,
+        "active_tasks_running"
+    );
+    drop(session);
+    assert_eq!(
+        client.start(&request).await.unwrap_err().code,
+        "service_stopping"
+    );
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    let reopened = pivor_client::desktop_session(&data).unwrap();
+    let next = client.start(&after_reopen).await.unwrap();
+    drop(reopened);
+    tokio::time::timeout(Duration::from_secs(8), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    for id in [&task.id, &next.id] {
+        assert_eq!(client.task(id).await.unwrap().state, TaskState::Succeeded);
+    }
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn service_controls_require_current_instance_and_active_task_confirmation() {
     let harness = Harness::new().await;
     let data = harness.dir.path().join("data");

@@ -69,7 +69,7 @@ Under Local CLIs, select the **CLI that will run the task**, enable **Request ap
 
 Use Pivor from these clients to dispatch tasks to any available CLI in the table above.
 
-Reload your MCP connection after upgrading. Opening Pivor desktop or reconnecting stdio MCP automatically replaces a verified idle service on compatibility version 2. If tasks are still running, let them finish before reconnecting.
+Reload MCP after upgrading. If the new version cannot verify the running service or use its shutdown protocol, let tasks finish and stop the service in its original terminal or use a matching version of `pivor stop`.
 
 Default stdio connections require no manual token setup. For manual HTTP connections to `/mcp`, use `mcp_token` from the local `runtime.json` as the bearer token. Keep the separate `token` for the management API at `/api/v1` private.
 
@@ -115,7 +115,13 @@ Install the Agent CLI you want to run tasks with. Sign in or configure an API ke
 
 Open Pivor and select the client you use for chat under **Local CLIs** in the sidebar. Under **MCP Connection**, click **Install MCP**.
 
-You can also connect from the command line. If you installed only the desktop app, replace `pivor` in the commands below with `/Applications/Pivor.app/Contents/MacOS/pivor`.
+The desktop app and CLI share settings, task history and approvals by default. Each data directory has one service. Run `pivor paths` to see the directory. For an isolated environment, set `PIVOR_DATA_DIR` or pass `--data-dir <directory>` to the CLI. Installed MCP configurations keep using their original directory.
+
+- On startup, the app and `pivor serve` report the origin of a running service and reuse it when versions match. A second `serve` returns immediately. When versions differ, both show the versions, origin and affected tasks. Confirming cancels the listed active tasks and starts the requested version. Declining or running without an interactive terminal leaves the existing service in place. You can review the switch again in the desktop service settings.
+- The desktop app starts its bundled version if no service is running. Closing the window hides it in the tray. When the last app quits, a desktop-managed service finishes accepted tasks before stopping.
+- For CLI-only use, run `pivor serve` in one terminal and leave it open. Run the commands below in another terminal. Use `pivor stop` to stop an idle service, or press `Ctrl+C` in the original terminal to cancel active tasks and stop. Quitting or updating the desktop app leaves CLI services running.
+
+If you installed only the desktop app, replace `pivor` in the commands below with `/Applications/Pivor.app/Contents/MacOS/pivor`.
 
 ```sh
 pivor connect --scan              # Read-only scan of supported local clients
@@ -125,6 +131,8 @@ pivor connect --client codex --check
 ```
 
 Reload MCP or start a new chat in the target client to activate the tools.
+
+The installer and the manual configuration shown in the app use the running service’s absolute `pivor` path and data directory. Switching services leaves existing client files unchanged. As long as the original executable still runs and the protocol is compatible, `pivor mcp` finds the new service through `runtime.json` in that directory. If only the executable path differs, a scan shows both paths. If the original executable is gone or incompatible, confirm replacement in the app or review `pivor connect --scan` and run `pivor connect --client codex --replace`. Then reload MCP.
 
 #### Check the executable and connection files
 
@@ -211,6 +219,8 @@ The lead agent uses `session_get` to verify that the latest turn has finished, t
 ### Common CLI Commands
 
 ```sh
+pivor serve                                           # Run the service in this terminal
+pivor paths                                           # Show data directory, executable and API compatibility version
 pivor doctor                                          # Check service health and detected CLIs
 pivor sessions --cwd /abs/path --agent codex          # Search past sessions
 pivor session <session-id> --limit 20                 # Show session turn summaries
@@ -219,7 +229,7 @@ pivor stop                                            # Stop the service when id
 pivor stop --cancel-active                            # Cancel active tasks and stop the current service
 ```
 
-For manual stdio MCP configuration, set `command` to the absolute path of `pivor` and `args` to `["mcp"]`. The bridge starts the background service automatically when needed.
+For manual stdio MCP configuration, set `command` to the absolute path of `pivor` and `args` to `["mcp"]`. `pivor mcp`, `connect`, `doctor` and `mcp-check` only connect to a running service. If it is offline, open the app or run `pivor serve`, then reconnect.
 
 ---
 
@@ -238,7 +248,9 @@ pnpm install --frozen-lockfile
 pnpm run dev
 ```
 
-`pnpm run dev` starts the Rust background service, Vite frontend, and Tauri desktop app together (`Ctrl+C` stops all three).
+`pnpm run dev` starts Vite while building the CLI, then launches Tauri when the CLI is ready. Development and installed apps manage the service the same way. Frontend hot reload stays enabled. For browser preview alone, run `pnpm run service` and `pnpm run web` in separate terminals.
+
+A running service keeps its original build. After backend changes, run `cargo build --locked -p pivor-cli`, then restart a desktop-managed service from the service settings. For a CLI service, stop it in its terminal and run `pnpm run service` again.
 
 ### Bundle & Install Locally (macOS)
 

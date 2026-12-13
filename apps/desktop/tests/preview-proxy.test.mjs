@@ -51,6 +51,8 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
         headers: { 'Content-Type': 'text/event-stream' },
       })
     }
+    if (_url.endsWith('/health'))
+      return Response.json({ mcp_command: '/fixture/standalone/pivor' })
     return Response.json({ ok: true })
   })
   const root = resolve(import.meta.dirname, '..')
@@ -168,7 +170,7 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
       })
       assert.equal(response.status, 200)
       const snapshot = JSON.parse(response.body)
-      assert.equal(snapshot.cli_path, paths.cli_path)
+      assert.equal(snapshot.cli_path, '/fixture/standalone/pivor')
       assert.equal(Object.hasOwn(snapshot, 'tasks'), false)
       assert.deepEqual(
         upstream.mock.calls

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Tabs } from 'radix-ui'
 import { HardDrive, Info, Server, Settings2, Braces } from 'lucide-react'
 import type { Snapshot } from '@/api'
-import type { Settings } from '@/bindings'
+import type { ServiceStart, Settings } from '@/bindings'
 import { ServiceSettings } from '@/components/service-settings'
 import { AboutSettings } from '@/components/about-settings'
 import { PreferenceSettings } from '@/components/preference-settings'
@@ -34,6 +34,7 @@ export function SettingsView({
   onTabChange,
   onChange,
   onChanged,
+  onStart,
 }: {
   tab: SettingsTab
   snapshot: Snapshot | null
@@ -45,6 +46,7 @@ export function SettingsView({
   onTabChange: (tab: SettingsTab) => void
   onChange: (patch: Partial<Settings>) => void
   onChanged: () => void
+  onStart: (result?: ServiceStart) => Promise<void>
 }) {
   const { t } = useI18n()
   const updateState = useClientUpdates()
@@ -117,8 +119,12 @@ export function SettingsView({
         )}
       </Tabs.Content>
       <Tabs.Content value="service" className="space-y-6">
-        <ServiceSettings refreshKey={refreshKey} onChanged={onChanged} />
-        {snapshot && (
+        <ServiceSettings
+          refreshKey={refreshKey}
+          onChanged={onChanged}
+          onStart={onStart}
+        />
+        {snapshot && !disabled && (
           <Section
             icon={Braces}
             title={t('settings.mcpConfiguration')}

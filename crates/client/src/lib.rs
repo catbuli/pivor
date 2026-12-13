@@ -39,27 +39,44 @@ pub fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".pivor"))
 }
 
-pub async fn ensure_service(data_dir: &Path, executable: &Path) -> Result<ServiceClient, ApiError> {
-    match ServiceClient::discover(data_dir).await {
-        Ok(client) => return Ok(client),
-        Err(error) if error.code == "service_unavailable" => {}
-        Err(error) if error.code == "incompatible_service" => {
-            match stop_for_upgrade(data_dir).await {
-                Ok(()) => {}
-                Err(e) if e.code == "service_unavailable" => {}
-                Err(e) => return Err(e),
-            }
+pub fn desktop_session(data_dir: &Path) -> std::io::Result<std::fs::File> {
+    app_log::ensure_file(data_dir)?;
+    let file = app_log::private_file(&data_dir.join("desktop.lock"))?;
+    fs2::FileExt::lock_shared(&file)?;
+    Ok(file)
+}
+
+pub fn desktop_running(data_dir: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_dir.join("desktop.lock"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => Ok(false),
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+            Ok(true)
         }
-        Err(error) => {
-            let _ = app_log::append(
-                data_dir,
-                ServiceLogLevel::Error,
-                "client/runtime",
-                "Could not connect to the existing service",
-                None,
-            );
-            return Err(error);
-        }
+        Err(error) => Err(error),
+    }
+}
+
+pub async fn start_desktop_service(
+    data_dir: &Path,
+    executable: &Path,
+) -> Result<ServiceStart, ApiError> {
+    if !matches!(desktop_running(data_dir), Ok(true)) {
+        return Err(ApiError::new(
+            "startup_failed",
+            "A desktop session is required to start the desktop service",
+        ));
+    }
+    if let Some(existing) = inspect_service_start(data_dir).await? {
+        return Ok(existing);
     }
     let _ = app_log::append(
         data_dir,
@@ -77,57 +94,152 @@ pub async fn ensure_service(data_dir: &Path, executable: &Path) -> Result<Servic
             Some("startup_failed"),
         );
     })?;
+    let child_pid = child.id();
     reap_detached_service_process(child);
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
+    let result = wait_for_service_start(data_dir, Some(child_pid)).await;
+    let (level, message) = if result.is_ok() {
+        (ServiceLogLevel::Info, "Background service ready")
+    } else {
+        (ServiceLogLevel::Error, "Background service startup failed")
+    };
+    let _ = app_log::append(
+        data_dir,
+        level,
+        "client/runtime",
+        message,
+        result.as_ref().err().map(|error| error.code.as_str()),
+    );
+    result
+}
+
+pub async fn wait_for_service_start(
+    data_dir: &Path,
+    child_pid: Option<u32>,
+) -> Result<ServiceStart, ApiError> {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            if let Ok(client) = ServiceClient::discover(data_dir).await {
-                return client;
+            match inspect_service_start(data_dir).await {
+                Ok(Some(ServiceStart::Reused(status))) if child_pid.is_some() => {
+                    let discovery = ServiceClient::read_discovery(data_dir).await?;
+                    if discovery.instance_id != status.health.instance_id {
+                        continue;
+                    }
+                    return Ok(if Some(discovery.pid) == child_pid {
+                        ServiceStart::Started(status)
+                    } else {
+                        ServiceStart::Reused(status)
+                    });
+                }
+                Ok(Some(other)) => return Ok(other),
+                Ok(None) => continue,
+                Err(error) => return Err(error),
             }
         }
     })
-    .await;
-    match result {
-        Ok(client) => {
-            let _ = app_log::append(
-                data_dir,
-                ServiceLogLevel::Info,
-                "client/runtime",
-                "Background service ready",
-                None,
-            );
-            Ok(client)
-        }
-        Err(_) => {
-            let _ = app_log::append(
-                data_dir,
-                ServiceLogLevel::Error,
-                "client/runtime",
-                "Timed out starting the background service",
-                Some("startup_timeout"),
-            );
-            Err(ApiError::new(
-                "startup_failed",
-                "Timed out starting the background service. Check pivor.log or service.stderr.log in the data directory",
-            ))
-        }
-    }
+    .await.map_err(|_| ApiError::new(
+        "startup_failed",
+        "Timed out starting the background service. Check pivor.log or service.stderr.log in the data directory",
+    ))?
 }
 
 const LEGACY_STOP_COMPAT_VERSION: u32 = 2;
 
-async fn stop_for_upgrade(data_dir: &Path) -> Result<(), ApiError> {
+pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStart>, ApiError> {
+    let found = match ServiceClient::read_local_discovery(data_dir).await {
+        Ok(discovery) => discovery,
+        Err(error) if error.code == "service_unavailable" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !matches!(
+        found.api_version,
+        SERVICE_COMPAT_VERSION | LEGACY_STOP_COMPAT_VERSION
+    ) {
+        return Err(incompatible_service());
+    }
+    let client = ServiceClient::new(data_dir, found.clone())?;
+    let health = match client.verify_discovery(&found).await {
+        Ok(health) => health,
+        Err(error) if error.code == "service_unavailable" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let status = if found.api_version == LEGACY_STOP_COMPAT_VERSION {
+        if health.active_tasks != 0 {
+            return Err(legacy_tasks_running());
+        }
+        ServiceStatus {
+            health,
+            recent_tasks: Vec::new(),
+        }
+    } else {
+        let status = client.service_status().await?;
+        if status.health.instance_id != found.instance_id || status.health.version != health.version
+        {
+            return Err(instance_changed());
+        }
+        status
+    };
+    Ok(Some(if same_version(&status.health) {
+        ServiceStart::Reused(status)
+    } else {
+        ServiceStart::VersionMismatch(status)
+    }))
+}
+
+fn same_version(health: &Health) -> bool {
+    health.api_version == SERVICE_COMPAT_VERSION && health.version == env!("CARGO_PKG_VERSION")
+}
+
+fn instance_changed() -> ApiError {
+    ApiError::new(
+        "instance_mismatch",
+        "The service changed. Review and confirm again",
+    )
+}
+
+fn legacy_tasks_running() -> ApiError {
+    ApiError::new(
+        "active_tasks_running",
+        "The previous service still has active tasks. Let them finish, then retry",
+    )
+}
+
+pub async fn stop_for_switch(
+    data_dir: &Path,
+    request: &StopServiceRequest,
+) -> Result<(), ApiError> {
+    let discovery = ServiceClient::read_local_discovery(data_dir).await?;
+    if discovery.instance_id != request.instance_id {
+        return Err(instance_changed());
+    }
+    if discovery.api_version == LEGACY_STOP_COMPAT_VERSION {
+        return stop_for_upgrade(data_dir, Some(request)).await;
+    }
+    let (client, health) = ServiceClient::discover_with_health(data_dir).await?;
+    if health.instance_id != request.instance_id || same_version(&health) {
+        return Err(instance_changed());
+    }
+    client.stop_service(request).await?;
+    wait_for_service_stop(data_dir, &request.instance_id).await
+}
+
+async fn stop_for_upgrade(
+    data_dir: &Path,
+    confirmed: Option<&StopServiceRequest>,
+) -> Result<(), ApiError> {
     let discovery = ServiceClient::read_local_discovery(data_dir).await?;
     if discovery.api_version != LEGACY_STOP_COMPAT_VERSION {
         return Err(incompatible_service());
     }
     let client = ServiceClient::new(data_dir, discovery.clone())?;
     let health = client.verify_discovery(&discovery).await?;
+    if confirmed.is_some_and(|request| {
+        request.instance_id != health.instance_id || !request.active_task_ids.is_empty()
+    }) {
+        return Err(instance_changed());
+    }
     if health.active_tasks != 0 {
-        return Err(ApiError::new(
-            "active_tasks_running",
-            "The previous service still has active tasks. Let them finish, then reconnect to upgrade",
-        ));
+        return Err(legacy_tasks_running());
     }
     let request = StopServiceRequest {
         instance_id: health.instance_id.clone(),
@@ -143,20 +255,52 @@ async fn stop_for_upgrade(data_dir: &Path) -> Result<(), ApiError> {
     wait_for_service_stop(data_dir, &health.instance_id).await
 }
 
+pub async fn stop_desktop_service_for_update(
+    data_dir: &Path,
+    cancel_active: bool,
+) -> Result<(), ApiError> {
+    let (client, health) = match ServiceClient::discover_with_health(data_dir).await {
+        Ok(pair) => pair,
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "service_unavailable" | "incompatible_service"
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    if health.origin != ServiceOrigin::Desktop || !same_version(&health) {
+        return Ok(());
+    }
+    let instance_id = client.stop_verified(health, cancel_active).await?;
+    wait_for_service_stop(data_dir, &instance_id).await
+}
+
 pub async fn stop_running_service(data_dir: &Path, cancel_active: bool) -> Result<(), ApiError> {
-    let client = match ServiceClient::discover(data_dir).await {
-        Ok(client) => client,
-        Err(e) if e.code == "incompatible_service" => return stop_for_upgrade(data_dir).await,
+    let (client, health) = match ServiceClient::discover_with_health(data_dir).await {
+        Ok(pair) => pair,
+        Err(e) if e.code == "incompatible_service" => {
+            return stop_for_upgrade(data_dir, None).await;
+        }
         Err(e) => return Err(e),
     };
-    let instance_id = client.stop_current(cancel_active).await?;
+    let instance_id = client.stop_verified(health, cancel_active).await?;
     wait_for_service_stop(data_dir, &instance_id).await
+}
+
+fn version_mismatch() -> ApiError {
+    ApiError::new(
+        "service_version_mismatch",
+        "The service version differs. Review the running service in Settings before switching",
+    )
 }
 
 fn incompatible_service() -> ApiError {
     ApiError::new(
         "incompatible_service",
-        "Incompatible local service address or version. Use a matching Pivor client",
+        "Incompatible local service address or version. After tasks finish, stop it using a matching Pivor CLI and start the current version",
     )
 }
 
@@ -183,13 +327,17 @@ fn spawn_service(data_dir: &Path, executable: &Path) -> Result<std::process::Chi
     command
         .env_remove("PIVOR_PARENT_TASK_ID")
         .env_remove("PIVOR_MCP_DIAGNOSTIC")
-        .env("PIVOR_SERVICE_DETACHED", "1")
         .arg("--data-dir")
         .arg(data_dir)
         .arg("serve")
+        .arg("--desktop")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(log);
+        .stderr(if cfg!(debug_assertions) {
+            std::process::Stdio::inherit()
+        } else {
+            std::process::Stdio::from(log)
+        });
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -226,14 +374,30 @@ pub struct ServiceClient {
     http: reqwest::Client,
     data_dir: PathBuf,
     discovery: Arc<Mutex<Discovery>>,
+    require_same_version: bool,
 }
 
 impl ServiceClient {
+    pub async fn for_desktop(data_dir: &Path) -> Result<Self, ApiError> {
+        let (mut client, health) = Self::discover_with_health(data_dir).await?;
+        if !same_version(&health) {
+            return Err(version_mismatch());
+        }
+        client.require_same_version = true;
+        Ok(client)
+    }
+
     pub async fn discover(data_dir: &Path) -> Result<Self, ApiError> {
+        Self::discover_with_health(data_dir)
+            .await
+            .map(|(client, _)| client)
+    }
+
+    pub async fn discover_with_health(data_dir: &Path) -> Result<(Self, Health), ApiError> {
         let discovery = Self::read_discovery(data_dir).await?;
         let client = Self::new(data_dir, discovery.clone())?;
-        client.verify_discovery(&discovery).await?;
-        Ok(client)
+        let health = client.verify_discovery(&discovery).await?;
+        Ok((client, health))
     }
 
     fn new(data_dir: &Path, discovery: Discovery) -> Result<Self, ApiError> {
@@ -246,6 +410,7 @@ impl ServiceClient {
                 .map_err(|e| ApiError::new("client_error", e.to_string()))?,
             data_dir: data_dir.to_path_buf(),
             discovery: Arc::new(Mutex::new(discovery)),
+            require_same_version: false,
         })
     }
 
@@ -263,7 +428,7 @@ impl ServiceClient {
             .map_err(|_| {
                 ApiError::new(
                     "service_unavailable",
-                    "Start the Pivor service before connecting",
+                    "Pivor is offline. Open Pivor desktop or run `pivor serve` for this data directory, then reconnect",
                 )
             })?;
         let discovery: Discovery = serde_json::from_slice(&bytes).map_err(|_| {
@@ -316,7 +481,10 @@ impl ServiceClient {
             || discovery.token != current.token
             || discovery.instance_id != current.instance_id
         {
-            self.verify_discovery(&discovery).await?;
+            let health = self.verify_discovery(&discovery).await?;
+            if self.require_same_version && !same_version(&health) {
+                return Err(version_mismatch());
+            }
             *current = discovery;
         }
         Ok(current.clone())
@@ -354,7 +522,7 @@ impl ServiceClient {
         let response = request.send().await.map_err(|_| {
             ApiError::new(
                 "service_unavailable",
-                "Could not connect to the background service. Check its status",
+                "Could not connect to the Pivor service. Open Pivor desktop or run `pivor serve` for this data directory, then reconnect",
             )
         })?;
         if !response.status().is_success() {
@@ -582,8 +750,7 @@ impl ServiceClient {
         )
         .await
     }
-    async fn stop_current(&self, cancel_active: bool) -> Result<String, ApiError> {
-        let health = self.health().await?;
+    async fn stop_verified(&self, health: Health, cancel_active: bool) -> Result<String, ApiError> {
         if health.active_tasks > 0 && !cancel_active {
             return Err(ApiError::new(
                 "active_tasks_running",
@@ -607,7 +774,9 @@ impl ServiceClient {
         Ok(health.instance_id)
     }
     pub async fn shutdown(&self) -> Result<(), ApiError> {
-        self.stop_current(true).await.map(|_| ())
+        self.stop_verified(self.health().await?, true)
+            .await
+            .map(|_| ())
     }
     async fn get<T: DeserializeOwned>(&self, route: &str) -> Result<T, ApiError> {
         self.request::<T, ()>(reqwest::Method::GET, route, None)

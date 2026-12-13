@@ -1,5 +1,7 @@
-use pivor_client::{ServiceClient, app_log, default_data_dir, ensure_service};
-use pivor_core::{ApiError, ServiceLogLevel, ServiceStatus, StopServiceRequest};
+use pivor_client::{ServiceClient, app_log, default_data_dir, start_desktop_service};
+use pivor_core::{
+    ApiError, ServiceLogLevel, ServiceOrigin, ServiceStart, ServiceStatus, StopServiceRequest,
+};
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -18,23 +20,14 @@ pub async fn stop_for_update(
     cancel_active_tasks: bool,
 ) -> Result<tokio::sync::MutexGuard<'static, ()>, ApiError> {
     let operation = SERVICE_OPERATION.lock().await;
-    let previous = SERVICE_STOPPED.swap(true, Ordering::SeqCst);
-    match pivor_client::stop_running_service(&default_data_dir(), cancel_active_tasks).await {
+    let data_dir = default_data_dir();
+    match pivor_client::stop_desktop_service_for_update(&data_dir, cancel_active_tasks).await {
         Ok(()) => Ok(operation),
-        Err(error) if error.code == "service_unavailable" => Ok(operation),
-        Err(error) => {
-            SERVICE_STOPPED.store(previous, Ordering::SeqCst);
-            Err(match error.code.as_str() {
-                "service_tasks_changed" => ApiError::new(
-                    "active_tasks_running",
-                    "Active tasks changed. Review and confirm again",
-                ),
-                "active_tasks_running" if cancel_active_tasks => {
-                    ApiError::new("incompatible_service", error.message)
-                }
-                _ => error,
-            })
-        }
+        Err(error) if error.code == "service_tasks_changed" => Err(ApiError::new(
+            "active_tasks_running",
+            "Active tasks changed. Review and confirm again",
+        )),
+        Err(error) => Err(error),
     }
 }
 
@@ -44,19 +37,27 @@ fn desktop_error(error: impl std::fmt::Display) -> ApiError {
 
 #[tauri::command]
 pub async fn get_service_status() -> Result<ServiceStatus, ApiError> {
-    ServiceClient::discover(&default_data_dir())
-        .await?
-        .service_status()
-        .await
+    match pivor_client::inspect_service_start(&default_data_dir()).await? {
+        Some(
+            ServiceStart::Reused(status)
+            | ServiceStart::VersionMismatch(status)
+            | ServiceStart::Started(status),
+        ) => Ok(status),
+        None => Err(ApiError::new(
+            "service_unavailable",
+            "Pivor is offline. Start the service to reconnect",
+        )),
+    }
 }
 
 #[tauri::command]
 pub async fn control_service(
     action: String,
     request: Option<StopServiceRequest>,
-) -> Result<Option<ServiceStatus>, ApiError> {
+) -> Result<Option<ServiceStart>, ApiError> {
     let label = match action.as_str() {
         "start" => "Start service",
+        "switch" => "Switch service version",
         "stop" => "Stop service",
         "restart" => "Restart service",
         _ => return Err(ApiError::new("invalid_request", "Unknown service action")),
@@ -84,7 +85,12 @@ async fn control_service_operation(
     data_dir: &Path,
     action: &str,
     request: Option<StopServiceRequest>,
-) -> Result<Option<ServiceStatus>, ApiError> {
+) -> Result<Option<ServiceStart>, ApiError> {
+    let executable = if action == "stop" {
+        None
+    } else {
+        Some(crate::cli_path()?)
+    };
     if action != "start" {
         let request = request.ok_or_else(|| {
             ApiError::new(
@@ -92,26 +98,34 @@ async fn control_service_operation(
                 "Review the active tasks and confirm the action first",
             )
         })?;
-        let previous = SERVICE_STOPPED.swap(true, Ordering::SeqCst);
-        let stop = async {
-            ServiceClient::discover(data_dir)
-                .await?
-                .stop_service(&request)
-                .await?;
-            pivor_client::wait_for_service_stop(data_dir, &request.instance_id).await
+        if action == "switch" {
+            pivor_client::stop_for_switch(data_dir, &request).await?;
+        } else {
+            let client = ServiceClient::for_desktop(data_dir).await?;
+            let health = client.health().await?;
+            if health.origin != ServiceOrigin::Desktop {
+                return Err(ApiError::new(
+                    "external_service",
+                    "This service is not managed by the desktop app. Use pivor stop in a terminal",
+                ));
+            }
+            if health.instance_id != request.instance_id {
+                return Err(ApiError::new(
+                    "instance_mismatch",
+                    "The service changed. Review and confirm again",
+                ));
+            }
+            client.stop_service(&request).await?;
+            pivor_client::wait_for_service_stop(data_dir, &request.instance_id).await?;
         }
-        .await;
-        if let Err(error) = stop {
-            SERVICE_STOPPED.store(previous, Ordering::SeqCst);
-            return Err(error);
-        }
+        SERVICE_STOPPED.store(true, Ordering::SeqCst);
     }
-    if action == "stop" {
+    let Some(executable) = executable else {
         return Ok(None);
-    }
-    let client = ensure_service(data_dir, &crate::cli_path()?).await?;
+    };
+    let result = start_desktop_service(data_dir, &executable).await?;
     SERVICE_STOPPED.store(false, Ordering::SeqCst);
-    Ok(Some(client.service_status().await?))
+    Ok(Some(result))
 }
 
 #[tauri::command]

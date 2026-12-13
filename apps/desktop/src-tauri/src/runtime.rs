@@ -12,7 +12,6 @@ pub(crate) mod notifications;
 pub(crate) mod service;
 
 use notifications::monitor;
-pub use service::{SERVICE_OPERATION, is_stopped};
 
 #[derive(Default)]
 pub struct DesktopState {
@@ -223,9 +222,32 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         quit,
     });
     drop(tray);
+    let session = pivor_client::desktop_session(&pivor_client::default_data_dir())?;
+    app.manage(session);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.manage(ServiceStartup(tokio::sync::Mutex::new(Some(receiver))));
     let handle = app.handle().clone();
-    tauri::async_runtime::spawn(monitor(handle));
+    tauri::async_runtime::spawn(async move {
+        let _ = sender.send(service::control_service("start".into(), None).await);
+        monitor(handle).await;
+    });
     Ok(())
+}
+
+type StartupResult = Result<Option<pivor_core::ServiceStart>, pivor_core::ApiError>;
+
+pub struct ServiceStartup(
+    tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<StartupResult>>>,
+);
+
+#[tauri::command]
+pub async fn take_service_startup(startup: tauri::State<'_, ServiceStartup>) -> StartupResult {
+    let Some(receiver) = startup.0.lock().await.take() else {
+        return Ok(None);
+    };
+    receiver.await.map_err(|_| {
+        pivor_core::ApiError::new("startup_failed", "The service startup was interrupted")
+    })?
 }
 
 fn set_tray_status(app: &AppHandle, status: TrayStatus) {

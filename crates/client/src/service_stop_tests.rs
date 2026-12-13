@@ -1,5 +1,119 @@
 use super::*;
 
+#[test]
+fn only_matching_application_and_api_versions_are_reused() {
+    let mut health: Health = serde_json::from_value(serde_json::json!({
+        "api_version": SERVICE_COMPAT_VERSION,
+        "instance_id": "old",
+        "active_tasks": 0,
+        "data_dir": "fixture",
+        "version": "0.0.1",
+    }))
+    .unwrap();
+    assert_eq!(health.origin, ServiceOrigin::Unknown);
+    for origin in [
+        ServiceOrigin::Unknown,
+        ServiceOrigin::Cli,
+        ServiceOrigin::Desktop,
+    ] {
+        health.origin = origin;
+        for active in [0, 1] {
+            health.active_tasks = active;
+            health.api_version = SERVICE_COMPAT_VERSION;
+            for version in ["0.0.1", "999.0.0", "unknown"] {
+                health.version = version.into();
+                assert!(!same_version(&health));
+            }
+            health.version = env!("CARGO_PKG_VERSION").into();
+            assert!(same_version(&health));
+            health.api_version = LEGACY_STOP_COMPAT_VERSION;
+            assert!(!same_version(&health));
+        }
+    }
+}
+
+#[tokio::test]
+async fn switching_either_origin_requires_the_reviewed_instance_and_tasks() {
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    for (origin, version) in [
+        (ServiceOrigin::Cli, "999.0.0"),
+        (ServiceOrigin::Desktop, "0.0.1"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let _session = desktop_session(data).unwrap();
+        let runtime = data.join("runtime.json");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let discovery = serde_json::json!({"api_version": SERVICE_COMPAT_VERSION,"instance_id":"previous","pid":1,"token":"fixture","endpoint": format!("http://{}", listener.local_addr().unwrap())});
+        tokio::fs::write(&runtime, discovery.to_string())
+            .await
+            .unwrap();
+        let health = serde_json::json!({
+            "origin":origin,"api_version":SERVICE_COMPAT_VERSION,"version":version,
+            "instance_id":"previous","active_tasks":1,"data_dir": data
+        });
+        let status = serde_json::json!({"health":health,"recent_tasks":[{"id":"ongoing","session_id":"session","cli_id":"codex","state":"waiting_input","updated_at":"now","prompt_preview":"preview"}]});
+        let file = runtime.clone();
+        let app = Router::new()
+            .route("/api/v1/health", get(move || async move { Json(health) }))
+            .route("/api/v1/service", get(move || async move { Json(status) }))
+            .route(
+                "/api/v1/service/stop",
+                post(move |Json(request): Json<StopServiceRequest>| async move {
+                    assert_eq!(request.instance_id, "previous");
+                    if request.active_task_ids != ["ongoing"] {
+                        return Err((
+                            StatusCode::CONFLICT,
+                            Json(ApiError::new("service_tasks_changed", "Review again")),
+                        ));
+                    }
+                    tokio::fs::remove_file(file).await.unwrap();
+                    Ok(Json(serde_json::json!({"stopping":true})))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ServiceStart::VersionMismatch(review) =
+            start_desktop_service(data, Path::new("must-not-spawn"))
+                .await
+                .unwrap()
+        else {
+            panic!("expected version confirmation")
+        };
+        assert_eq!(review.health.origin, origin);
+        assert_eq!(review.health.version, version);
+        assert_eq!(
+            ServiceClient::for_desktop(data).await.err().unwrap().code,
+            "service_version_mismatch"
+        );
+        assert!(ServiceClient::discover(data).await.is_ok());
+        stop_desktop_service_for_update(data, true).await.unwrap();
+        let mut request = StopServiceRequest {
+            instance_id: "unrelated".into(),
+            active_task_ids: Vec::new(),
+        };
+        assert_eq!(
+            stop_for_switch(data, &request).await.unwrap_err().code,
+            "instance_mismatch"
+        );
+        request.instance_id = review.health.instance_id;
+        assert_eq!(
+            stop_for_switch(data, &request).await.unwrap_err().code,
+            "service_tasks_changed"
+        );
+        assert!(runtime.exists());
+        request
+            .active_task_ids
+            .push(review.recent_tasks[0].id.clone());
+        stop_for_switch(data, &request).await.unwrap();
+        assert!(!runtime.exists());
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn upgrade_stops_only_a_verified_idle_previous_service() {
     use axum::{
@@ -20,6 +134,8 @@ async fn upgrade_stops_only_a_verified_idle_previous_service() {
             "/api/v1/health",
             get(move || async move {
                 Json(Health {
+                    origin: ServiceOrigin::Unknown,
+                    mcp_command: None,
                     api_version: 2,
                     version: "old".into(),
                     instance_id: "old-instance".into(),
@@ -61,6 +177,17 @@ async fn upgrade_stops_only_a_verified_idle_previous_service() {
     }
     active.store(0, Ordering::Relaxed);
     assert!(ServiceClient::discover(dir.path()).await.is_err());
+    let _session = desktop_session(dir.path()).unwrap();
+    assert!(matches!(
+        start_desktop_service(dir.path(), Path::new("must-not-spawn"))
+            .await
+            .unwrap(),
+        ServiceStart::VersionMismatch(_)
+    ));
+    stop_desktop_service_for_update(dir.path(), true)
+        .await
+        .unwrap();
+    assert!(runtime.exists());
     stop_running_service(dir.path(), false).await.unwrap();
     assert!(!runtime.exists());
     server.abort();

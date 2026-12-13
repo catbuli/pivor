@@ -91,7 +91,8 @@ export function ReviewTarget({
               />
             ),
         )}
-        {client.state === 'conflict' && (
+        {(client.state === 'conflict' ||
+          client.state === 'different_command') && (
           <p className="text-xs text-warning">{t('mcp.replaceHint')}</p>
         )}
         <p className="text-xs text-muted-foreground">{t('locations.hint')}</p>

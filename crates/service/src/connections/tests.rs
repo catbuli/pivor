@@ -56,6 +56,51 @@ fn check_item<'a>(status: &'a McpClientStatus, id: &str) -> &'a McpCheckItem {
 }
 
 #[test]
+fn changing_service_executable_preserves_mcp_files_until_explicit_replacement() {
+    let (_dir, mut connections, settings) = setup();
+    let original = connections.executable.clone();
+    let other = connections.home.join("other path").join("pivor");
+    for config in &settings.agents {
+        let id = config.id;
+        connections.executable = original.clone();
+        let installed = connections
+            .install(&settings, request(&connections, &settings, id))
+            .unwrap();
+        let path = connections.path(id);
+        let before = std::fs::read(&path).unwrap();
+        connections.executable = other.clone();
+        let status = connections.inspect(config);
+        assert_eq!(status.state, "different_command", "{id:?}");
+        assert_eq!(status.other_mcp_command.as_deref(), original.to_str());
+        assert_eq!(status.mcp_command.as_deref(), other.to_str());
+        assert_ne!(installed.client.revision, status.revision);
+        assert_eq!(
+            check_item(&status, "mcp_config").state,
+            McpCheckItemState::Outdated
+        );
+        assert!(status.config_key.is_none());
+        let mut update = request(&connections, &settings, id);
+        assert_eq!(
+            connections
+                .install(&settings, update.clone())
+                .unwrap_err()
+                .code,
+            "mcp_conflict"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let old_data = connections.data_dir.clone();
+        connections.data_dir = connections.home.join("unrelated");
+        assert_eq!(connections.inspect(config).state, "conflict");
+        connections.data_dir = old_data;
+        update.replace = true;
+        let result = connections.install(&settings, update).unwrap();
+        assert_eq!(result.client.state, "installed");
+        assert!(result.changed);
+        assert_eq!(std::fs::read(result.backup_path.unwrap()).unwrap(), before);
+    }
+}
+
+#[test]
 fn reports_mcp_check_states_for_every_platform() {
     let (_dir, connections, settings) = setup();
     for config in &settings.agents {

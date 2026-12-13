@@ -352,6 +352,10 @@ test('only scanned targets allow installation and replacement stays independent'
   ]) {
     assert.equal(canInstallMcp({ ...client, ...patch }, true), false)
   }
+  const otherCommand = { ...client, state: 'different_command' }
+  assert.equal(canInstallMcp(otherCommand), false)
+  assert.equal(canInstallMcp(otherCommand, true), true)
+  assert.equal(agentMcpState(otherCommand).tone, 'warning')
   const conflict = { ...client, state: 'conflict' }
   assert.equal(canInstallMcp(conflict), false)
   assert.equal(canInstallMcp(conflict, true), true)

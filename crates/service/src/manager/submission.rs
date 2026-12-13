@@ -265,7 +265,7 @@ impl TaskManager {
         origin: Origin,
         canonical_request: Option<String>,
     ) -> Result<TaskRecord, ApiError> {
-        if self.0.stopping.is_cancelled() {
+        if !self.accepting_tasks() {
             return Err(Self::stopping_error());
         }
         if matches!(origin, Origin::New) {
@@ -795,7 +795,7 @@ impl TaskManager {
         origin: &Origin,
         worktree_revision: u64,
     ) -> Result<Option<TaskRecord>, ApiError> {
-        if self.0.stopping.is_cancelled() {
+        if !self.accepting_tasks() {
             return Err(Self::stopping_error());
         }
         if let Some(task) = self

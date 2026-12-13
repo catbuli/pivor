@@ -74,7 +74,8 @@ export function AgentMcpConnection({
     results[agent]?.client.revision === client?.revision
       ? results[agent]
       : undefined
-  const conflict = client?.state === 'conflict'
+  const conflict =
+    client?.state === 'conflict' || client?.state === 'different_command'
   const installed = client?.state === 'installed'
   const blocked =
     disabled || scanning || !!installing || !!checking || !!scanError
@@ -155,8 +156,18 @@ export function AgentMcpConnection({
                 {t(`locations.${reason}`)}
               </p>
             )}
+            {client?.other_mcp_command && client.mcp_command && !scanError && (
+              <div className="mt-2 space-y-1 wrap-anywhere text-xs text-muted-foreground select-text">
+                <p>
+                  {t('mcp.previousCommand', { path: client.other_mcp_command })}
+                </p>
+                <p>{t('mcp.currentCommand', { path: client.mcp_command })}</p>
+                <p>{t('mcp.commandHint')}</p>
+              </div>
+            )}
             {client &&
               !scanError &&
+              !client.other_mcp_command &&
               (!installed || update) &&
               (!reason || client.state === 'invalid') && (
                 <p className="wrap-anywhere text-xs text-muted-foreground select-text">

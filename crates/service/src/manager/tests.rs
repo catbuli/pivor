@@ -40,8 +40,12 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
         codex.executable = executable.to_str().unwrap().into();
         codex.enabled = true;
         store.save_settings(settings).await.unwrap();
-        let manager =
-            TaskManager::new(store, data_dir.clone(), Arc::new(ServiceLog::new(data_dir)));
+        let manager = TaskManager::new(
+            store,
+            data_dir.clone(),
+            Arc::new(ServiceLog::new(data_dir)),
+            pivor_core::ServiceOrigin::Cli,
+        );
         Self { directory, manager }
     }
 

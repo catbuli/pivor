@@ -344,6 +344,17 @@ pub fn merge_mcp_config(
     }
 }
 
+pub fn configured_mcp_command(id: CliId, bytes: &[u8]) -> Option<String> {
+    match id {
+        CliId::Codex => codex::configured_mcp_command(bytes),
+        CliId::Deepseek => deepseek::configured_mcp_command(bytes),
+        CliId::Hermes => hermes::configured_mcp_command(bytes),
+        CliId::Antigravity => antigravity::configured_mcp_command(bytes),
+        CliId::Claude => claude::configured_mcp_command(bytes),
+        CliId::Zcode => zcode::configured_mcp_command(bytes),
+    }
+}
+
 pub fn mcp_item_label(id: CliId) -> &'static str {
     match id {
         CliId::Deepseek => "MCP plugin configuration",

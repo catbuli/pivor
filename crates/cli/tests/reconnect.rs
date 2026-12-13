@@ -100,9 +100,28 @@ async fn existing_stdio_bridge_and_client_reconnect_after_service_restart() {
         client.start(&request).await.unwrap_err().code,
         "service_unavailable"
     );
-    server = spawn_server(&data);
+    let desktop_session = pivor_client::desktop_session(&data).unwrap();
+    let executable = root.join(if cfg!(windows) { "pivor.exe" } else { "pivor" });
+    std::fs::copy(env!("CARGO_BIN_EXE_pivor"), &executable).unwrap();
+    server = Command::new(&executable)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["serve", "--desktop"])
+        .env("PIVOR_CLIENT_HOME", data.join("clients"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
     let ready = connect(&data).await;
-    assert_ne!(ready.health().await.unwrap().instance_id, original_instance);
+    let health = ready.health().await.unwrap();
+    assert_ne!(health.instance_id, original_instance);
+    assert_eq!(health.origin, ServiceOrigin::Desktop);
+    assert_eq!(
+        std::fs::canonicalize(health.mcp_command.unwrap()).unwrap(),
+        executable.canonicalize().unwrap()
+    );
     let sessions = mcp
         .call_tool(CallToolRequestParams::new("session_list").with_arguments(Default::default()))
         .await
@@ -164,8 +183,17 @@ async fn existing_stdio_bridge_and_client_reconnect_after_service_restart() {
     );
     mcp.cancel().await.unwrap();
     assert!(bridge.wait().await.unwrap().success());
+    let finished = client
+        .wait(&WaitTaskRequest {
+            task_id: started.id,
+            timeout_secs: Some(10),
+        })
+        .await
+        .unwrap();
+    assert!(finished.state.is_terminal());
     client.shutdown().await.unwrap();
     assert!(server.wait().await.unwrap().success());
+    drop(desktop_session);
 }
 
 #[tokio::test]

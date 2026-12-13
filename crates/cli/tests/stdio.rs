@@ -2,10 +2,64 @@ use pivor_client::ServiceClient;
 use pivor_service::mcp::tools_match_contract;
 use rmcp::{ServiceExt, model::CallToolRequestParams};
 
+async fn start_service(data: &std::path::Path) -> tokio::process::Child {
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
+        .arg("--data-dir")
+        .arg(data)
+        .arg("serve")
+        .env("PIVOR_CLIENT_HOME", data.join("clients"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while ServiceClient::discover(data).await.is_err() {
+            assert!(server.try_wait().unwrap().is_none());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server
+}
+
+#[tokio::test]
+async fn offline_commands_never_launch_a_service() {
+    for args in [
+        &["mcp", "--client", "zcode"][..],
+        &["mcp", "--client", "codex"],
+        &["mcp", "--client", "antigravity"],
+        &["mcp"],
+        &["mcp-check"],
+        &["connect", "--scan"],
+        &["connect", "--client", "codex", "--check"],
+        &["doctor"],
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
+            .arg("--data-dir")
+            .arg(directory.path())
+            .args(args)
+            .env("PIVOR_CLIENT_HOME", directory.path().join("clients"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(!result.status.success(), "{args:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("pivor serve"), "{args:?}: {error}");
+        assert!(!directory.path().join("runtime.json").exists());
+        assert!(!directory.path().join("pivor.sqlite3").exists());
+        assert!(!directory.path().join("service.lock").exists());
+    }
+}
+
 #[tokio::test]
 async fn initialize_without_initialized_notification_is_not_connection_evidence() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let directory = tempfile::tempdir().unwrap();
+    let _server = start_service(directory.path()).await;
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
         .arg("--data-dir")
         .arg(directory.path())
@@ -49,8 +103,9 @@ async fn initialize_without_initialized_notification_is_not_connection_evidence(
 }
 
 #[tokio::test]
-async fn stdio_bridge_autostarts_shared_service_and_disconnect_keeps_it_alive() {
+async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
     let directory = tempfile::tempdir().unwrap();
+    let _server = start_service(directory.path()).await;
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"));
     command
         .arg("--data-dir")
@@ -199,6 +254,7 @@ async fn stdio_bridge_autostarts_shared_service_and_disconnect_keeps_it_alive() 
 #[tokio::test]
 async fn delegated_stdio_client_cannot_dispatch_recursively() {
     let directory = tempfile::tempdir().unwrap();
+    let _server = start_service(directory.path()).await;
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"));
     command
         .arg("--data-dir")
@@ -287,6 +343,7 @@ printf '%s\n' '{"type":"turn.completed"}'
     .unwrap();
     std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
     let data = directory.path().join("data");
+    let _server = start_service(&data).await;
     let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
         .arg("--data-dir")
         .arg(&data)

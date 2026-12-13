@@ -20,7 +20,7 @@ impl ServiceLogStream {
 async fn listen(app: tauri::AppHandle) {
     let data_dir = default_data_dir();
     loop {
-        if let Ok(client) = ServiceClient::discover(&data_dir).await {
+        if let Ok(client) = ServiceClient::for_desktop(&data_dir).await {
             let _ = client
                 .watch_service_logs(
                     || {},

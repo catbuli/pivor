@@ -131,7 +131,7 @@ pub(super) async fn monitor(app: tauri::AppHandle) {
     let mut connected = None;
     loop {
         let status = async {
-            let client = ServiceClient::discover(&data_dir).await?;
+            let client = ServiceClient::for_desktop(&data_dir).await?;
             let mut status = client.service_status().await?;
             for (id, state) in &tracker.previous {
                 if !state.is_terminal()

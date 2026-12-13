@@ -10,7 +10,7 @@
   },
   "packageManager": "pnpm@10.19.0",
   "scripts": {
-    "dev": "concurrently --kill-others --success first --names service,web,desktop \"pnpm run service\" \"pnpm run web\" \"pnpm run desktop\"",
+    "dev": "concurrently --kill-others --success first --names web,desktop \"pnpm run web\" \"cargo build --locked -p pivor-cli && pnpm run desktop\"",
     "web": "pnpm --filter @pivor/desktop dev",
     "build": "pnpm --filter @pivor/desktop build",
     "check": "pnpm --filter @pivor/desktop check",

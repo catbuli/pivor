@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use pivor_client::updates::{UpdateTarget, apply_cli_update, check_for_updates};
-use pivor_client::{ServiceClient, app_log, default_data_dir, ensure_service};
+use pivor_client::{ServiceClient, app_log, default_data_dir};
 use pivor_core::*;
 use pivor_service::mcp::tools_match_contract;
 use rmcp::ServiceExt;
@@ -22,12 +22,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     #[command(about = "Run the local service in the foreground")]
-    Serve,
+    Serve {
+        #[arg(long, hide = true)]
+        desktop: bool,
+    },
     #[command(
         about = "Print the resolved data directory and CLI executable without starting the service"
     )]
     Paths,
-    #[command(about = "Run the stdio MCP bridge and start the background service if needed")]
+    #[command(about = "Connect the stdio MCP bridge to an already running Pivor service")]
     Mcp {
         #[arg(long, value_parser = ["codex", "antigravity", "zcode", "deepseek", "hermes", "claude"], help = "Client identifier included in the installed configuration")]
         client: Option<String>,
@@ -109,12 +112,6 @@ enum Action {
             help = "Download, verify and replace the standalone CLI"
         )]
         apply: bool,
-        #[arg(
-            long,
-            requires = "apply",
-            help = "Restart an idle background service after replacing the CLI"
-        )]
-        restart: bool,
         #[arg(long, value_name = "URL", help = "Specify the release manifest URL")]
         manifest_url: Option<String>,
     },
@@ -143,7 +140,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let command_name = match &cli.command {
-        Action::Serve => "serve",
+        Action::Serve { .. } => "serve",
         Action::Paths => unreachable!(),
         Action::Mcp { .. } => "mcp",
         Action::Connect { .. } => "connect",
@@ -162,10 +159,8 @@ async fn main() -> anyhow::Result<()> {
         Action::Update {
             manifest_url,
             apply,
-            restart,
             ..
         } => {
-            let executable = std::env::current_exe()?;
             let result = if *apply {
                 apply_cli_update(env!("CARGO_PKG_VERSION"), manifest_url.as_deref()).await
             } else {
@@ -179,7 +174,9 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|error| anyhow::anyhow!(error.message))?;
             println!("{}", serde_json::to_string_pretty(&result)?);
             if *apply && result.update_available {
-                restart_updated_service(&data_dir, &executable, *restart).await;
+                eprintln!(
+                    "CLI updated. After active tasks finish, restart pivor serve manually and reconnect your MCP client"
+                );
             }
             return Ok(());
         }
@@ -197,41 +194,10 @@ async fn main() -> anyhow::Result<()> {
     })
 }
 
-async fn restart_updated_service(
-    data_dir: &std::path::Path,
-    executable: &std::path::Path,
-    restart: bool,
-) {
-    if !restart {
-        if data_dir.join("runtime.json").exists() {
-            eprintln!(
-                "CLI updated. When active tasks finish, run pivor stop and reconnect your MCP client or open Pivor desktop"
-            );
-        }
-        return;
-    }
-    let result = async {
-        match pivor_client::stop_running_service(data_dir, false).await {
-            Ok(()) => {}
-            Err(error) if error.code == "service_unavailable" => return Ok(()),
-            Err(error) => return Err(error),
-        }
-        ensure_service(data_dir, executable).await?;
-        eprintln!("Background service restarted with the updated CLI");
-        Ok::<(), ApiError>(())
-    }
-    .await;
-    if let Err(error) = result {
-        eprintln!(
-            "CLI updated, but the background service was not restarted: {}. Restart it manually when safe",
-            error.message
-        );
-    }
-}
-
 async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
     match action {
-        Action::Serve => pivor_service::serve(data_dir).await?,
+        Action::Serve { desktop: true } => pivor_service::serve_desktop(data_dir).await?,
+        Action::Serve { desktop: false } => serve(data_dir).await?,
         Action::Connect {
             scan,
             client,
@@ -248,7 +214,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
             std::fs::write(output, pivor_core::typescript_bindings())?;
         }
         Action::Mcp { client: source } => {
-            let client = ensure_service(&data_dir, &std::env::current_exe()?).await?;
+            let client = ServiceClient::discover(&data_dir).await?;
             let service =
                 pivor_service::mcp::PivorMcp::new(pivor_service::mcp::Backend::Remote(client))
                     .with_client(
@@ -417,6 +383,68 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn serve(data_dir: PathBuf) -> anyhow::Result<()> {
+    use std::io::{IsTerminal, Write};
+    let start = match pivor_client::inspect_service_start(&data_dir).await? {
+        Some(start) => start,
+        None => match pivor_service::serve(data_dir.clone()).await {
+            Err(error) if error.code == "already_running" => {
+                pivor_client::wait_for_service_start(&data_dir, None).await?
+            }
+            result => return Ok(result?),
+        },
+    };
+    let (status, reuse) = match start {
+        ServiceStart::Reused(status) => (status, true),
+        ServiceStart::VersionMismatch(status) => (status, false),
+        ServiceStart::Started(_) => unreachable!(),
+    };
+    let origin = match status.health.origin {
+        ServiceOrigin::Cli => "CLI",
+        ServiceOrigin::Desktop => "desktop",
+        ServiceOrigin::Unknown => "unknown origin",
+    };
+    eprintln!(
+        "Pivor {} is already running ({origin}) in {}",
+        status.health.version, status.health.data_dir
+    );
+    if reuse {
+        eprintln!("Reusing the existing service. This terminal can be closed.");
+        return Ok(());
+    }
+    let active: Vec<_> = status
+        .recent_tasks
+        .iter()
+        .filter(|task| !task.state.is_terminal())
+        .collect();
+    eprintln!(
+        "This CLI is Pivor {}. Switching will stop the running service and cancel {} active task(s).",
+        env!("CARGO_PKG_VERSION"),
+        active.len()
+    );
+    for task in &active {
+        eprintln!("  {}  {}", task.cli_id.display_name(), task.id);
+    }
+    anyhow::ensure!(
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        "The running service was left unchanged. Run pivor serve in a terminal to confirm the switch"
+    );
+    eprint!("Stop the running service and switch to this CLI? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        eprintln!("The running service was left unchanged.");
+        return Ok(());
+    }
+    let request = StopServiceRequest {
+        instance_id: status.health.instance_id,
+        active_task_ids: active.into_iter().map(|task| task.id.clone()).collect(),
+    };
+    pivor_client::stop_for_switch(&data_dir, &request).await?;
+    Ok(pivor_service::serve(data_dir).await?)
+}
+
 async fn connect(
     data_dir: &std::path::Path,
     scan: bool,
@@ -426,7 +454,7 @@ async fn connect(
     confirm_config: Option<String>,
 ) -> anyhow::Result<()> {
     use std::io::{IsTerminal, Write};
-    let client = ensure_service(data_dir, &std::env::current_exe()?).await?;
+    let client = ServiceClient::discover(data_dir).await?;
     let clients = client.connections().await?;
     if scan {
         anyhow::ensure!(
@@ -456,6 +484,12 @@ async fn connect(
                 item.detail,
                 item.config_path
             );
+            if let Some(command) = &item.other_mcp_command {
+                println!("   Configured executable: {command}");
+            }
+            if let Some(command) = &item.mcp_command {
+                println!("   Current executable: {command}");
+            }
             for check in &item.items {
                 let state = match check.state {
                     McpCheckItemState::Ready => "Ready",
@@ -487,6 +521,13 @@ async fn connect(
             .get(index.wrapping_sub(1))
             .ok_or_else(|| anyhow::anyhow!("The number is not in the list"))?
     };
+    if let Some(command) = &target.other_mcp_command {
+        anyhow::ensure!(
+            replace,
+            "The MCP executable path differs. Configured: {command}. Current: {}. Review both paths before using --replace",
+            target.mcp_command.as_deref().unwrap_or("unknown")
+        );
+    }
     if check {
         let result = client
             .check_mcp(&DiagnoseMcpRequest {
