@@ -1,17 +1,15 @@
 use crate::i18n::Locale;
 use std::sync::Mutex;
-use tauri::{
-    AppHandle, Emitter, Manager, Wry,
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
 
 pub(crate) mod notifications;
 pub(crate) mod service;
 
+mod tray;
 use notifications::monitor;
+use tray::{TrayState, TrayStatus};
 
 #[derive(Default)]
 pub struct DesktopState {
@@ -28,67 +26,21 @@ impl DesktopState {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum TrayStatus {
-    #[default]
-    Connecting,
-    Active(usize),
-    Stopped,
-    Disconnected,
-}
-
-impl TrayStatus {
-    fn label(self, locale: Locale) -> String {
-        let key = match self {
-            Self::Connecting => "tray.connecting",
-            Self::Active(0) => "tray.noActiveTasks",
-            Self::Active(count) => {
-                return locale.format("tray.activeTasks", &[("count", &count.to_string())]);
-            }
-            Self::Stopped => "tray.stopped",
-            Self::Disconnected => "tray.disconnected",
-        };
-        locale.text(key).to_owned()
+fn prompt_preview(locale: Locale, prompt_preview: &str, limit: usize) -> String {
+    let normalized = prompt_preview
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.is_empty() {
+        return locale.text("notification.emptyPrompt").into();
     }
-
-    fn title(self) -> Option<String> {
-        match self {
-            Self::Active(count) if count > 0 => Some(count.to_string()),
-            _ => None,
-        }
+    let mut chars = normalized.chars();
+    let mut body: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        body.pop();
+        body.push('…');
     }
-}
-
-struct TrayMenu {
-    show: MenuItem<Wry>,
-    activity: MenuItem<Wry>,
-    service: MenuItem<Wry>,
-    quit: MenuItem<Wry>,
-}
-
-#[derive(Default)]
-struct TrayState {
-    locale: Locale,
-    menu: Option<TrayMenu>,
-    status: TrayStatus,
-}
-
-impl TrayState {
-    fn refresh(&self, app: &AppHandle) {
-        let Some(menu) = &self.menu else {
-            return;
-        };
-        let locale = self.locale;
-        let status = self.status.label(locale);
-        let _ = menu.show.set_text(locale.text("tray.show"));
-        let _ = menu.activity.set_text(&status);
-        let _ = menu.service.set_text(locale.text("tray.backgroundService"));
-        let _ = menu.quit.set_text(locale.text("tray.quit"));
-        if let Some(tray) = app.tray_by_id("pivor") {
-            let _ = tray.set_tooltip(Some(locale.format("tray.tooltip", &[("status", &status)])));
-            let _ = tray.set_title(self.status.title());
-        }
-    }
+    body
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -174,54 +126,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             navigate(&handle, navigation);
         })?;
     }
-    let state = app.state::<DesktopState>();
-    let mut tray = state.tray.lock().expect("Desktop tray state poisoned");
-    let locale = tray.locale;
-    let status = tray.status.label(locale);
-    let show = MenuItem::with_id(app, "show", locale.text("tray.show"), true, None::<&str>)?;
-    let activity = MenuItem::with_id(app, "activity", &status, true, None::<&str>)?;
-    let service = MenuItem::with_id(
-        app,
-        "service",
-        locale.text("tray.backgroundService"),
-        true,
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(app, "quit", locale.text("tray.quit"), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &activity, &service, &quit])?;
-    TrayIconBuilder::with_id("pivor")
-        .icon_templated(tray_image())
-        .tooltip(locale.format("tray.tooltip", &[("status", &status)]))
-        .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| {
-            let page = match event.id.as_ref() {
-                "show" => "agents",
-                "activity" => "activity",
-                "service" => "service",
-                "quit" => {
-                    app.exit(0);
-                    return;
-                }
-                _ => return,
-            };
-            navigate(
-                app,
-                DesktopNavigation {
-                    page: page.into(),
-                    task_id: None,
-                    session_id: None,
-                },
-            );
-        })
-        .build(app)?;
-    tray.menu = Some(TrayMenu {
-        show,
-        activity,
-        service,
-        quit,
-    });
-    drop(tray);
+    tray::setup(app.handle())?;
     let session = pivor_client::desktop_session(&pivor_client::default_data_dir())?;
     app.manage(session);
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -269,8 +174,10 @@ pub fn set_desktop_locale(app: AppHandle, locale: String) -> Result<(), String> 
     app.run_on_main_thread(move || {
         let state = handle.state::<DesktopState>();
         let mut tray = state.tray.lock().expect("Desktop tray state poisoned");
-        tray.locale = locale;
-        tray.refresh(&handle);
+        if tray.locale != locale {
+            tray.locale = locale;
+            tray.refresh(&handle);
+        }
     })
     .map_err(|error| error.to_string())
 }

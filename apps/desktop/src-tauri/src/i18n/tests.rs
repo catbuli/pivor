@@ -3,8 +3,16 @@ use super::*;
 #[test]
 fn both_desktop_locales_load_with_all_native_messages() {
     let keys = [
-        "tray.activeTasks",
+        "tray.activity",
         "tray.backgroundService",
+        "tray.moreActiveTasks",
+        "tray.serviceRunning",
+        "tray.serviceRunningWithApprovals",
+        "tray.serviceRunningWithTasks",
+        "tray.startService",
+        "tray.taskApproval",
+        "tray.taskQueued",
+        "tray.taskRunning",
         "tray.connecting",
         "tray.disconnected",
         "tray.noActiveTasks",
@@ -50,17 +58,17 @@ fn interpolation_replaces_named_parameters_without_expanding_values() {
         "{{agent}} started Codex for {{agent}} ({{unknown}})"
     );
     assert_eq!(
-        Locale::En.format("tray.activeTasks", &[("count", "3")]),
-        "Active tasks: 3"
+        Locale::En.format("tray.serviceRunningWithTasks", &[("count", "3")]),
+        "MCP Server running · 3 active"
     );
-    let label = Locale::ZhCn.format("tray.activeTasks", &[("count", "3")]);
+    let label = Locale::ZhCn.format("tray.serviceRunningWithTasks", &[("count", "3")]);
     assert_eq!(
         label,
         Locale::ZhCn
-            .text("tray.activeTasks")
+            .text("tray.serviceRunningWithTasks")
             .replace("{{count}}", "3")
     );
-    assert_ne!(label, "Active tasks: 3");
+    assert_ne!(label, "MCP Server running · 3 active");
     assert_eq!(
         Locale::ZhCn.format("tray.tooltip", &[("status", &label)]),
         format!("Pivor - {label}")

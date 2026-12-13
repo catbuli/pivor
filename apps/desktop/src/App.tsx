@@ -159,6 +159,8 @@ export function App() {
         if (navigation.page === 'service') {
           setPage('settings')
           setSettingsTab('service')
+        } else if (navigation.page === 'dashboard') {
+          setPage('dashboard')
         } else if (navigation.page === 'agents') {
           const value = await refresh()
           if (!active) return

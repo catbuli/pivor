@@ -55,21 +55,7 @@ impl TaskNotification {
 }
 
 fn notification_body(locale: Locale, prompt_preview: &str) -> String {
-    const MAX_CHARS: usize = 60;
-    let normalized = prompt_preview
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if normalized.is_empty() {
-        return locale.text("notification.emptyPrompt").into();
-    }
-    let mut chars = normalized.chars();
-    let mut body: String = chars.by_ref().take(MAX_CHARS).collect();
-    if chars.next().is_some() {
-        body.pop();
-        body.push('…');
-    }
-    body
+    super::prompt_preview(locale, prompt_preview, 60)
 }
 
 impl TaskTracker {
@@ -158,12 +144,13 @@ pub(super) async fn monitor(app: tauri::AppHandle) {
         }
         match status {
             Ok((status, enabled)) => {
-                let count = status
+                let tasks = status
                     .recent_tasks
                     .iter()
                     .filter(|task| !task.state.is_terminal())
-                    .count();
-                set_tray_status(&app, TrayStatus::Active(count));
+                    .map(super::tray::TrayTaskItem::from)
+                    .collect();
+                set_tray_status(&app, TrayStatus::online(tasks));
                 for (task, notification) in tracker.observe(&status.recent_tasks) {
                     if enabled {
                         let locale = app.state::<DesktopState>().locale();

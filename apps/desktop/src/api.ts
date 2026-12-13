@@ -41,7 +41,7 @@ import type {
 import { externalHttpsUrl } from '@/lib/external-url'
 
 type DesktopNavigation = {
-  page: 'agents' | 'activity' | 'service'
+  page: 'dashboard' | 'agents' | 'activity' | 'service'
   task_id: string | null
   session_id: string | null
 }
