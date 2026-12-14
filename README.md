@@ -229,12 +229,16 @@ pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
 pivor serve                                           # 在当前终端运行后台
 pivor paths                                           # 查看数据目录、可执行文件和兼容版本
 pivor doctor                                          # 检查后台连接与各 CLI 状态
+pivor mcp-check                                       # 检查 stdio MCP 协议和 CLI 列表
+pivor mcp-check --cwd /abs/path                       # 另派发一个只读 Codex 测试任务
 pivor sessions --cwd /abs/path --agent codex          # 检索历史会话
 pivor session <会话ID> --limit 20                     # 查看会话回合摘要
 pivor update                                          # 检查新版本（默认检查本仓库 Releases）
 pivor stop                                            # 后台空闲时停止
 pivor stop --cancel-active                            # 取消当前后台的活动任务并停止
 ```
+
+`mcp-check` 默认只检查协议和 `cli_list`，最多等待 25 秒。指定 `--cwd` 后总时限为 120 秒，并会在原目录派发一个只读 Codex 任务。只有任务成功且完整答案去掉首尾空白后恰好为 `PIVOR_READY`，自检才通过。等待超时会结束自检命令，已派发任务仍由后台管理。自检结果仅供本机诊断，真实接入记录来自客户端自身的连接。
 
 如需手动配置 stdio MCP 客户端，将 `command` 设为 `pivor` 的绝对路径，`args` 设为 `["mcp"]`。`pivor mcp`、`connect`、`doctor` 和 `mcp-check` 只连接已有服务。如果后台未运行，先打开桌面应用或运行 `pivor serve`，再重新连接。
 

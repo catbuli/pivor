@@ -228,12 +228,16 @@ The lead agent uses `session_get` to verify that the latest turn has finished, t
 pivor serve                                           # Run the service in this terminal
 pivor paths                                           # Show data directory, executable and API compatibility version
 pivor doctor                                          # Check service health and detected CLIs
+pivor mcp-check                                       # Check the stdio MCP protocol and CLI list
+pivor mcp-check --cwd /abs/path                       # Also run a read-only Codex test task
 pivor sessions --cwd /abs/path --agent codex          # Search past sessions
 pivor session <session-id> --limit 20                 # Show session turn summaries
 pivor update                                          # Check for updates from GitHub Releases
 pivor stop                                            # Stop the service when idle
 pivor stop --cancel-active                            # Cancel active tasks and stop the current service
 ```
+
+`mcp-check` checks the protocol and `cli_list` without dispatching a model task by default, with a 25-second limit. With `--cwd`, the total limit is 120 seconds. The task runs read-only in the supplied directory. The check passes only when the task succeeds and its complete answer is exactly `PIVOR_READY` after trimming surrounding whitespace. A timeout ends the check, and the background service continues to manage any dispatched task. Self-check results are for local diagnostics. Actual connection records come from the MCP clients themselves.
 
 For manual stdio MCP configuration, set `command` to the absolute path of `pivor` and `args` to `["mcp"]`. `pivor mcp`, `connect`, `doctor` and `mcp-check` only connect to a running service. If it is offline, open the app or run `pivor serve`, then reconnect.
 

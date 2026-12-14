@@ -2,9 +2,10 @@ use clap::{Parser, Subcommand};
 use pivor_client::updates::{UpdateTarget, apply_cli_update, check_for_updates};
 use pivor_client::{ServiceClient, app_log, default_data_dir};
 use pivor_core::*;
-use pivor_service::mcp::tools_match_contract;
 use rmcp::ServiceExt;
 use std::path::PathBuf;
+
+mod mcp_check;
 
 #[derive(Parser)]
 #[command(
@@ -117,9 +118,9 @@ enum Action {
     },
     #[command(about = "Generate frontend types from the Rust contracts")]
     Bindings { output: PathBuf },
-    #[command(about = "Verify the stdio MCP connection and optionally run a read-only test task")]
+    #[command(about = "Check the stdio MCP protocol and CLI list")]
     McpCheck {
-        #[arg(long)]
+        #[arg(long, help = "Also run a read-only Codex test task in this directory")]
         cwd: Option<String>,
     },
 }
@@ -227,73 +228,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
             service.waiting().await?;
         }
         Action::McpCheck { cwd } => {
-            use rmcp::model::CallToolRequestParams;
-            let mut command = tokio::process::Command::new(std::env::current_exe()?);
-            command.arg("--data-dir").arg(&data_dir).arg("mcp");
-            command.env("PIVOR_MCP_DIAGNOSTIC", "1");
-            command
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .kill_on_drop(true);
-            let mut child = command.spawn()?;
-            let service =
-                ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
-                    .await?;
-            let tools = service.list_tools(Default::default()).await?;
-            anyhow::ensure!(
-                tools_match_contract(&tools.tools),
-                "The MCP tool list does not match the current contract"
-            );
-            println!("{}", serde_json::to_string_pretty(&tools)?);
-            let agents = service
-                .call_tool(CallToolRequestParams::new("cli_list"))
-                .await?;
-            println!("{}", serde_json::to_string_pretty(&agents)?);
-            if let Some(cwd) = cwd {
-                let started = service.call_tool(CallToolRequestParams::new("task_start").with_arguments(serde_json::json!({"cli_id":"codex","cwd":cwd,"prompt":"Reply with PIVOR_READY only. Do not call any tools.","timeout_secs":60,"idempotency_key":format!("mcp-check-{}", std::process::id())}).as_object().unwrap().clone())).await?;
-                println!("{}", serde_json::to_string_pretty(&started)?);
-                anyhow::ensure!(
-                    started.is_error != Some(true),
-                    "MCP failed to create the task"
-                );
-                if let Some(id) = started
-                    .structured_content
-                    .as_ref()
-                    .and_then(|value| value["id"].as_str())
-                {
-                    loop {
-                        let result = service
-                            .call_tool(
-                                CallToolRequestParams::new("task_wait").with_arguments(
-                                    serde_json::json!({"task_id":id,"timeout_secs":20})
-                                        .as_object()
-                                        .unwrap()
-                                        .clone(),
-                                ),
-                            )
-                            .await?;
-                        println!("{}", serde_json::to_string_pretty(&result)?);
-                        let state = result
-                            .structured_content
-                            .as_ref()
-                            .and_then(|value| value["state"].as_str())
-                            .ok_or_else(|| anyhow::anyhow!("MCP did not return a task state"))?;
-                        match state {
-                            "queued" | "starting" | "running" | "cancelling" => continue,
-                            "waiting_input" => {
-                                eprintln!("Review the pending request in Pivor desktop");
-                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                            }
-                            "succeeded" => break,
-                            _ => anyhow::bail!("The MCP test task failed. See the result above"),
-                        }
-                    }
-                } else {
-                    anyhow::bail!("MCP did not return a task ID");
-                }
-            }
-            service.cancel().await?;
-            child.wait().await?;
+            mcp_check::run(&data_dir, cwd).await?;
         }
         Action::Stop { cancel_active } => {
             pivor_client::stop_running_service(&data_dir, cancel_active).await?;
