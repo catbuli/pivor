@@ -12,19 +12,35 @@ export function extractChangelog(content, version) {
   const normalized = normalizeVersion(version)
   const markdown = content.replace(/\r\n/g, '\n')
   const tree = unified().use(remarkParse).parse(markdown)
-  const headings = tree.children.filter(
-    (node) => node.type === 'heading' && node.depth === 2,
-  )
   const literal = RegExp.escape(normalized)
   const heading = new RegExp(
     `^(?:\\[v?${literal}\\]|v?${literal})(?:\\s+-\\s+.*)?\\s*$`,
   )
-  const index = headings.findIndex((node) => heading.test(toString(node)))
-  if (index === -1) return null
+  const startIndex = tree.children.findIndex(
+    (node) =>
+      node.type === 'heading' &&
+      node.depth === 2 &&
+      heading.test(toString(node)),
+  )
+  if (startIndex === -1) return null
+  const nextHeadingOffset = tree.children
+    .slice(startIndex + 1)
+    .findIndex((node) => node.type === 'heading' && node.depth === 2)
+  let endIndex =
+    nextHeadingOffset === -1
+      ? tree.children.length
+      : startIndex + 1 + nextHeadingOffset
+  while (
+    endIndex > startIndex + 1 &&
+    tree.children[endIndex - 1].type === 'definition'
+  ) {
+    endIndex -= 1
+  }
+  if (endIndex <= startIndex + 1) return null
   const text = markdown
     .slice(
-      headings[index].position.end.offset,
-      headings[index + 1]?.position.start.offset,
+      tree.children[startIndex].position.end.offset,
+      tree.children[endIndex - 1].position.end.offset,
     )
     .trim()
   return text.length > 0 ? text : null

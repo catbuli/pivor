@@ -71,6 +71,20 @@ test('changelog extraction follows Markdown block boundaries rather than heading
     ),
     'Setext notes',
   )
+  assert.equal(
+    extractChangelog(
+      '## [1.2.0] - 2026-12-14\n\n### 简体中文\n\n#### 新增\n\n- Newer\n\n## [1.1.0] - 2026-12-09\n\n- Older\n\n[1.2.0]: https://example.com/compare/v1.1.0...v1.2.0\n[1.1.0]: https://example.com/releases/tag/v1.1.0\n',
+      '1.1.0',
+    ),
+    '- Older',
+  )
+  assert.equal(
+    extractChangelog(
+      '## [1.2.0]\n\n[1.2.0]: https://example.com/releases/tag/v1.2.0\n',
+      '1.2.0',
+    ),
+    null,
+  )
 })
 
 test('extract-changelog CLI writes notes and optional misses remove stale output', (t) => {
