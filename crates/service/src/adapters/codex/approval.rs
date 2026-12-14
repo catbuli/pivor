@@ -1,5 +1,8 @@
-use super::{native_mode, sandbox_options};
-use crate::{adapters::interaction::*, clis::ParsedOutput};
+use super::{execution_settings, ingest_execution_settings, native_mode, sandbox_options};
+use crate::{
+    adapters::interaction::*,
+    clis::{ParsedOutput, ResolvedSettings},
+};
 use pivor_core::*;
 use serde_json::{Value, json};
 use std::{
@@ -29,6 +32,7 @@ pub(crate) struct Codex {
     cwd: PathBuf,
     thread: Option<String>,
     turn: Option<String>,
+    early_turn_settings: Option<Box<(String, ResolvedSettings)>>,
     input: Value,
     expected: u64,
     changes: HashMap<String, Value>,
@@ -57,6 +61,7 @@ impl Codex {
                 cwd: cwd.into(),
                 thread: session.map(str::to_owned),
                 turn: None,
+                early_turn_settings: None,
                 input,
                 expected: 1,
                 changes: HashMap::new(),
@@ -106,13 +111,23 @@ impl Codex {
                 }
                 self.thread = Some(id.into());
                 output.set_session_id(Some(id));
+                ingest_execution_settings(output, result, &result["thread"]);
                 self.input["threadId"] = json!(id);
                 Ok(Action::Send(
                     json!({"id":3,"method":"turn/start","params":self.input.take()}),
                 ))
             }
             _ => {
-                self.turn = Some(required(&result["turn"]["id"])?.into());
+                let id = required(&result["turn"]["id"])?;
+                self.turn = Some(id.into());
+                if let Some(settings) = self.early_turn_settings.take()
+                    && settings.0 == id
+                {
+                    let (_, settings) = *settings;
+                    output.set_resolved_model(settings.model.as_deref());
+                    output.set_resolved_reasoning_effort(settings.reasoning_effort.as_deref());
+                }
+                ingest_execution_settings(output, &result["turn"], result);
                 Ok(Action::Started(None))
             }
         }
@@ -169,6 +184,23 @@ impl Codex {
             return Ok(Action::Resolved(p["requestId"].clone()));
         }
         if same_thread
+            && self.expected == 3
+            && method == "turn/started"
+            && let Some(id) = p["turn"]["id"].as_str()
+        {
+            let (model, effort) = execution_settings(&p["turn"], p);
+            if model.is_some() || effort.is_some() {
+                self.early_turn_settings =
+                    Some(Box::new((id.into(), ResolvedSettings::new(model, effort))));
+            }
+        }
+        let turn_settings_match = same_turn
+            || (same_thread
+                && p["turnId"].is_null()
+                && self.turn.as_ref().is_some_and(|id| p["turn"]["id"] == *id));
+        let settings_changed =
+            turn_settings_match && ingest_execution_settings(output, &p["turn"], p);
+        if same_thread
             && method == "turn/completed"
             && self.turn.as_ref().is_some_and(|t| p["turn"]["id"] == *t)
         {
@@ -179,7 +211,11 @@ impl Codex {
             return Ok(Action::Update);
         }
         if !same_turn || !matches!(method, "item/started" | "item/completed") {
-            return Ok(Action::Ignore);
+            return Ok(if settings_changed {
+                Action::Update
+            } else {
+                Action::Ignore
+            });
         }
         let item = &p["item"];
         let done = method == "item/completed";
@@ -220,6 +256,7 @@ impl Codex {
                     Action::Update
                 })
             }
+            _ if settings_changed => Ok(Action::Update),
             _ => Ok(Action::Ignore),
         }
     }
@@ -269,5 +306,77 @@ impl Codex {
             ApprovalKind::FileChange,
             serde_json::to_string_pretty(changes).ok()?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_thread_settings_and_current_turn_updates() {
+        let mut config = Settings::default().agents.remove(0);
+        config.permission = PermissionMode::ReadOnly;
+        let cwd = Path::new("/workspace");
+        let request: StartTaskRequest =
+            serde_json::from_value(json!({"cli_id":"codex","cwd":cwd,"prompt":"run"})).unwrap();
+        for session in [None, Some("thread")] {
+            let (mut codex, _) = Codex::start(&config, &request, cwd, session);
+            let mut output = ParsedOutput::default();
+            codex
+                .receive(&json!({"id":1,"result":{}}), &mut output)
+                .unwrap();
+            codex
+                .receive(
+                    &json!({"id":2,"result":{
+                        "cwd":cwd,"approvalPolicy":"untrusted","approvalsReviewer":"user",
+                        "sandbox":{"type":"readOnly","networkAccess":false},
+                        "model":"default", "thread":{"id":"thread","reasoningEffort":"low"}
+                    }}),
+                    &mut output,
+                )
+                .unwrap();
+            assert_eq!(output.resolved_model.as_deref(), Some("default"));
+            assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("low"));
+            codex
+                .receive(
+                    &json!({"method":"turn/started","params":{
+                        "threadId":"thread","turn":{"id":"turn","effort":"medium"}
+                    }}),
+                    &mut output,
+                )
+                .unwrap();
+            codex
+                .receive(
+                    &json!({"id":3,"result":{
+                        "turn":{"id":"turn","model":"actual"}
+                    }}),
+                    &mut output,
+                )
+                .unwrap();
+            assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+            assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("medium"));
+            for (thread, turn) in [("other", "turn"), ("thread", "old")] {
+                let action = codex
+                    .receive(
+                        &json!({"method":"thread/tokenUsage/updated",
+                            "params":{"threadId":thread,"turnId":turn,"effort":"invalid"}
+                        }),
+                        &mut output,
+                    )
+                    .unwrap();
+                assert!(matches!(action, Action::Ignore));
+            }
+            let action = codex
+                .receive(
+                    &json!({"method":"thread/tokenUsage/updated",
+                        "params":{"threadId":"thread","turnId":"turn","effort":"high"}
+                    }),
+                    &mut output,
+                )
+                .unwrap();
+            assert!(matches!(action, Action::Update));
+            assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+        }
     }
 }

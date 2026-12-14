@@ -31,6 +31,25 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
 }
 
+fn ingest_config_options(output: &mut ParsedOutput, value: &Value) {
+    let options = value["configOptions"].as_array().into_iter().flatten();
+    let model = options.clone().filter(|option| option["id"] == "model");
+    output.set_resolved_model(crate::adapters::first_nonblank(
+        model
+            .map(|option| &option["currentValue"])
+            .chain([&value["models"]["currentModelId"]]),
+    ));
+    let effort = options.filter(|option| {
+        matches!(
+            option["id"].as_str(),
+            Some("thought_level" | "reasoning_effort" | "effort")
+        )
+    });
+    output.set_resolved_reasoning_effort(crate::adapters::first_nonblank(
+        effort.map(|option| &option["currentValue"]),
+    ));
+}
+
 impl Antigravity {
     pub(in crate::adapters) fn start(
         config: &CliConfig,
@@ -122,6 +141,7 @@ impl Antigravity {
             }
             output.set_session_id(self.session.as_deref());
         }
+        ingest_config_options(output, result);
         if let Some((method, mut params)) = self.requests.pop_front() {
             self.prompting = method == "session/prompt";
             params["sessionId"] = json!(self.session);
@@ -151,11 +171,11 @@ impl Antigravity {
             return self.response(f, output);
         };
         let p = &f["params"];
-        let same_session = self.prompting
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|id| p["sessionId"] == *id);
+        let matches_session = self
+            .session
+            .as_ref()
+            .is_some_and(|id| p["sessionId"] == *id);
+        let same_session = self.prompting && matches_session;
         if let Some(id) = f.get("id") {
             if method != "session/request_permission" {
                 return Ok(unsupported(id));
@@ -193,10 +213,17 @@ impl Antigravity {
             );
             return Ok(Action::Send(deny));
         }
-        if !same_session || method != "session/update" {
+        if !matches_session || method != "session/update" {
             return Ok(Action::Ignore);
         }
         let u = &p["update"];
+        if u["sessionUpdate"] == "config_option_update" {
+            ingest_config_options(output, u);
+            return Ok(Action::Update);
+        }
+        if !same_session {
+            return Ok(Action::Ignore);
+        }
         match u["sessionUpdate"].as_str() {
             Some("agent_message_chunk") if u["content"]["type"] == "text" => {
                 if let Some(text) = u["content"]["text"].as_str() {
@@ -325,6 +352,77 @@ mod tests {
             json!({"kind":"allow_once","optionId":"other"}),
         ] {
             assert_eq!(single_option(&[once.clone(), other], "allow_once"), None);
+        }
+    }
+
+    #[test]
+    fn captures_current_acp_configuration_throughout_the_handshake() {
+        let mut config = Settings::default()
+            .agents
+            .into_iter()
+            .find(|agent| agent.id == CliId::Antigravity)
+            .unwrap();
+        config.model = Some("requested".into());
+        let cwd = Path::new("/workspace");
+        let task: StartTaskRequest = serde_json::from_value(
+            json!({"cli_id":"antigravity","cwd":cwd,"prompt":"run","reasoning_effort":"max"}),
+        )
+        .unwrap();
+        for session in [None, Some("session")] {
+            let (mut agent, _) = Antigravity::start(&config, &task, cwd, session);
+            let mut output = ParsedOutput::default();
+            for (id, result) in [
+                (
+                    1,
+                    json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}),
+                ),
+                (
+                    2,
+                    json!({"sessionId":"session","models":{"currentModelId":"default"},"configOptions":[
+                        {"id":"thought_level","currentValue":"low"}
+                    ]}),
+                ),
+            ] {
+                agent
+                    .receive(&json!({"id":id,"result":result}), &mut output)
+                    .unwrap();
+            }
+            assert_eq!(output.resolved_model.as_deref(), Some("default"));
+            assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("low"));
+            agent
+                .receive(&json!({"id":3,"result":{}}), &mut output)
+                .unwrap();
+            agent
+                .receive(
+                    &json!({"id":4,"result":{"configOptions":[
+                        {"id":"model","currentValue":"actual"}
+                    ]}}),
+                    &mut output,
+                )
+                .unwrap();
+            assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+            for (session, effort) in [("other", "ignored"), ("session", "high")] {
+                agent
+                    .receive(
+                        &json!({"method":"session/update","params":{"sessionId":session,"update":{
+                            "sessionUpdate":"config_option_update",
+                            "configOptions":[{"id":"reasoning_effort","currentValue":effort}]
+                        }}}),
+                        &mut output,
+                    )
+                    .unwrap();
+                assert_ne!(output.resolved_reasoning_effort.as_deref(), Some("ignored"));
+            }
+            assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+            agent
+                .receive(
+                    &json!({"id":5,"result":{"configOptions":[
+                        {"id":"effort","currentValue":"max"}
+                    ]}}),
+                    &mut output,
+                )
+                .unwrap();
+            assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("max"));
         }
     }
 }

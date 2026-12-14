@@ -1,5 +1,8 @@
 use super::{Active, TaskManager, inputs};
-use crate::{clis, executables::ExecutableEnvironment, process::ManagedChild, service_log};
+use crate::{
+    adapters::RolloutLookup, clis, executables::ExecutableEnvironment, process::ManagedChild,
+    service_log,
+};
 use pivor_core::*;
 use std::{path::Path, sync::atomic::Ordering, time::Duration};
 use tokio::{
@@ -9,6 +12,35 @@ use tokio::{
 
 const MAX_STDOUT_LINE_BYTES: usize = 2 * MAX_LOG_BYTES;
 type OutputEvent = Result<(bool, String, bool), ApiError>;
+
+async fn rollout_observation(
+    receiver: &mut Option<tokio::sync::mpsc::Receiver<clis::ResolvedSettings>>,
+) -> Option<clis::ResolvedSettings> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn sync_resolved_settings(
+    record: &mut TaskRecord,
+    parsed: &clis::ParsedOutput,
+    rollout: &clis::ResolvedSettings,
+) -> bool {
+    let model = parsed.resolved_model.as_ref().or(rollout.model.as_ref());
+    let effort = parsed
+        .resolved_reasoning_effort
+        .as_ref()
+        .or(rollout.reasoning_effort.as_ref());
+    if record.resolved_model.as_ref() == model
+        && record.resolved_reasoning_effort.as_ref() == effort
+    {
+        return false;
+    }
+    record.resolved_model = model.cloned();
+    record.resolved_reasoning_effort = effort.cloned();
+    true
+}
 
 struct OutputReaders([tokio::task::JoinHandle<()>; 2]);
 
@@ -285,6 +317,7 @@ impl TaskManager {
         let clis::PreparedCommand {
             mut command,
             temporary_file,
+            resolved_settings,
         } = tokio::select! {
             biased;
             _ = active.cancel.cancelled() => return self.transition(active, TaskState::Cancelled).await,
@@ -297,6 +330,7 @@ impl TaskManager {
                 &self.0.data_dir,
             ) => result?,
         };
+        let rollout_lookup = RolloutLookup::for_execution(config, environment, execution_cwd);
         command.env("PIVOR_PARENT_TASK_ID", &id);
         let mut process = if config.interactive_approval {
             ManagedChild::spawn_with_stdin(command, std::process::Stdio::piped())
@@ -340,16 +374,22 @@ impl TaskManager {
                 tokio::spawn(read_lines(stderr, sender.clone(), true)),
             ]);
             drop(sender);
+            let mut parsed = clis::ParsedOutput {
+                resolved_model: resolved_settings.model,
+                resolved_reasoning_effort: resolved_settings.reasoning_effort,
+                output_schema: request.output_schema.is_some(),
+                ..Default::default()
+            };
+            let mut rollout_settings = clis::ResolvedSettings::default();
+            sync_resolved_settings(&mut *active.record.lock().await, &parsed, &rollout_settings);
             self.transition(active, TaskState::Running).await?;
             let mut log =
                 tokio::fs::File::create(self.0.data_dir.join("logs").join(format!("{id}.jsonl")))
                     .await
                     .map_err(crate::internal)?;
             let mut log_bytes = 0usize;
-            let mut parsed = clis::ParsedOutput {
-                output_schema: request.output_schema.is_some(),
-                ..Default::default()
-            };
+            let mut rollout_updates = None;
+            let mut rollout_started = false;
             let mut channel = if config.interactive_approval {
                 Some(super::approvals::Channel::open(
                     self, active, process.child.stdin.take(), config, &request,
@@ -440,7 +480,17 @@ impl TaskManager {
                             stderr_summary.push('\n');
                         }
                         let kind = if channel.is_some() {"interactive".into()} else if stderr { "stderr".into() } else { parsed.ingest(request.cli_id, &line) };
+                        if !rollout_started && (parsed.resolved_model.is_none() || parsed.resolved_reasoning_effort.is_none())
+                            && let (Some(lookup), Some(thread)) = (
+                                &rollout_lookup,
+                                parsed.session_id.as_deref().or(session_id.as_deref()),
+                            )
+                        {
+                            rollout_started = true;
+                            rollout_updates = lookup.watch(thread);
+                        }
                         let mut record = active.record.lock().await;
+                        let settings_changed = sync_resolved_settings(&mut record, &parsed, &rollout_settings);
                         record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
                         let bounded_len = parsed.answer.floor_char_boundary(MAX_OUTPUT_BYTES);
                         record.output = parsed.answer[..bounded_len].to_owned();
@@ -460,12 +510,27 @@ impl TaskManager {
                         }
                         record.updated_at = occurred_at.clone();
                         record.last_activity_at = Some(occurred_at);
-                        if last_save.elapsed() > Duration::from_millis(500) {
+                        if settings_changed || last_save.elapsed() > Duration::from_millis(500) {
                             self.0.store.save_task(record.clone()).await?;
                             last_save = Instant::now();
                         }
                         self.publish(&record, Some(sequence));
                         active.changed.notify_waiters();
+                    }
+                    settings = rollout_observation(&mut rollout_updates) => {
+                        if let Some(settings) = settings {
+                            rollout_settings = settings;
+                            let mut record = active.record.lock().await;
+                            if sync_resolved_settings(&mut record, &parsed, &rollout_settings) {
+                                record.updated_at = crate::now();
+                                self.0.store.save_task(record.clone()).await?;
+                                last_save = Instant::now();
+                                self.publish(&record, None);
+                                active.changed.notify_waiters();
+                            }
+                        } else {
+                            rollout_updates = None;
+                        }
                     }
                     seconds = inactivity_elapsed(warning_since, pending_warning), if ended.is_none() && !waiting => {
                         pending_warning = None;
@@ -492,7 +557,7 @@ impl TaskManager {
                 });
             }
             log.flush().await.map_err(crate::internal)?;
-            Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
+            Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary, rollout_settings))
         }
         .await;
         let cleanup = match timeout_cleanup {
@@ -500,6 +565,17 @@ impl TaskManager {
             None => process.terminate_process_tree().await,
         };
         drop(temporary_file);
+        let mut result = result;
+        if let Ok((_, _, parsed, _, rollout)) = &mut result
+            && (parsed.resolved_model.is_none() || parsed.resolved_reasoning_effort.is_none())
+            && let (Some(lookup), Some(thread)) = (
+                &rollout_lookup,
+                parsed.session_id.as_deref().or(session_id.as_deref()),
+            )
+            && let Some(settings) = lookup.read(thread).await
+        {
+            *rollout = settings;
+        }
         let mut record = active.record.lock().await;
         if let Err(error) = &cleanup {
             service_log::record(
@@ -514,7 +590,8 @@ impl TaskManager {
             );
         }
         let result = async {
-            let (ended, stop_reason, mut parsed, stderr_summary) = result?;
+            let (ended, stop_reason, mut parsed, stderr_summary, rollout_settings) = result?;
+            sync_resolved_settings(&mut record, &parsed, &rollout_settings);
             self.save_task_output(&mut record, std::mem::take(&mut parsed.answer))
                 .await?;
             record.output_source_truncated = Some(parsed.truncated);

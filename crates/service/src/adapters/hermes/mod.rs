@@ -94,6 +94,11 @@ pub fn configure_command(
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
     if (kind == "system" && value["subtype"] == "init") || kind == "result" {
         output.set_session_id(value["session_id"].as_str());
+        output.set_resolved_model(value["model"].as_str());
+        output.set_resolved_reasoning_effort(super::first_nonblank([
+            &value["reasoning_effort"],
+            &value["reasoning"],
+        ]));
     }
     if kind == "text"
         && let Some(text) = value["text"].as_str()

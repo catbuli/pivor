@@ -412,6 +412,8 @@ export type TaskRecord = {
   files?: Array<string> | null
   model: string | null
   reasoning_effort: string | null
+  resolved_model?: string
+  resolved_reasoning_effort?: string
   state: TaskState
   created_at: string
   updated_at: string

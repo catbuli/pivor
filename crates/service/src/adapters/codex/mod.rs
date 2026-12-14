@@ -1,4 +1,5 @@
 mod approval;
+mod rollout;
 use super::{invalid_mcp_config, mcp_conflict};
 use crate::clis::ParsedOutput;
 use crate::executables::ExecutableEnvironment;
@@ -6,6 +7,7 @@ pub(super) use approval::{Codex, interactive_command};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
 };
+pub(crate) use rollout::RolloutLookup;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -235,6 +237,12 @@ pub fn configure_command(
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
+    let settings = if kind == "thread.started" {
+        &value["thread"]
+    } else {
+        &value["turn"]
+    };
+    ingest_execution_settings(output, settings, value);
     if kind == "thread.started" {
         output.set_session_id(value["thread_id"].as_str());
     }
@@ -252,6 +260,28 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
     }
 }
 
+fn ingest_execution_settings(output: &mut ParsedOutput, primary: &Value, fallback: &Value) -> bool {
+    let (model, effort) = execution_settings(primary, fallback);
+    let model_changed = output.set_resolved_model(model);
+    output.set_resolved_reasoning_effort(effort) || model_changed
+}
+
+fn execution_settings<'a>(
+    primary: &'a Value,
+    fallback: &'a Value,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let values = [primary, fallback];
+    (
+        super::first_nonblank(values.map(|value| &value["model"])),
+        super::first_nonblank(values.into_iter().flat_map(|value| {
+            [
+                &value["reasoningEffort"],
+                &value["reasoning_effort"],
+                &value["effort"],
+            ]
+        })),
+    )
+}
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
     use pivor_core::ExecutionStepState;
     if !matches!(kind, "item.started" | "item.updated" | "item.completed") {

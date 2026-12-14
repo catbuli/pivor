@@ -351,6 +351,12 @@ pub struct TaskRecord {
     pub model: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolved_reasoning_effort: Option<String>,
     pub state: TaskState,
     pub created_at: String,
     pub updated_at: String,
@@ -411,6 +417,46 @@ impl TaskRecord {
 
     pub fn borrowed_worktree_owner(&self) -> Option<&str> {
         self.handoff.as_ref()?.worktree_owner_session_id.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn resolved_execution_settings_round_trip_with_legacy_task_records() {
+        let legacy = json!({
+            "id": "task",
+            "cli_id": "codex",
+            "cwd": "/workspace",
+            "prompt": "run",
+            "model": "requested",
+            "reasoning_effort": "low",
+            "state": "succeeded",
+            "created_at": "2026-12-14T00:00:00Z",
+            "updated_at": "2026-12-14T00:00:01Z",
+            "output": "done",
+            "output_truncated": false,
+            "events": []
+        });
+        let mut record: TaskRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(record.resolved_model, None);
+        assert_eq!(record.resolved_reasoning_effort, None);
+        let serialized = serde_json::to_value(&record).unwrap();
+        assert!(serialized.get("resolved_model").is_none());
+        assert!(serialized.get("resolved_reasoning_effort").is_none());
+        record.resolved_model = Some("actual".into());
+        record.resolved_reasoning_effort = Some("high".into());
+        let serialized = serde_json::to_value(&record).unwrap();
+        assert_eq!(serialized["resolved_model"], "actual");
+        assert_eq!(serialized["resolved_reasoning_effort"], "high");
+        let record: TaskRecord = serde_json::from_value(serialized).unwrap();
+        assert_eq!(record.model.as_deref(), Some("requested"));
+        assert_eq!(record.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(record.resolved_model.as_deref(), Some("actual"));
+        assert_eq!(record.resolved_reasoning_effort.as_deref(), Some("high"));
     }
 }
 

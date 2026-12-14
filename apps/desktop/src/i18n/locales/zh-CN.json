@@ -317,6 +317,8 @@
   "progress.waiting": "等待执行事件…",
   "round.caller": "调用来源",
   "round.cliDefault": "沿用 CLI 设置",
+  "round.cliResolved": "沿用 CLI 设置 · 实际使用 {{actual}}",
+  "round.overrideResolved": "请求 {{requested}} · 实际使用 {{actual}}",
   "round.created": "创建时间",
   "round.emptyOutput": "此任务没有文本结果",
   "round.exitCode": "退出码",

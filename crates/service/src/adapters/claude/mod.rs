@@ -296,8 +296,19 @@ pub fn configure_command(
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
-    if (kind == "system" && value["subtype"] == "init") || kind == "result" {
+    let init = kind == "system" && value["subtype"] == "init";
+    if init || kind == "result" {
         output.set_session_id(value["session_id"].as_str());
+    }
+    if init {
+        output.set_resolved_model(value["model"].as_str());
+        output.set_resolved_reasoning_effort(super::first_nonblank([
+            &value["effort"],
+            &value["reasoning_effort"],
+        ]));
+    }
+    if kind == "assistant" {
+        output.set_resolved_model(value["message"]["model"].as_str());
     }
     if kind == "assistant"
         && let Some(content) = value["message"]["content"].as_array()
@@ -311,6 +322,13 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
         }
     }
     if kind == "result" {
+        if output.resolved_model.is_none() && !output.set_resolved_model(value["model"].as_str()) {
+            let model = value["modelUsage"]
+                .as_object()
+                .filter(|usage| usage.len() == 1)
+                .and_then(|usage| usage.keys().next());
+            output.set_resolved_model(model.map(String::as_str));
+        }
         output.completed = true;
         if value["is_error"] == true
             || value["subtype"]

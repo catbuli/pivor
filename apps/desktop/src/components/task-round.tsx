@@ -13,7 +13,10 @@ import type { ApprovalDecision, TaskApproval, TaskRecord } from '@/bindings'
 import { CopyButton } from '@/components/shared/copy-button'
 import { KeyValueList } from '@/components/shared/key-value-list'
 import { Section } from '@/components/shared/section'
-import { CliDefaultBadge, taskTextClass } from '@/components/task-history-parts'
+import {
+  TaskExecutionSetting,
+  taskTextClass,
+} from '@/components/task-history-parts'
 import { TaskProgress, TaskActivityLink } from '@/components/task-progress'
 import { TaskDiffPanel } from '@/components/task-diff-panel'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -301,11 +304,21 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
             { label: t('round.exitCode'), value: task.exit_code ?? '—' },
             {
               label: t('round.model'),
-              value: task.model ?? <CliDefaultBadge />,
+              value: (
+                <TaskExecutionSetting
+                  requested={task.model}
+                  resolved={task.resolved_model}
+                />
+              ),
             },
             {
               label: t('round.reasoningEffort'),
-              value: task.reasoning_effort ?? <CliDefaultBadge />,
+              value: (
+                <TaskExecutionSetting
+                  requested={task.reasoning_effort}
+                  resolved={task.resolved_reasoning_effort}
+                />
+              ),
             },
           ]}
         />

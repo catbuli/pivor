@@ -64,6 +64,28 @@ pub async fn inspect_cli_availability(
 pub(crate) struct PreparedCommand {
     pub command: Command,
     pub temporary_file: Option<tempfile::TempPath>,
+    pub resolved_settings: ResolvedSettings,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ResolvedSettings {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+impl ResolvedSettings {
+    pub fn new(model: Option<&str>, reasoning_effort: Option<&str>) -> Self {
+        Self {
+            model: model
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            reasoning_effort: reasoning_effort
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+        }
+    }
 }
 
 pub(crate) async fn prepare_cli_command(
@@ -97,6 +119,8 @@ pub(crate) async fn prepare_cli_command(
 pub struct ParsedOutput {
     pub steps: Vec<ExecutionStep>,
     pub session_id: Option<String>,
+    pub resolved_model: Option<String>,
+    pub resolved_reasoning_effort: Option<String>,
     pub answer: String,
     pub completed: bool,
     pub failure: Option<String>,
@@ -107,6 +131,14 @@ pub struct ParsedOutput {
 }
 
 impl ParsedOutput {
+    pub fn set_resolved_model(&mut self, model: Option<&str>) -> bool {
+        update_resolved_value(&mut self.resolved_model, model)
+    }
+
+    pub fn set_resolved_reasoning_effort(&mut self, effort: Option<&str>) -> bool {
+        update_resolved_value(&mut self.resolved_reasoning_effort, effort)
+    }
+
     pub fn report_failure(&mut self, error: &Value, fallback: &str) {
         let failure = crate::task_failure::from_error(error, fallback);
         self.failure = Some(failure.message.clone());
@@ -165,6 +197,17 @@ impl ParsedOutput {
         self.truncated = false;
         self.append_delta(text);
     }
+}
+
+fn update_resolved_value(target: &mut Option<String>, value: Option<&str>) -> bool {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    if target.as_deref() == Some(value) {
+        return false;
+    }
+    *target = Some(value.into());
+    true
 }
 
 #[cfg(test)]

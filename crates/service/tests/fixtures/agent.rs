@@ -249,6 +249,16 @@ fn main() {
             json!({"type":"turn.started","sessionId":reported_session})
         });
     }
+    if codex && prompt == "observed-settings" {
+        emit(json!({"type":"turn.started","model":"fixture-initial","reasoning_effort":"medium"}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while !Path::new("fixture-finish-observed-settings").exists()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        emit(json!({"type":"turn.settings","model":"fixture-final","reasoning_effort":"high"}));
+    }
     let long_answer = (prompt == "long-output").then(|| format!("A{}■", "€✓".repeat(30_000)));
     let answer = if prompt == "recall" {
         history

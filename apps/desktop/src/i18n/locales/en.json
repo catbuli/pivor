@@ -317,6 +317,8 @@
   "progress.waiting": "Waiting for execution events…",
   "round.caller": "Caller",
   "round.cliDefault": "CLI default",
+  "round.cliResolved": "CLI default · Used {{actual}}",
+  "round.overrideResolved": "Requested {{requested}} · Used {{actual}}",
   "round.created": "Created",
   "round.emptyOutput": "This task has no text output",
   "round.exitCode": "Exit code",

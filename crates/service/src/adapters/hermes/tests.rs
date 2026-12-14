@@ -101,3 +101,16 @@ fn preserves_yaml_settings_and_handles_install_conflicts() {
     let (fresh, _) = merge_mcp_config(&[], &server, false).unwrap();
     assert!(!merge_mcp_config(&fresh, &server, false).unwrap().1);
 }
+#[test]
+fn captures_reported_model_and_reasoning_in_init_and_result() {
+    let mut output = crate::clis::ParsedOutput::default();
+    output.ingest(
+        pivor_core::CliId::Hermes,
+        r#"{"type":"system","subtype":"init","model":"initial","reasoning":"low"}"#,
+    );
+    assert_eq!(output.resolved_model.as_deref(), Some("initial"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("low"));
+    output.ingest(pivor_core::CliId::Hermes, r#"{"type":"result","model":"actual","reasoning_effort":"high","exit_code":0,"text":"done"}"#);
+    assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+}

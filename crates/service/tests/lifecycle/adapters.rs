@@ -486,6 +486,10 @@ async fn deepseek_refreshes_native_defaults_on_resume_and_rejects_broken_configu
     let first = harness.client.start(&request).await.unwrap();
     let first = harness.finished(&first.id).await;
     assert_eq!(first.state, TaskState::Succeeded);
+    assert_eq!(first.resolved_model.as_deref(), Some("deepseek-flash"));
+    assert_eq!(first.resolved_reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(first.model, None);
+    assert_eq!(first.reasoning_effort, None);
     let runtime_path = harness.workspace.join("fixture-harness-runtime.yml");
     let original = std::fs::read(&runtime_path).unwrap();
     let mut web: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&original).unwrap();
@@ -509,6 +513,10 @@ async fn deepseek_refreshes_native_defaults_on_resume_and_rejects_broken_configu
         let resumed = harness.finished(&resumed.id).await;
         assert_eq!(resumed.state, TaskState::Succeeded);
         assert_eq!(resumed.provider_session_id, first.provider_session_id);
+        assert_eq!(resumed.resolved_model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(resumed.resolved_reasoning_effort.as_deref(), Some(effort));
+        assert_eq!(resumed.model, None);
+        assert_eq!(resumed.reasoning_effort, None);
         latest_id = resumed.id;
         let actual: serde_yaml_ng::Value =
             serde_yaml_ng::from_slice(&std::fs::read(&runtime_path).unwrap()).unwrap();

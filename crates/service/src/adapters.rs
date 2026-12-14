@@ -1,13 +1,14 @@
 mod antigravity;
 mod claude;
 mod codex;
+pub(crate) use codex::RolloutLookup;
 mod deepseek;
 mod hermes;
 pub(crate) mod interaction;
 mod zcode;
 
 use crate::{
-    clis::{ParsedOutput, PreparedCommand},
+    clis::{ParsedOutput, PreparedCommand, ResolvedSettings},
     executables::ExecutableEnvironment,
     files::RuntimeFileKind,
 };
@@ -218,9 +219,11 @@ pub(crate) async fn prepare_command(
         return Ok(PreparedCommand {
             command,
             temporary_file: None,
+            resolved_settings: ResolvedSettings::default(),
         });
     }
     let mut temporary_file = None;
+    let mut resolved_settings = ResolvedSettings::default();
     if matches!(config.id, CliId::Codex | CliId::Antigravity)
         && let Some(schema) = &request.output_schema
     {
@@ -250,10 +253,11 @@ pub(crate) async fn prepare_command(
             zcode::configure_command(&mut command, executable, config, request, session_id)
         }
         CliId::Deepseek => {
-            let patch =
+            let (patch, settings) =
                 deepseek::write_runtime_config(data_dir, executable, environment, cwd).await?;
             deepseek::configure_command(&mut command, config, request, session_id, &patch)?;
             temporary_file = Some(patch);
+            resolved_settings = settings;
             Ok(())
         }
         CliId::Hermes => hermes::configure_command(
@@ -268,7 +272,16 @@ pub(crate) async fn prepare_command(
     Ok(PreparedCommand {
         command,
         temporary_file,
+        resolved_settings,
     })
+}
+
+fn first_nonblank<'a>(values: impl IntoIterator<Item = &'a Value>) -> Option<&'a str> {
+    values
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|value| !value.is_empty())
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, id: CliId, kind: &str, value: &Value) {

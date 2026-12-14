@@ -689,6 +689,8 @@ impl TaskManager {
             files: request.files.clone(),
             model: config.model.clone(),
             reasoning_effort: request.reasoning_effort.clone(),
+            resolved_model: None,
+            resolved_reasoning_effort: None,
             state: TaskState::Queued,
             created_at: now.clone(),
             updated_at: now,

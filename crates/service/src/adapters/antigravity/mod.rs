@@ -118,6 +118,19 @@ pub fn configure_command(
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
+    if matches!(kind, "init" | "result") {
+        let values = [&value["result"], value];
+        output.set_resolved_model(super::first_nonblank(values.map(|value| &value["model"])));
+        output.set_resolved_reasoning_effort(super::first_nonblank(values.into_iter().flat_map(
+            |value| {
+                [
+                    &value["effort"],
+                    &value["thought_level"],
+                    &value["reasoning_effort"],
+                ]
+            },
+        )));
+    }
     if kind == "init" {
         output.set_session_id(value["conversation_id"].as_str());
     }
@@ -151,6 +164,21 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
             output.replace_answer(text);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn captures_settings_from_stream_json_init_and_result() {
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        CliId::Antigravity,
+        r#"{"event":"init","model":"default","thought_level":"low"}"#,
+    );
+    assert_eq!(output.resolved_model.as_deref(), Some("default"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("low"));
+    output.ingest(CliId::Antigravity, r#"{"event":"result","result":{"status":"SUCCESS","model":"actual","reasoning_effort":"high"}}"#);
+    assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
 }
 
 pub fn plugin_dir(home: &Path) -> PathBuf {

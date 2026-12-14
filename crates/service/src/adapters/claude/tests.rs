@@ -423,3 +423,34 @@ fn parses_wrapped_effort_options_without_guessing_model_lists() {
         assert!(!catalog.reasoning_override);
     }
 }
+#[test]
+fn model_from_assistant_overrides_init_and_result_is_only_a_fallback() {
+    let mut output = crate::clis::ParsedOutput::default();
+    output.ingest(
+        pivor_core::CliId::Claude,
+        r#"{"type":"system","subtype":"init","model":"sonnet","effort":"high"}"#,
+    );
+    assert_eq!(output.resolved_model.as_deref(), Some("sonnet"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+    output.ingest(
+        pivor_core::CliId::Claude,
+        r#"{"type":"assistant","message":{"model":"sonnet-version"}}"#,
+    );
+    output.ingest(
+        pivor_core::CliId::Claude,
+        r#"{"type":"result","model":"other"}"#,
+    );
+    assert_eq!(output.resolved_model.as_deref(), Some("sonnet-version"));
+
+    let mut output = crate::clis::ParsedOutput::default();
+    output.ingest(
+        pivor_core::CliId::Claude,
+        r#"{"type":"result","modelUsage":{"a":{},"b":{}}}"#,
+    );
+    assert_eq!(output.resolved_model, None);
+    output.ingest(
+        pivor_core::CliId::Claude,
+        r#"{"type":"result","model":" ","modelUsage":{"a":{}}}"#,
+    );
+    assert_eq!(output.resolved_model.as_deref(), Some("a"));
+}

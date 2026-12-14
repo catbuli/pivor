@@ -1,6 +1,113 @@
 use super::*;
 
 #[tokio::test]
+async fn observed_settings_are_published_live_and_survive_service_restart() {
+    let harness = Harness::new().await;
+    let client = harness.client.clone();
+    let (connected, ready) = tokio::sync::oneshot::channel();
+    let (updates, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::spawn(async move {
+        client
+            .watch_task_events(
+                || {
+                    connected.send(()).unwrap();
+                },
+                |event| {
+                    updates.send(event).unwrap();
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = harness.request("observed-settings");
+    request.model = Some("fixture-fast".into());
+    request.reasoning_effort = Some("low".into());
+    let task = harness.client.start(&request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            if event.task_id == task.id
+                && event.state == TaskState::Running
+                && event.sequence.is_some()
+            {
+                let snapshot = harness.client.task(&task.id).await.unwrap();
+                if snapshot.resolved_model.as_deref() == Some("fixture-initial") {
+                    assert_eq!(
+                        snapshot.resolved_reasoning_effort.as_deref(),
+                        Some("medium")
+                    );
+                    assert_eq!(snapshot.model.as_deref(), Some("fixture-fast"));
+                    assert_eq!(snapshot.reasoning_effort.as_deref(), Some("low"));
+                    return;
+                }
+            }
+        }
+        panic!("task stream closed before reporting live settings");
+    })
+    .await
+    .unwrap();
+    std::fs::write(
+        harness.workspace.join("fixture-finish-observed-settings"),
+        [],
+    )
+    .unwrap();
+    let finished = harness.finished(&task.id).await;
+    assert_eq!(finished.state, TaskState::Succeeded);
+    assert_eq!(finished.resolved_model.as_deref(), Some("fixture-final"));
+    assert_eq!(finished.resolved_reasoning_effort.as_deref(), Some("high"));
+    let mcp = harness.mcp().await;
+    for mode in ["full", "compact"] {
+        let response = mcp
+            .call_tool(
+                CallToolRequestParams::new("task_result").with_arguments(
+                    json!({"task_id":task.id,"response_mode":mode})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert_eq!(response["resolved_model"], "fixture-final");
+        assert_eq!(response["resolved_reasoning_effort"], "high");
+        if mode == "full" {
+            assert_eq!(response["model"], "fixture-fast");
+            assert_eq!(response["reasoning_effort"], "low");
+        }
+    }
+    mcp.cancel().await.unwrap();
+
+    let Harness {
+        dir,
+        ipc,
+        client,
+        server,
+        ..
+    } = harness;
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+    listener.await.unwrap().unwrap();
+    let data = dir.path().join("data");
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    let saved = client.task(&task.id).await.unwrap();
+    assert_eq!(saved.resolved_model, finished.resolved_model);
+    assert_eq!(
+        saved.resolved_reasoning_effort,
+        finished.resolved_reasoning_effort
+    );
+    assert_eq!(saved.model.as_deref(), Some("fixture-fast"));
+    assert_eq!(saved.reasoning_effort.as_deref(), Some("low"));
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+    drop(ipc);
+}
+
+#[tokio::test]
 async fn task_stream_requires_auth_and_delivers_states_and_output_events() {
     let harness = Harness::new().await;
     let discovery: Discovery = serde_json::from_slice(

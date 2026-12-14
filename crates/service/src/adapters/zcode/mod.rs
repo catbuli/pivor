@@ -86,6 +86,18 @@ fn bundled_provider_path(executable: &Path) -> Option<PathBuf> {
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
+    if matches!(
+        kind,
+        "session.created" | "session.resumed" | "turn.started" | "assistant" | "result"
+    ) {
+        let values = [&value["message"], &value["result"], value];
+        output.set_resolved_model(super::first_nonblank(values.map(|value| &value["model"])));
+        output.set_resolved_reasoning_effort(super::first_nonblank(
+            values
+                .into_iter()
+                .flat_map(|value| [&value["reasoningEffort"], &value["reasoning_effort"]]),
+        ));
+    }
     if matches!(kind, "session.created" | "session.resumed" | "turn.started") {
         output.set_session_id(value["sessionId"].as_str());
     }

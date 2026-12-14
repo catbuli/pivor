@@ -118,3 +118,38 @@ fn finds_bundled_provider_resources_through_a_launcher_symlink() {
     std::fs::remove_file(&provider).unwrap();
     assert!(bundled_provider_path(&launcher).is_none());
 }
+#[test]
+fn captures_execution_settings_across_session_turn_and_result_events() {
+    let mut output = crate::clis::ParsedOutput::default();
+    for (line, model, effort) in [
+        (
+            r#"{"type":"session.created","model":"initial"}"#,
+            "initial",
+            None,
+        ),
+        (
+            r#"{"type":"session.resumed","model":"resumed","reasoningEffort":"low"}"#,
+            "resumed",
+            Some("low"),
+        ),
+        (
+            r#"{"type":"turn.started","reasoning_effort":"medium"}"#,
+            "resumed",
+            Some("medium"),
+        ),
+        (
+            r#"{"type":"assistant","message":{"model":"actual"}}"#,
+            "actual",
+            Some("medium"),
+        ),
+        (
+            r#"{"type":"result","result":{"model":"final","reasoningEffort":"high"}}"#,
+            "final",
+            Some("high"),
+        ),
+    ] {
+        output.ingest(pivor_core::CliId::Zcode, line);
+        assert_eq!(output.resolved_model.as_deref(), Some(model));
+        assert_eq!(output.resolved_reasoning_effort.as_deref(), effort);
+    }
+}

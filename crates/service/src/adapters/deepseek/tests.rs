@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn stream_settings_can_replace_runtime_configuration_defaults() {
+    let export = String::from_utf8(model_configuration("custom"))
+        .unwrap()
+        .replace("reasoningEffort: max", "reasoning_effort: low");
+    let (_, settings) = runtime_config(export.as_bytes(), export.as_bytes()).unwrap();
+    assert_eq!(settings.model.as_deref(), Some("same-name"));
+    assert_eq!(settings.reasoning_effort.as_deref(), Some("low"));
+    let mut output = ParsedOutput {
+        resolved_model: settings.model,
+        resolved_reasoning_effort: settings.reasoning_effort,
+        ..Default::default()
+    };
+    output.ingest(
+        pivor_core::CliId::Deepseek,
+        r#"{"type":"session","model":"actual","reasoningEffort":"high"}"#,
+    );
+    assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+}
+
 fn model_configuration(provider: &str) -> Vec<u8> {
     let mut entries = MODEL_ENTRIES
         .iter()
@@ -35,7 +56,7 @@ async fn runtime_warnings_are_logged_while_native_configuration_diagnostics_stil
     .unwrap();
     let environment = ExecutableEnvironment::from_paths([PathBuf::from("/usr/bin")]);
     let log = Arc::new(ServiceLog::new(dir.path().to_path_buf()));
-    let patch = CURRENT
+    let (patch, settings) = CURRENT
         .scope(
             log,
             write_runtime_config(dir.path(), &cli, &environment, dir.path()),
@@ -44,6 +65,8 @@ async fn runtime_warnings_are_logged_while_native_configuration_diagnostics_stil
         .unwrap();
     let value: Value = serde_yaml_ng::from_slice(&std::fs::read(&patch).unwrap()).unwrap();
     assert_eq!(value[0]["config"]["provider"], "custom");
+    assert_eq!(settings.model.as_deref(), Some("same-name"));
+    assert_eq!(settings.reasoning_effort.as_deref(), Some("max"));
     let log = std::fs::read_to_string(pivor_client::app_log::path(dir.path())).unwrap();
     assert!(log.contains("fixture runtime warning"));
     drop(patch);
@@ -75,11 +98,13 @@ fn follows_the_selected_provider_with_its_complete_native_configuration() {
         let mut headless: Value = serde_yaml_ng::from_slice(&web).unwrap();
         headless[0]["config"] =
             serde_yaml_ng::to_value(json!({"provider":"unrelated","model":"other"})).unwrap();
-        let patch = runtime_config(
+        let (patch, settings) = runtime_config(
             &web,
             serde_yaml_ng::to_string(&headless).unwrap().as_bytes(),
         )
         .unwrap();
+        assert_eq!(settings.model.as_deref(), Some("same-name"));
+        assert_eq!(settings.reasoning_effort.as_deref(), Some("max"));
         let patch: Value = serde_yaml_ng::from_slice(&patch).unwrap();
         let web: Value = serde_yaml_ng::from_slice(&web).unwrap();
         assert_eq!(patch.as_sequence().unwrap().len(), MODEL_ENTRIES.len());
@@ -96,7 +121,7 @@ fn follows_the_selected_provider_with_its_complete_native_configuration() {
 fn preserves_native_expressions_and_rejects_incomplete_or_incompatible_exports() {
     let web = String::from_utf8(model_configuration("deepseek-official")).unwrap();
     let web = web.replace("CUSTOM_REFERENCE", "!!js process.env.CUSTOM_REFERENCE");
-    let patch = runtime_config(web.as_bytes(), web.as_bytes()).unwrap();
+    let (patch, _) = runtime_config(web.as_bytes(), web.as_bytes()).unwrap();
     let text = std::str::from_utf8(&patch).unwrap();
     assert!(text.contains("!!js process.env.CUSTOM_REFERENCE"));
     let after: Value = serde_yaml_ng::from_slice(&patch).unwrap();

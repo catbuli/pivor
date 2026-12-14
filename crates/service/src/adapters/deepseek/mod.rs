@@ -1,5 +1,5 @@
 use super::{invalid_mcp_config, mcp_conflict};
-use crate::clis::ParsedOutput;
+use crate::clis::{ParsedOutput, ResolvedSettings};
 use crate::executables::ExecutableEnvironment;
 use crate::files::RuntimeFileKind;
 use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest};
@@ -32,13 +32,14 @@ pub async fn write_runtime_config(
     executable: &Path,
     environment: &ExecutableEnvironment,
     cwd: &Path,
-) -> Result<tempfile::TempPath, ApiError> {
+) -> Result<(tempfile::TempPath, ResolvedSettings), ApiError> {
     let web = export_configuration(executable, environment, cwd, "web").await?;
     let headless = export_configuration(executable, environment, cwd, "headless").await?;
-    let contents = runtime_config(&web, &headless)?;
-    RuntimeFileKind::ConfigurationPatch
+    let (contents, settings) = runtime_config(&web, &headless)?;
+    let patch = RuntimeFileKind::ConfigurationPatch
         .write(data_dir, &contents)
-        .map_err(crate::internal)
+        .map_err(crate::internal)?;
+    Ok((patch, settings))
 }
 
 async fn export_configuration(
@@ -97,7 +98,7 @@ fn runtime_error(message: impl Into<String>) -> ApiError {
     ApiError::new("deepseek_config_error", message)
 }
 
-fn runtime_config(web: &[u8], headless: &[u8]) -> Result<Vec<u8>, ApiError> {
+fn runtime_config(web: &[u8], headless: &[u8]) -> Result<(Vec<u8>, ResolvedSettings), ApiError> {
     let invalid = || {
         runtime_error(
             "Invalid Harness configuration export. Check the Web and headless profiles in Harness",
@@ -112,6 +113,7 @@ fn runtime_config(web: &[u8], headless: &[u8]) -> Result<Vec<u8>, ApiError> {
     let web_sequence = web_document.as_sequence().ok_or_else(invalid)?;
     let result = Document::from_str("[]\n").map_err(|_| invalid())?;
     let sequence = result.as_sequence().ok_or_else(invalid)?;
+    let mut settings = ResolvedSettings::default();
     for id in MODEL_ENTRIES {
         let matches = web_values
             .iter()
@@ -148,6 +150,12 @@ fn runtime_config(web: &[u8], headless: &[u8]) -> Result<Vec<u8>, ApiError> {
                     "The Harness Web default model plugin is disabled",
                 ));
             }
+            let config = &source["config"];
+            let effort = ["reasoningEffort", "reasoning_effort"]
+                .into_iter()
+                .filter_map(|key| config[key].as_str())
+                .find(|value| !value.trim().is_empty());
+            settings = ResolvedSettings::new(config["model"].as_str(), effort);
         }
         let node = web_sequence.get(*index).ok_or_else(invalid)?;
         let mapping = node.as_mapping().ok_or_else(invalid)?;
@@ -167,7 +175,7 @@ fn runtime_config(web: &[u8], headless: &[u8]) -> Result<Vec<u8>, ApiError> {
         }
         sequence.push(mapping);
     }
-    Ok(result.to_string().into_bytes())
+    Ok((result.to_string().into_bytes(), settings))
 }
 
 pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
@@ -208,6 +216,11 @@ pub fn configure_command(
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &serde_json::Value) {
+    output.set_resolved_model(value["model"].as_str());
+    output.set_resolved_reasoning_effort(super::first_nonblank([
+        &value["reasoningEffort"],
+        &value["reasoning_effort"],
+    ]));
     if matches!(kind, "session" | "final") {
         output.set_session_id(value["sessionId"].as_str());
     }

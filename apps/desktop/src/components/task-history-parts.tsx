@@ -28,12 +28,45 @@ import { cn } from '@/lib/utils'
 export const taskTextClass =
   'whitespace-pre-wrap wrap-anywhere font-mono text-xs leading-relaxed tabular-nums select-text'
 
-export function CliDefaultBadge() {
+export function CliDefaultBadge({ resolved }: { resolved?: string }) {
   const { t } = useI18n()
+  const label = t('round.cliDefault')
+  const title = resolved ? t('round.cliResolved', { actual: resolved }) : label
   return (
-    <span className="flex h-5 w-fit max-w-full items-center gap-1 rounded-md bg-info-subtle px-1.5 text-xs leading-5 font-medium text-info select-text">
+    <span
+      className="flex h-5 w-fit max-w-full min-w-0 items-center gap-1 rounded-md bg-info-subtle px-1.5 text-xs leading-5 font-medium text-info select-text"
+      title={title}
+    >
       <Terminal aria-hidden="true" className="size-3 shrink-0" />
-      <span className="truncate">{t('round.cliDefault')}</span>
+      {resolved && <span className="sr-only">{label} · </span>}
+      <span className="truncate">{resolved ?? label}</span>
+    </span>
+  )
+}
+
+export function TaskExecutionSetting({
+  requested,
+  resolved,
+}: {
+  requested?: string | null
+  resolved?: string | null
+}) {
+  const { t } = useI18n()
+  const request = requested?.trim()
+  const actual = resolved?.trim()
+  if (!request) return <CliDefaultBadge resolved={actual || undefined} />
+  const value = actual || request
+  const differs = value !== request
+  const title = differs
+    ? t('round.overrideResolved', { requested: request, actual: value })
+    : value
+  return (
+    <span
+      className="block max-w-full truncate font-medium text-foreground"
+      title={title}
+    >
+      {value}
+      {differs && <span className="sr-only"> · {title}</span>}
     </span>
   )
 }

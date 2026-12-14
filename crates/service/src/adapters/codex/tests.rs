@@ -2,6 +2,22 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn captures_model_and_effort_from_exec_events() {
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        CliId::Codex,
+        r#"{"type":"thread.started","thread_id":"thread","model":"initial"}"#,
+    );
+    output.ingest(
+        CliId::Codex,
+        r#"{"type":"turn.started","turn":{"model":"actual","reasoning_effort":"high"}}"#,
+    );
+    output.ingest(CliId::Codex, r#"{"type":"turn.completed","model":" "}"#);
+    assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn configures_network_and_writable_roots_without_granting_them_to_read_only_tasks() {
     let mut config = pivor_core::Settings::default().agents.remove(0);
     config.codex_sandbox.network_access = true;

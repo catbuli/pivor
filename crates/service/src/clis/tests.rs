@@ -124,3 +124,16 @@ fn native_sessions_are_read_from_each_adapters_lifecycle_events() {
         assert_eq!(output.session_id.as_deref(), Some("native"), "{id:?}");
     }
 }
+#[test]
+fn resolved_settings_ignore_blank_values_and_track_observed_changes() {
+    let mut output = super::ParsedOutput::default();
+    assert!(!output.set_resolved_model(Some("  ")));
+    assert!(!output.set_resolved_reasoning_effort(None));
+    assert!(output.set_resolved_model(Some("  actual  ")));
+    assert!(output.set_resolved_reasoning_effort(Some(" high\n")));
+    assert!(!output.set_resolved_model(Some("actual")));
+    assert!(!output.set_resolved_reasoning_effort(Some("   ")));
+    assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+    assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+    assert!(output.set_resolved_reasoning_effort(Some("low")));
+}

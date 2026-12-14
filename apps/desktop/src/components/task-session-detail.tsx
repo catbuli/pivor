@@ -8,7 +8,7 @@ import { AgentLogo } from '@/components/agent-logo'
 import { CopyButton } from '@/components/shared/copy-button'
 import { SegmentedControl } from '@/components/shared/segmented-control'
 import {
-  CliDefaultBadge,
+  TaskExecutionSetting,
   HistoryFeedback,
   TaskCancelButton,
   TaskStatus,
@@ -243,14 +243,34 @@ export function TaskSessionDetail({
             <dl className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 leading-5 @lg:max-w-2/3 @xl:gap-x-4">
               {task &&
                 [
-                  { label: t('round.model'), value: task.model },
+                  {
+                    label: t('round.model'),
+                    value: (
+                      <TaskExecutionSetting
+                        requested={task.model}
+                        resolved={task.resolved_model}
+                      />
+                    ),
+                  },
                   {
                     label: t('session.effort'),
-                    value: task.reasoning_effort,
+                    value: (
+                      <TaskExecutionSetting
+                        requested={task.reasoning_effort}
+                        resolved={task.resolved_reasoning_effort}
+                      />
+                    ),
                   },
                   {
                     label: t('round.permission'),
-                    value: taskPermission(task.permission),
+                    value: (
+                      <span
+                        className="block truncate font-medium text-foreground"
+                        title={taskPermission(task.permission)}
+                      >
+                        {taskPermission(task.permission)}
+                      </span>
+                    ),
                   },
                 ].map(({ label, value }) => (
                   <div
@@ -258,15 +278,7 @@ export function TaskSessionDetail({
                     className="flex min-w-0 items-center gap-1.5 last:max-w-40 last:shrink-0"
                   >
                     <dt className="shrink-0">{label}</dt>
-                    <dd
-                      className={cn(
-                        'truncate select-text',
-                        value && 'font-medium text-foreground',
-                      )}
-                      title={value ?? t('round.cliDefault')}
-                    >
-                      {value ?? <CliDefaultBadge />}
-                    </dd>
+                    <dd className="min-w-0 select-text">{value}</dd>
                   </div>
                 ))}
             </dl>
