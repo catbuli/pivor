@@ -9,9 +9,8 @@ const loader = register({
 })
 const load = (path) => loader.import(path, import.meta.url)
 const { sessionRows } = await load('../src/lib/session-rows.ts')
-const { elapsed, inactivityDuration } = await load(
-  '../src/lib/task-progress.ts',
-)
+const { commandExitCode, elapsed, inactivityDuration, taskTimeline } =
+  await load('../src/lib/task-progress.ts')
 const { dashboardAlerts, dismissAlert, readDismissedAlerts } = await load(
   '../src/lib/dashboard-alerts.ts',
 )
@@ -53,6 +52,69 @@ const task = {
   prompt: 'Follow-up',
 }
 const session = { id: task.session_id, state: task.state }
+
+test('timeline preserves descriptive titles and merges reported step fields', () => {
+  const event = (sequence, step) => ({
+    sequence,
+    kind: 'item',
+    text: '',
+    occurred_at: `2026-12-14T00:00:0${sequence}Z`,
+    steps: [step],
+  })
+  const first = event(1, {
+    id: 'cmd',
+    title: 'Call tool: Bash',
+    state: 'running',
+    kind: 'command',
+    detail: 'rg needle src',
+  })
+  const failed = event(2, {
+    id: 'cmd',
+    title: 'Tool result',
+    state: 'failed',
+    exit_code: 1,
+  })
+  const sparse = event(3, { id: 'cmd', title: 'Tool result', state: 'failed' })
+  const { timeline, omittedCount } = taskTimeline([first, failed, sparse])
+  assert.equal(omittedCount, 0)
+  assert.equal(timeline.length, 1)
+  assert.deepEqual(timeline[0], {
+    key: 'step:cmd',
+    title: 'Call tool: Bash',
+    state: 'failed',
+    kind: 'command',
+    detail: 'rg needle src',
+    exit_code: 1,
+    firstTime: first.occurred_at,
+    lastTime: sparse.occurred_at,
+    events: [first, failed, sparse],
+  })
+  assert.equal(commandExitCode(timeline[0]), 1)
+  for (const fields of [
+    { exit_code: 0 },
+    { exit_code: undefined },
+    { kind: 'mcp_tool' },
+    { state: 'completed' },
+  ]) {
+    assert.equal(commandExitCode({ ...timeline[0], ...fields }), null)
+  }
+
+  const enriched = event(4, {
+    id: 'cmd',
+    title: 'cargo check',
+    state: 'completed',
+    kind: 'command',
+    detail: 'Completed in workspace',
+    exit_code: 0,
+  })
+  const retained = taskTimeline([sparse, enriched])
+  assert.equal(retained.omittedCount, 2)
+  assert.equal(retained.timeline[0].title, 'cargo check')
+  assert.equal(retained.timeline[0].kind, 'command')
+  assert.equal(retained.timeline[0].detail, 'Completed in workspace')
+  assert.equal(retained.timeline[0].exit_code, 0)
+  assert.deepEqual(taskTimeline([]), { timeline: [], omittedCount: 0 })
+})
 
 test('inactivity labels preserve exact intervals in both languages', (context) => {
   const previous = getLocale()

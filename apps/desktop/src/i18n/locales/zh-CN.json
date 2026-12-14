@@ -301,6 +301,8 @@
   "progress.empty": "暂无执行事件",
   "progress.event": "事件 · {{kind}}",
   "progress.eventCount": "{{count}} 条事件",
+  "progress.eventsOmitted": "仅保留最近 {{kept}} 条事件，更早的 {{omitted}} 条记录已省略",
+  "progress.exitCode": "退出码 {{code}}",
   "progress.lastActivity": "最近活动",
   "progress.noRunTime": "未记录执行耗时",
   "progress.noTime": "未记录时间",

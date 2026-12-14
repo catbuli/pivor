@@ -4,6 +4,7 @@ import {
   Activity,
   ChevronRight,
   Circle,
+  CircleAlert,
   CircleCheck,
   CircleX,
   Clock3,
@@ -14,7 +15,12 @@ import { EmptyState } from '@/ui/components/empty-state'
 import { Section } from '@/components/shared/section'
 import { taskTextClass } from './history'
 import { isTaskActive } from '@/lib/task-labels'
-import { elapsed, hasLiveElapsed, taskTimeline } from '@/lib/task-progress'
+import {
+  commandExitCode,
+  elapsed,
+  hasLiveElapsed,
+  taskTimeline,
+} from '@/lib/task-progress'
 import { useElapsedNow } from '@/lib/use-now'
 import { ElapsedTime } from '@/components/shared/elapsed-time'
 import { cn } from '@/lib/utils'
@@ -36,6 +42,11 @@ const stepStatus = {
     icon: CircleCheck,
   },
   failed: { label: 'taskState.failed', color: 'text-danger', icon: CircleX },
+  commandExited: {
+    label: 'progress.exitCode',
+    color: 'text-warning',
+    icon: CircleAlert,
+  },
   information: {
     label: 'progress.reported',
     color: 'text-muted-foreground',
@@ -89,7 +100,7 @@ function TaskElapsed({ task }: { task: TaskRecord }) {
 
 export function TaskProgress({ task }: { task: TaskRecord }) {
   const { locale, t } = useI18n()
-  const timeline = useMemo(
+  const { timeline, omittedCount } = useMemo(
     () => taskTimeline(task.events),
     [task.events, locale],
   )
@@ -121,12 +132,25 @@ export function TaskProgress({ task }: { task: TaskRecord }) {
           )}
         </p>
       )}
+      {omittedCount > 0 && (
+        <p className="pb-2 text-xs text-muted-foreground">
+          {t('progress.eventsOmitted', {
+            kept: task.events.length,
+            omitted: omittedCount,
+          })}
+        </p>
+      )}
       {timeline.length ? (
         <ol>
           {timeline.map((step) => {
             const state =
               step.state === 'running' && !active ? 'unfinished' : step.state
-            const { color, label, icon: Icon } = stepStatus[state]
+            const exitCode = commandExitCode(step)
+            const {
+              color,
+              label,
+              icon: Icon,
+            } = stepStatus[exitCode === null ? state : 'commandExited']
             return (
               <li
                 key={step.key}
@@ -148,6 +172,11 @@ export function TaskProgress({ task }: { task: TaskRecord }) {
                       <span className="block wrap-anywhere font-medium">
                         {step.title}
                       </span>
+                      {step.detail && (
+                        <span className="block text-xs wrap-anywhere text-muted-foreground">
+                          {step.detail}
+                        </span>
+                      )}
                       <span className="block text-xs text-muted-foreground tabular-nums">
                         {step.firstTime
                           ? new Date(step.firstTime).toLocaleTimeString(locale)
@@ -162,7 +191,11 @@ export function TaskProgress({ task }: { task: TaskRecord }) {
                         })}
                       </span>
                     </span>
-                    <span className={cn('text-xs', color)}>{t(label)}</span>
+                    <span className={cn('shrink-0 text-xs', color)}>
+                      {exitCode === null
+                        ? t(label)
+                        : t(label, { code: exitCode })}
+                    </span>
                     <ChevronRight
                       className="size-3.5 shrink-0 text-muted-foreground transition-disclosure group-open:rotate-90"
                       aria-hidden="true"

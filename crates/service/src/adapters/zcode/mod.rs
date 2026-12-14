@@ -1,7 +1,8 @@
 use super::{invalid_mcp_config, merge_json_mcp_config};
 use crate::clis::ParsedOutput;
 use pivor_core::{
-    ApiError, CliConfig, ExecutionStep, ExecutionStepState, PermissionMode, StartTaskRequest,
+    ApiError, CliConfig, ExecutionStep, ExecutionStepKind, ExecutionStepState, PermissionMode,
+    StartTaskRequest,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -162,12 +163,21 @@ fn tool_step(payload: &Value) -> Option<ExecutionStep> {
         "error" => ExecutionStepState::Failed,
         _ => return None,
     };
-    let title = match payload["toolName"].as_str() {
-        Some(name) => format!("Call tool: {name}"),
-        None if state == ExecutionStepState::Running => "Tool running".into(),
-        None => "Tool result".into(),
+    let inputs = [&payload["args"], &payload["input"], &payload["arguments"]];
+    if let Some(name) = super::first_nonblank([&payload["toolName"]]) {
+        return Some(super::tool_call_step(Some(id), Some(name), state, inputs));
+    }
+    let title = match state {
+        ExecutionStepState::Running => "Tool running",
+        _ => "Tool result",
     };
-    Some(super::execution_step(Some(id), title, state))
+    Some(super::execution_step(
+        Some(id),
+        title,
+        state,
+        None,
+        super::tool_detail(inputs).as_deref(),
+    ))
 }
 
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
@@ -187,13 +197,26 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
                 id,
                 "Response text",
                 ExecutionStepState::Information,
+                Some(ExecutionStepKind::Message),
+                super::first_nonblank([&payload["text"], &payload["delta"]]),
             )];
         }
-        "message.upserted" if payload["content"].is_string() => {
+        "message.upserted" => {
             return vec![super::execution_step(
                 None,
                 "Message updated",
                 ExecutionStepState::Information,
+                Some(ExecutionStepKind::Message),
+                super::first_nonblank([&payload["content"], &payload["text"]]),
+            )];
+        }
+        "text" => {
+            return vec![super::execution_step(
+                None,
+                "Response text",
+                ExecutionStepState::Information,
+                Some(ExecutionStepKind::Message),
+                super::first_nonblank([&value["text"], &payload["text"]]),
             )];
         }
         "assistant" | "user" => {}
@@ -204,27 +227,22 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
         .into_iter()
         .flatten()
         .filter_map(|block| match block["type"].as_str() {
-            Some("tool_use") => Some(super::execution_step(
+            Some("tool_use") => Some(super::tool_call_step(
                 block["id"].as_str(),
-                format!(
-                    "Call tool: {}",
-                    block["name"].as_str().unwrap_or("Unnamed tool")
-                ),
+                block["name"].as_str(),
                 ExecutionStepState::Running,
+                [&block["input"]],
             )),
-            Some("tool_result") => Some(super::execution_step(
+            Some("tool_result") => Some(super::tool_result_step(
                 block["tool_use_id"].as_str(),
-                "Tool result",
-                if block["is_error"] == true {
-                    ExecutionStepState::Failed
-                } else {
-                    ExecutionStepState::Completed
-                },
+                block["is_error"] == true,
             )),
             Some("text") => Some(super::execution_step(
                 None,
                 "Response text",
                 ExecutionStepState::Information,
+                Some(ExecutionStepKind::Message),
+                block["text"].as_str(),
             )),
             _ => None,
         })

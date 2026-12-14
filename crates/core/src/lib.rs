@@ -85,6 +85,7 @@ pub fn typescript_bindings() -> String {
         ResumeTaskRequest::decl(),
         TaskEvent::decl(),
         ExecutionStep::decl(),
+        ExecutionStepKind::decl(),
         ExecutionStepState::decl(),
         TaskFailureSource::decl(),
         TaskFailureCategory::decl(),

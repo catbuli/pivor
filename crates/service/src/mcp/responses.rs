@@ -238,6 +238,9 @@ mod tests {
                             id: None,
                             state: ExecutionStepState::Completed,
                             title: "  abc\n测试\"".repeat(80),
+                            kind: None,
+                            detail: None,
+                            exit_code: None,
                         };
                         2
                     ]

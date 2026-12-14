@@ -267,31 +267,26 @@ pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
 }
 
 pub fn execution_steps(kind: &str, value: &serde_json::Value) -> Vec<pivor_core::ExecutionStep> {
-    use pivor_core::ExecutionStepState;
-    let (title, state) = match kind {
-        "tool_call" => (
-            format!(
-                "Call tool: {}",
-                value["tool"].as_str().unwrap_or("Unnamed tool")
-            ),
+    use pivor_core::{ExecutionStepKind, ExecutionStepState};
+    let id = value["callId"].as_str();
+    let step = match kind {
+        "tool_call" => super::tool_call_step(
+            id,
+            value["tool"].as_str(),
             ExecutionStepState::Running,
+            [&value["args"], &value["input"], &value["arguments"]],
         ),
-        "tool_result" => (
-            "Tool result".into(),
-            if value.get("error").is_some_and(|error| !error.is_null()) {
-                ExecutionStepState::Failed
-            } else {
-                ExecutionStepState::Completed
-            },
+        "tool_result" => super::tool_result_step(id, !value["error"].is_null()),
+        "text" => super::execution_step(
+            id,
+            "Response text",
+            ExecutionStepState::Information,
+            Some(ExecutionStepKind::Message),
+            value["text"].as_str(),
         ),
-        "text" => ("Response text".into(), ExecutionStepState::Information),
         _ => return Vec::new(),
     };
-    vec![super::execution_step(
-        value["callId"].as_str(),
-        title,
-        state,
-    )]
+    vec![step]
 }
 
 pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {

@@ -282,6 +282,8 @@ async fn progress_timestamps_and_queue_positions_follow_execution_order() {
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].state, ExecutionStepState::Running);
     assert_eq!(steps[1].state, ExecutionStepState::Completed);
-    assert_eq!(steps[0].title, "Run command: cargo check");
+    assert_eq!(steps[0].title, "cargo check");
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::Command));
+    assert_eq!(steps[1].exit_code, Some(0));
     harness.close().await;
 }

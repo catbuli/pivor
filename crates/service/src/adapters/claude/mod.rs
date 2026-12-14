@@ -1,8 +1,8 @@
 use super::{invalid_mcp_config, mcp_conflict};
 use crate::{clis::ParsedOutput, executables::ExecutableEnvironment};
 use pivor_core::{
-    ApiError, CliConfig, CliId, CliModel, CliModelCatalog, ExecutionStep, ExecutionStepState,
-    PermissionMode, StartTaskRequest,
+    ApiError, CliConfig, CliId, CliModel, CliModelCatalog, ExecutionStep, ExecutionStepKind,
+    ExecutionStepState, PermissionMode, StartTaskRequest,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -366,27 +366,22 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
         .into_iter()
         .flatten()
         .filter_map(|block| match (kind, block["type"].as_str()) {
-            ("assistant", Some("tool_use")) => Some(super::execution_step(
+            ("assistant", Some("tool_use")) => Some(super::tool_call_step(
                 block["id"].as_str(),
-                format!(
-                    "Call tool: {}",
-                    block["name"].as_str().unwrap_or("Unnamed tool")
-                ),
+                block["name"].as_str(),
                 ExecutionStepState::Running,
+                [&block["input"]],
             )),
             ("assistant", Some("text")) => Some(super::execution_step(
                 None,
                 "Response text",
                 ExecutionStepState::Information,
+                Some(ExecutionStepKind::Message),
+                block["text"].as_str(),
             )),
-            ("user", Some("tool_result")) => Some(super::execution_step(
+            ("user", Some("tool_result")) => Some(super::tool_result_step(
                 block["tool_use_id"].as_str(),
-                "Tool result",
-                if block["is_error"] == true {
-                    ExecutionStepState::Failed
-                } else {
-                    ExecutionStepState::Completed
-                },
+                block["is_error"] == true,
             )),
             _ => None,
         })

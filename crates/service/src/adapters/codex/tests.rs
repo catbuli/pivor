@@ -1,5 +1,80 @@
 use super::*;
+use pivor_core::{ExecutionStepKind, ExecutionStepState};
 use serde_json::json;
+
+#[test]
+fn command_steps_unwrap_shells_and_report_exit_codes() {
+    for (command, expected) in [
+        ("/bin/zsh -lc 'rg  needle src'", "rg needle src"),
+        ("/bin/bash -lc \"cargo check\"", "cargo check"),
+        (
+            "sh -c 'printf \"%s\" '\\''done'\\'''",
+            "printf \"%s\" 'done'",
+        ),
+        ("sh -c 'echo \"$1\"' sh 'done'", "'echo \"$1\"' sh 'done'"),
+        ("echo 'sh -c data'", "echo 'sh -c data'"),
+    ] {
+        let steps = execution_steps(
+            "item.completed",
+            &json!({"item":{"type":"command_execution","id":"command","command":command,"status":"completed","exit_code":1}}),
+        );
+        assert_eq!(steps[0].title, expected);
+        assert_eq!(steps[0].kind, Some(ExecutionStepKind::Command));
+        assert_eq!(steps[0].state, ExecutionStepState::Failed);
+        assert_eq!(steps[0].exit_code, Some(1));
+    }
+    let steps = execution_steps(
+        "item.completed",
+        &json!({"item":{"type":"command_execution","exit_code":i64::MAX}}),
+    );
+    assert_eq!(steps[0].state, ExecutionStepState::Failed);
+    assert_eq!(steps[0].exit_code, None);
+}
+
+#[test]
+fn summarizes_file_search_tool_and_commentary_steps() {
+    let steps = execution_steps(
+        "item.completed",
+        &json!({"item":{"type":"file_change","changes":[
+            {"path":"a.rs"},{"path":"b.rs"},{"path":"a.rs"},{"path":"c.rs"},{"path":"d.rs"},{"path":"e.rs"}
+        ]}}),
+    );
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::FileChange));
+    assert_eq!(steps[0].title, "Edit 5 files");
+    assert_eq!(
+        steps[0].detail.as_deref(),
+        Some("a.rs, b.rs, c.rs, d.rs +1")
+    );
+
+    let steps = execution_steps(
+        "item.completed",
+        &json!({"item":{"type":"file_change","changes":[{"path":"src/main.rs"}]}}),
+    );
+    assert_eq!(steps[0].detail.as_deref(), Some("src/main.rs"));
+
+    let steps = execution_steps(
+        "item.updated",
+        &json!({"item":{"type":"mcp_tool_call","server":"local","tool":"lookup"}}),
+    );
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::McpTool));
+    assert_eq!(steps[0].title, "local / lookup");
+
+    let steps = execution_steps(
+        "item.started",
+        &json!({"item":{"type":"web_search","query":"  rust\n UTF-8  "}}),
+    );
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::Search));
+    assert_eq!(steps[0].detail.as_deref(), Some("rust UTF-8"));
+
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        pivor_core::CliId::Codex,
+        r#"{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"  正在\n 检查工作区  "}}"#,
+    );
+    assert_eq!(output.steps[0].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(output.steps[0].detail.as_deref(), Some("正在 检查工作区"));
+    assert_eq!(output.answer, "  正在\n 检查工作区  ");
+}
 
 #[test]
 fn captures_model_and_effort_from_exec_events() {

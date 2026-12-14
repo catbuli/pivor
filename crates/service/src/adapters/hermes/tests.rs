@@ -1,6 +1,14 @@
 use super::*;
-use pivor_core::CliId;
+use pivor_core::{CliId, ExecutionStepKind};
 use serde_json::json;
+
+#[test]
+fn summarizes_response_steps_and_leaves_unknown_events_unstructured() {
+    let steps = execution_steps("text", &json!({"text":"  Checking\n files  "}));
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(steps[0].detail.as_deref(), Some("Checking files"));
+    assert!(execution_steps("tool_result", &json!({"success":false})).is_empty());
+}
 
 #[test]
 fn parses_deltas_final_text_and_recoverable_tool_failures() {

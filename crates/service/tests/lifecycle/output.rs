@@ -369,18 +369,36 @@ async fn output_is_bounded_and_disconnect_does_not_cancel() {
     assert!(result.output.len() <= MAX_OUTPUT_BYTES);
     assert_eq!(result.output_total_bytes, Some(MAX_LOG_BYTES as u64));
     assert_eq!(result.output_source_truncated, Some(true));
+    assert!(result.events.len() >= 80);
     assert!(result.events.len() <= MAX_EVENTS);
-    assert!(
-        std::fs::metadata(
-            harness
-                .dir
-                .path()
-                .join(format!("data/logs/{}.jsonl", task.id))
-        )
-        .unwrap()
-        .len()
-            <= MAX_LOG_BYTES as u64
-    );
+    assert!(result.events[0].sequence > 1);
+    assert!(result.events.iter().all(|event| event.text.len() <= 512));
+    let retained_bytes: usize = result
+        .events
+        .iter()
+        .map(|event| {
+            event.text.len()
+                + event
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        step.title.len()
+                            + step.id.as_deref().unwrap_or_default().len()
+                            + step.detail.as_deref().unwrap_or_default().len()
+                    })
+                    .sum::<usize>()
+        })
+        .sum();
+    assert!(retained_bytes <= MAX_OUTPUT_BYTES);
+    let log = std::fs::read_to_string(
+        harness
+            .dir
+            .path()
+            .join(format!("data/logs/{}.jsonl", task.id)),
+    )
+    .unwrap();
+    assert!(log.len() <= MAX_LOG_BYTES);
+    assert!(log.contains(&"x".repeat(1024)));
     harness.close().await;
 }
 

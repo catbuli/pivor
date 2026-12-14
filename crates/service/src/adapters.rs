@@ -13,12 +13,15 @@ use crate::{
     files::RuntimeFileKind,
 };
 use pivor_core::{
-    ApiError, CliConfig, CliId, CliModelCatalog, ExecutionStep, ExecutionStepState, McpCheckItem,
-    McpCheckItemState, StartTaskRequest, TaskState,
+    ApiError, CliConfig, CliId, CliModelCatalog, ExecutionStep, ExecutionStepKind,
+    ExecutionStepState, McpCheckItem, McpCheckItemState, StartTaskRequest, TaskState,
 };
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{borrow::Cow, path::{Path, PathBuf}};
 use tokio::process::Command;
+
+const MAX_STEP_TITLE_BYTES: usize = 160;
+const MAX_STEP_DETAIL_BYTES: usize = 240;
 
 #[derive(Clone)]
 pub struct PluginFile {
@@ -308,14 +311,97 @@ pub fn execution_steps(id: CliId, kind: &str, value: &Value) -> Vec<ExecutionSte
 
 fn execution_step(
     id: Option<&str>,
-    title: impl Into<String>,
+    title: impl AsRef<str>,
     state: ExecutionStepState,
+    kind: Option<ExecutionStepKind>,
+    detail: Option<&str>,
 ) -> ExecutionStep {
     ExecutionStep {
         id: id.map(str::to_owned),
-        title: title.into(),
+        title: normalize_step_text(title.as_ref(), MAX_STEP_TITLE_BYTES),
         state,
+        kind,
+        detail: detail
+            .map(|text| normalize_step_text(text, MAX_STEP_DETAIL_BYTES))
+            .filter(|text| !text.is_empty()),
+        exit_code: None,
     }
+}
+
+fn normalize_step_text(text: &str, limit: usize) -> String {
+    let mut normalized = String::new();
+    for word in text.split_whitespace() {
+        let separator = usize::from(!normalized.is_empty());
+        let remaining = limit.saturating_sub(normalized.len() + separator);
+        let end = word.floor_char_boundary(remaining);
+        if end == 0 {
+            break;
+        }
+        if separator != 0 {
+            normalized.push(' ');
+        }
+        normalized.push_str(&word[..end]);
+        if end < word.len() {
+            break;
+        }
+    }
+    normalized
+}
+
+fn tool_step_kind(name: &str) -> ExecutionStepKind {
+    use ExecutionStepKind::*;
+    let name = name.trim().to_ascii_lowercase();
+    if name.starts_with("mcp__") || name.starts_with("mcp_") {
+        return McpTool;
+    }
+    match name.as_str() {
+        "bash" | "shell" | "terminal" | "exec" | "execute" | "command" | "exec_command"
+        | "run_command" | "shell_command" | "run_shell_command" => Command,
+        "edit" | "write" | "multiedit" | "multi_edit" | "edit_file" | "write_file"
+        | "file_change" | "replace" | "apply_patch" => FileChange,
+        "read" | "read_file" | "readfile" | "file_read" | "view_file" => FileRead,
+        "find" | "grep" | "glob" | "search" | "search_files" | "websearch" | "web_search"
+        | "webfetch" | "web_fetch" => Search,
+        _ => Tool,
+    }
+}
+
+fn tool_detail<'a>(inputs: impl IntoIterator<Item = &'a Value>) -> Option<String> {
+    inputs.into_iter().find_map(|input| {
+        let input = match input.as_str() {
+            Some(text) => Cow::Owned(serde_json::from_str(text).ok()?),
+            None => Cow::Borrowed(input),
+        };
+        first_nonblank(
+            ["command", "pattern", "query", "file_path", "path", "url"].map(|key| &input[key]),
+        )
+        .map(str::to_owned)
+    })
+}
+
+fn tool_call_step<'a>(
+    id: Option<&str>,
+    name: Option<&str>,
+    state: ExecutionStepState,
+    inputs: impl IntoIterator<Item = &'a Value>,
+) -> ExecutionStep {
+    let name = name.unwrap_or("Unnamed tool");
+    execution_step(
+        id,
+        format!("Call tool: {name}"),
+        state,
+        Some(tool_step_kind(name)),
+        tool_detail(inputs).as_deref(),
+    )
+}
+
+fn tool_result_step(id: Option<&str>, failed: bool) -> ExecutionStep {
+    let state = if failed {
+        ExecutionStepState::Failed
+    } else {
+        ExecutionStepState::Completed
+    };
+    execution_step(id, "Tool result", state, None, None)
 }
 
 pub fn mcp_config_path(id: CliId, home: &Path) -> PathBuf {

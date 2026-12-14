@@ -181,6 +181,26 @@ fn captures_settings_from_stream_json_init_and_result() {
     assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
 }
 
+#[cfg(test)]
+#[test]
+fn summarizes_only_reported_response_steps() {
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        CliId::Antigravity,
+        r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"  Checking\n files  "}}"#,
+    );
+    assert_eq!(
+        output.steps[0].kind,
+        Some(pivor_core::ExecutionStepKind::Message)
+    );
+    assert_eq!(output.steps[0].detail.as_deref(), Some("Checking files"));
+    output.ingest(
+        CliId::Antigravity,
+        r#"{"event":"step_update","step_update":{"step_type":"unknown"}}"#,
+    );
+    assert!(output.steps.is_empty());
+}
+
 pub fn plugin_dir(home: &Path) -> PathBuf {
     home.join(".gemini/config/plugins/pivor")
 }
@@ -269,12 +289,14 @@ fn plugin_manifest_bytes() -> Vec<u8> {
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
-    use pivor_core::ExecutionStepState;
+    use pivor_core::{ExecutionStepKind, ExecutionStepState};
     if kind == "step_update" && value["step_update"]["step_type"] == "agent_response" {
         return vec![super::execution_step(
             Some("agent_response"),
             "Generating response",
             ExecutionStepState::Running,
+            Some(ExecutionStepKind::Message),
+            value["step_update"]["text_delta"].as_str(),
         )];
     }
     if kind == "result" {
@@ -286,6 +308,8 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
             } else {
                 ExecutionStepState::Failed
             },
+            Some(ExecutionStepKind::Message),
+            value["result"]["response"].as_str(),
         )];
     }
     Vec::new()

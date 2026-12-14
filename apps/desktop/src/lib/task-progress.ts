@@ -1,6 +1,6 @@
 import { translate } from '@/i18n/locale'
 import { isTaskActive } from '@/lib/task-labels'
-import type { ExecutionStepState, TaskEvent, TaskRecord } from '@/bindings'
+import type { ExecutionStep, TaskEvent, TaskRecord } from '@/bindings'
 
 export function inactivityDuration(seconds: number) {
   if (seconds % 3600 === 0)
@@ -53,19 +53,29 @@ export function hasLiveElapsed(task: TaskRecord) {
   )
 }
 
-type TimelineStep = {
+type TimelineStep = Pick<
+  ExecutionStep,
+  'title' | 'state' | 'kind' | 'detail' | 'exit_code'
+> & {
   key: string
-  title: string
-  state: ExecutionStepState
   firstTime: string | null
   lastTime: string | null
   events: TaskEvent[]
 }
 
+const placeholderTitles = new Set([
+  'Tool running',
+  'Tool result',
+  'Call tool: Unnamed tool',
+  'No command provided',
+  'Editing files',
+  'MCP / Unnamed tool',
+])
+
 export function taskTimeline(events: TaskEvent[]) {
   const timeline = new Map<string, TimelineStep>()
   for (const event of events) {
-    const steps = event.steps?.length
+    const steps: ExecutionStep[] = event.steps?.length
       ? event.steps
       : [
           {
@@ -83,7 +93,16 @@ export function taskTimeline(events: TaskEvent[]) {
         : `event:${event.sequence}:${index}`
       const previous = timeline.get(key)
       if (previous) {
+        if (
+          placeholderTitles.has(previous.title) &&
+          !placeholderTitles.has(step.title)
+        ) {
+          previous.title = step.title
+        }
         previous.state = step.state
+        previous.kind = step.kind ?? previous.kind
+        previous.detail = step.detail ?? previous.detail
+        previous.exit_code = step.exit_code ?? previous.exit_code
         previous.lastTime = event.occurred_at
         previous.events.push(event)
       } else {
@@ -91,6 +110,9 @@ export function taskTimeline(events: TaskEvent[]) {
           key,
           title: step.title,
           state: step.state,
+          kind: step.kind,
+          detail: step.detail,
+          exit_code: step.exit_code,
           firstTime: event.occurred_at,
           lastTime: event.occurred_at,
           events: [event],
@@ -98,5 +120,21 @@ export function taskTimeline(events: TaskEvent[]) {
       }
     }
   }
-  return [...timeline.values()]
+  const firstSequence = events[0]?.sequence ?? 1
+  return {
+    timeline: [...timeline.values()],
+    omittedCount: Math.max(0, firstSequence - 1),
+  }
+}
+
+export function commandExitCode(step: TimelineStep) {
+  if (
+    step.kind === 'command' &&
+    step.state === 'failed' &&
+    step.exit_code != null &&
+    step.exit_code !== 0
+  ) {
+    return step.exit_code
+  }
+  return null
 }

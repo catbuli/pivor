@@ -54,6 +54,8 @@ fn streams_only_response_text_and_prefers_the_final_result() {
         r#"{"type":"message.upserted","payload":{"content":"user prompt"}}"#,
     );
     assert_eq!(output.steps[0].state, ExecutionStepState::Information);
+    assert_eq!(output.steps[0].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(output.steps[0].detail.as_deref(), Some("user prompt"));
     for kind in ["reasoning_delta", "tool_input_delta", "unknown"] {
         output.ingest(
             CliId::Zcode,
@@ -66,6 +68,8 @@ fn streams_only_response_text_and_prefers_the_final_result() {
         output.ingest(CliId::Zcode, &json!({"type":"model.streaming","payload":{"assistantMessageId":"msg-1","kind":"text_delta","delta":delta}}).to_string());
         assert_eq!(output.steps[0].id.as_deref(), Some("msg-1"));
         assert_eq!(output.steps[0].title, "Response text");
+        assert_eq!(output.steps[0].kind, Some(ExecutionStepKind::Message));
+        assert_eq!(output.steps[0].detail.as_deref(), Some(delta));
     }
     output.ingest(
         CliId::Zcode,
@@ -80,6 +84,32 @@ fn streams_only_response_text_and_prefers_the_final_result() {
     assert!(!output.truncated);
     assert!(output.completed);
     assert!(output.failure.is_none());
+}
+
+#[test]
+fn summarizes_native_and_legacy_tool_inputs() {
+    for key in ["args", "input", "arguments"] {
+        let mut payload = json!({"kind":"scheduled","toolCallId":"call-1","toolName":"Grep"});
+        payload[key] = json!({"path":"src", "pattern":"  fn\tmain  "});
+        let steps = execution_steps("tool.updated", &json!({"payload":payload}));
+        assert_eq!(steps[0].kind, Some(ExecutionStepKind::Search));
+        assert_eq!(steps[0].detail.as_deref(), Some("fn main"));
+    }
+    let steps = execution_steps(
+        "assistant",
+        &json!({"message":{"content":[
+            {"type":"tool_use","name":"Write","input":{"file_path":"src/main.rs"}},
+            {"type":"text","text":"  Updated\n  the file  "}
+        ]}}),
+    );
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::FileChange));
+    assert_eq!(steps[0].detail.as_deref(), Some("src/main.rs"));
+    assert_eq!(steps[1].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(steps[1].detail.as_deref(), Some("Updated the file"));
+
+    let steps = execution_steps("text", &json!({"text":"Standalone text"}));
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(steps[0].detail.as_deref(), Some("Standalone text"));
 }
 
 #[test]

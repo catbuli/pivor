@@ -98,9 +98,13 @@ fn parses_assistant_text_tool_steps_and_final_result() {
     assert_eq!(output.answer, "正在检查");
     assert_eq!(output.steps.len(), 2);
     assert_eq!(output.steps[0].state, ExecutionStepState::Information);
+    assert_eq!(output.steps[0].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(output.steps[0].detail.as_deref(), Some("正在检查"));
     assert_eq!(output.steps[1].state, ExecutionStepState::Running);
     assert_eq!(output.steps[1].id.as_deref(), Some("tool-1"));
     assert_eq!(output.steps[1].title, "Call tool: Bash");
+    assert_eq!(output.steps[1].kind, Some(ExecutionStepKind::Command));
+    assert_eq!(output.steps[1].detail.as_deref(), Some("cargo check"));
     for (is_error, state) in [
         (false, ExecutionStepState::Completed),
         (true, ExecutionStepState::Failed),
@@ -109,6 +113,8 @@ fn parses_assistant_text_tool_steps_and_final_result() {
         assert_eq!(output.steps.len(), 1);
         assert_eq!(output.steps[0].id.as_deref(), Some("tool-1"));
         assert_eq!(output.steps[0].state, state);
+        assert_eq!(output.steps[0].kind, None);
+        assert_eq!(output.steps[0].detail, None);
         assert!(output.failure.is_none());
     }
     output.ingest(CliId::Claude, &json!({"type":"result","subtype":"success","is_error":false,"result":"最终答案","session_id":"native-session"}).to_string());

@@ -289,35 +289,138 @@ fn execution_settings<'a>(
     )
 }
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
-    use pivor_core::ExecutionStepState;
+    use pivor_core::{ExecutionStepKind, ExecutionStepState};
     if !matches!(kind, "item.started" | "item.updated" | "item.completed") {
         return Vec::new();
     }
     let item = &value["item"];
-    let title = match item["type"].as_str() {
-        Some("command_execution") => format!(
-            "Run command: {}",
-            item["command"].as_str().unwrap_or("No command provided")
+    let id = item["id"].as_str();
+    let exit_code = item["exit_code"].as_i64();
+    let state = if item["status"] == "failed" || exit_code.is_some_and(|code| code != 0) {
+        ExecutionStepState::Failed
+    } else if kind == "item.completed" {
+        ExecutionStepState::Completed
+    } else {
+        ExecutionStepState::Running
+    };
+    let step = match item["type"].as_str() {
+        Some("command_execution") => {
+            let command = super::first_nonblank([&item["command"]])
+                .map(display_command)
+                .unwrap_or_else(|| "No command provided".into());
+            let mut step =
+                super::execution_step(id, command, state, Some(ExecutionStepKind::Command), None);
+            step.exit_code = exit_code.and_then(|code| i32::try_from(code).ok());
+            step
+        }
+        Some("file_change") => {
+            let (title, detail) = file_change_summary(&item["changes"]);
+            super::execution_step(
+                id,
+                title,
+                state,
+                Some(ExecutionStepKind::FileChange),
+                detail.as_deref(),
+            )
+        }
+        Some("mcp_tool_call") => super::execution_step(
+            id,
+            format!(
+                "{} / {}",
+                item["server"].as_str().unwrap_or("MCP"),
+                item["tool"].as_str().unwrap_or("Unnamed tool")
+            ),
+            state,
+            Some(ExecutionStepKind::McpTool),
+            None,
         ),
-        Some("mcp_tool_call") => format!(
-            "Call tool: {} / {}",
-            item["server"].as_str().unwrap_or("MCP"),
-            item["tool"].as_str().unwrap_or("Unnamed tool")
+        Some("web_search") => super::execution_step(
+            id,
+            "Searching the web",
+            state,
+            Some(ExecutionStepKind::Search),
+            item["query"].as_str(),
         ),
-        Some("file_change") => "Editing files".into(),
-        Some("web_search") => "Searching the web".into(),
-        Some("agent_message") => "Generating response".into(),
+        Some("agent_message") => super::execution_step(
+            id,
+            "Generating response",
+            state,
+            Some(ExecutionStepKind::Message),
+            item["text"].as_str(),
+        ),
         _ => return Vec::new(),
     };
-    let state =
-        if item["status"] == "failed" || item["exit_code"].as_i64().is_some_and(|code| code != 0) {
-            ExecutionStepState::Failed
-        } else if kind == "item.completed" {
-            ExecutionStepState::Completed
+    vec![step]
+}
+
+fn display_command(command: &str) -> std::borrow::Cow<'_, str> {
+    let Some((shell, arguments)) = command.split_once(char::is_whitespace) else {
+        return command.into();
+    };
+    let shell = shell.rsplit('/').next().unwrap_or(shell);
+    let Some((flag, script)) = arguments.trim_start().split_once(char::is_whitespace) else {
+        return command.into();
+    };
+    if !matches!(shell, "sh" | "bash" | "zsh" | "dash" | "ksh")
+        || !matches!(flag, "-c" | "-lc" | "-cl")
+    {
+        return command.into();
+    }
+    let script = script.trim();
+    if let Some(inner) = script
+        .strip_prefix('\'')
+        .and_then(|text| text.strip_suffix('\''))
+        && inner.split("'\\''").all(|part| !part.contains('\''))
+    {
+        return if inner.contains("'\\''") {
+            inner.replace("'\\''", "'").into()
         } else {
-            ExecutionStepState::Running
+            inner.into()
         };
-    vec![super::execution_step(item["id"].as_str(), title, state)]
+    }
+    script
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .filter(|inner| inner.split("\\\"").all(|part| !part.contains('"')))
+        .unwrap_or(script)
+        .into()
+}
+
+fn file_change_summary(changes: &Value) -> (String, Option<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let paths: Vec<_> = changes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|change| super::first_nonblank([&change["path"]]))
+        .filter(|path| seen.insert(*path))
+        .collect();
+    match paths.as_slice() {
+        [] => ("Editing files".into(), None),
+        [path] => ("Edit file".into(), Some((*path).into())),
+        paths => {
+            let count = paths.len();
+            let shown = &paths[..count.min(4)];
+            let suffix = if count > shown.len() {
+                format!(" +{}", count - shown.len())
+            } else {
+                String::new()
+            };
+            let mut detail = shown.join(", ");
+            if detail.len() + suffix.len() > super::MAX_STEP_DETAIL_BYTES {
+                let path_limit =
+                    (super::MAX_STEP_DETAIL_BYTES - suffix.len() - 2 * (shown.len() - 1))
+                        / shown.len();
+                detail = shown
+                    .iter()
+                    .map(|path| super::normalize_step_text(path, path_limit))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+            }
+            detail.push_str(&suffix);
+            (format!("Edit {count} files"), Some(detail))
+        }
+    }
 }
 
 pub(super) const DIRECTORIES: super::DirectoryRule =

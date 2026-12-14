@@ -211,6 +211,27 @@ pub struct ExecutionStep {
     pub id: Option<String>,
     pub title: String,
     pub state: ExecutionStepState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<ExecutionStepKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStepKind {
+    Command,
+    FileChange,
+    FileRead,
+    Search,
+    McpTool,
+    Tool,
+    Message,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -436,6 +457,37 @@ impl TaskRecord {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_event_steps_round_trip_without_optional_fields() {
+        let legacy = json!({
+            "sequence": 1,
+            "kind": "item.completed",
+            "text": "",
+            "occurred_at": null,
+            "steps": [{"id": "step-1", "title": "Run command: cargo check", "state": "completed"}]
+        });
+        let mut event: TaskEvent = serde_json::from_value(legacy.clone()).unwrap();
+        let step = &event.steps[0];
+        assert_eq!(step.kind, None);
+        assert_eq!(step.detail, None);
+        assert_eq!(step.exit_code, None);
+        assert_eq!(
+            serde_json::to_value(&event).unwrap()["steps"],
+            legacy["steps"]
+        );
+
+        let step = &mut event.steps[0];
+        step.kind = Some(ExecutionStepKind::Command);
+        step.detail = Some("cargo check".into());
+        step.exit_code = Some(0);
+        let serialized = serde_json::to_value(&event).unwrap();
+        assert_eq!(serialized["steps"][0]["kind"], "command");
+        let event: TaskEvent = serde_json::from_value(serialized).unwrap();
+        assert_eq!(event.steps[0].kind, Some(ExecutionStepKind::Command));
+        assert_eq!(event.steps[0].detail.as_deref(), Some("cargo check"));
+        assert_eq!(event.steps[0].exit_code, Some(0));
+    }
 
     #[test]
     fn resolved_execution_settings_round_trip_with_legacy_task_records() {

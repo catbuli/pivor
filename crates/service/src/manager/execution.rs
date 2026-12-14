@@ -11,7 +11,21 @@ use tokio::{
 };
 
 const MAX_STDOUT_LINE_BYTES: usize = 2 * MAX_LOG_BYTES;
+const MAX_EVENT_TEXT_BYTES: usize = 512;
 type OutputEvent = Result<(bool, String, bool), ApiError>;
+
+fn event_text_bytes(event: &TaskEvent) -> usize {
+    event.text.len()
+        + event
+            .steps
+            .iter()
+            .map(|step| {
+                step.title.len()
+                    + step.id.as_ref().map_or(0, String::len)
+                    + step.detail.as_ref().map_or(0, String::len)
+            })
+            .sum::<usize>()
+}
 
 async fn rollout_observation(
     receiver: &mut Option<tokio::sync::mpsc::Receiver<clis::ResolvedSettings>>,
@@ -501,16 +515,16 @@ impl TaskManager {
                         record.output = parsed.answer[..bounded_len].to_owned();
                         record.output_truncated |= truncated || parsed.truncated || parsed.answer.len() > bounded_len;
                         let mut text = line;
-                        cap(&mut text, 2048);
-                        output_bytes += text.len();
+                        cap(&mut text, MAX_EVENT_TEXT_BYTES);
                         let occurred_at = crate::now();
                         let steps = if stderr { Vec::new() } else { std::mem::take(&mut parsed.steps) };
-                        output_bytes += steps.iter().map(|step| step.title.len() + step.id.as_ref().map_or(0, String::len)).sum::<usize>();
-                        record.events.push(TaskEvent { sequence, kind, text, occurred_at: Some(occurred_at.clone()), steps });
+                        let event = TaskEvent { sequence, kind, text, occurred_at: Some(occurred_at.clone()), steps };
+                        output_bytes += event_text_bytes(&event);
+                        record.events.push(event);
                         while record.events.len() > MAX_EVENTS || output_bytes > MAX_OUTPUT_BYTES {
                             if record.events.is_empty() { break; }
                             let removed = record.events.remove(0);
-                            output_bytes = output_bytes.saturating_sub(removed.text.len() + removed.steps.iter().map(|step| step.title.len() + step.id.as_ref().map_or(0, String::len)).sum::<usize>());
+                            output_bytes -= event_text_bytes(&removed);
                             record.output_truncated = true;
                         }
                         record.updated_at = occurred_at.clone();

@@ -125,7 +125,7 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
 }
 
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionStep> {
-    use pivor_core::ExecutionStepState;
+    use pivor_core::{ExecutionStepKind, ExecutionStepState};
     let (title, state) = match kind {
         "text" => ("Response text", ExecutionStepState::Information),
         "result" => (
@@ -138,7 +138,13 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
         ),
         _ => return Vec::new(),
     };
-    vec![super::execution_step(None, title, state)]
+    vec![super::execution_step(
+        None,
+        title,
+        state,
+        Some(ExecutionStepKind::Message),
+        value["text"].as_str(),
+    )]
 }
 
 pub(super) const DIRECTORIES: super::DirectoryRule =

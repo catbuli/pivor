@@ -301,6 +301,8 @@
   "progress.empty": "No execution events yet",
   "progress.event": "Event: {{kind}}",
   "progress.eventCount": "Events: {{count}}",
+  "progress.eventsOmitted": "Showing the latest {{kept}} events. Earlier events omitted: {{omitted}}.",
+  "progress.exitCode": "Exit {{code}}",
   "progress.lastActivity": "Last activity",
   "progress.noRunTime": "Run time unavailable",
   "progress.noTime": "Time not recorded",

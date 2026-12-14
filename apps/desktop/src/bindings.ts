@@ -348,7 +348,19 @@ export type ExecutionStep = {
   id: string | null
   title: string
   state: ExecutionStepState
+  kind?: ExecutionStepKind
+  detail?: string
+  exit_code?: number
 }
+
+export type ExecutionStepKind =
+  | 'command'
+  | 'file_change'
+  | 'file_read'
+  | 'search'
+  | 'mcp_tool'
+  | 'tool'
+  | 'message'
 
 export type ExecutionStepState =
   'running' | 'completed' | 'failed' | 'information'

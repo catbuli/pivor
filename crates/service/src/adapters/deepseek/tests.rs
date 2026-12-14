@@ -1,4 +1,64 @@
 use super::*;
+use pivor_core::{ExecutionStepKind, ExecutionStepState};
+
+#[test]
+fn classifies_tools_and_summarizes_structured_and_serialized_arguments() {
+    for (tool, field, payload, kind, detail) in [
+        (
+            "read_file",
+            "args",
+            json!({"path":"src/main.rs"}),
+            ExecutionStepKind::FileRead,
+            "src/main.rs",
+        ),
+        (
+            "run_command",
+            "input",
+            json!({"command":"  cargo\tcheck  "}),
+            ExecutionStepKind::Command,
+            "cargo check",
+        ),
+        (
+            "mcp__local__lookup",
+            "arguments",
+            json!(r#"{"url":"https://example.com"}"#),
+            ExecutionStepKind::McpTool,
+            "https://example.com",
+        ),
+    ] {
+        let mut value = json!({"tool":tool,"callId":"call-1"});
+        value[field] = payload;
+        let steps = execution_steps("tool_call", &value);
+        assert_eq!(steps[0].id.as_deref(), Some("call-1"));
+        assert_eq!(steps[0].kind, Some(kind));
+        assert_eq!(steps[0].detail.as_deref(), Some(detail));
+    }
+    let steps = execution_steps("tool_result", &json!({"callId":"call-1","error":"failed"}));
+    assert_eq!(steps[0].state, ExecutionStepState::Failed);
+    assert_eq!(steps[0].detail, None);
+
+    let steps = execution_steps("text", &json!({"text":"检查\n完成"}));
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::Message));
+    assert_eq!(steps[0].detail.as_deref(), Some("检查 完成"));
+}
+
+#[test]
+fn bounds_utf8_titles_and_details_and_omits_blank_details() {
+    let steps = execution_steps(
+        "tool_call",
+        &json!({"tool":"界".repeat(100),"input":{"query":"   a\t 文".to_owned() + &"文".repeat(100)}}),
+    );
+    assert_eq!(steps[0].kind, Some(ExecutionStepKind::Tool));
+    assert!(steps[0].title.len() <= 160);
+    assert!(steps[0].title.len() > 157);
+    let detail = steps[0].detail.as_deref().unwrap();
+    assert!(detail.len() <= 240);
+    assert!(detail.len() > 237);
+    assert!(detail.starts_with("a 文"));
+
+    let steps = execution_steps("text", &json!({"text":" \n\t "}));
+    assert_eq!(steps[0].detail, None);
+}
 
 #[test]
 fn stream_settings_can_replace_runtime_configuration_defaults() {
