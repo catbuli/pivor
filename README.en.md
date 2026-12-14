@@ -171,6 +171,8 @@ pnpm run dev
 
 For browser-only UI preview, run `pnpm run service` and `pnpm run web` in separate terminals.
 
+`pnpm test:desktop` checks desktop state logic with simulated timers and events. `pnpm build` type-checks and builds the frontend. Both commands can run offline.
+
 ### Bundle & Install Locally (macOS)
 
 ```sh

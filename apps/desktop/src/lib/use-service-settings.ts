@@ -1,9 +1,10 @@
 import { translate } from '@/i18n'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, errorMessage, type Snapshot } from '@/api'
 import type { CliConfig, CliId, Settings } from '@/bindings'
 import { useMcpConnections } from '@/lib/use-mcp-connections'
-import { observeTaskUpdates, taskPollInterval } from '@/lib/task-updates'
+import { observeTaskRefresh } from '@/lib/task-updates'
+import { isPageVisible } from '@/lib/page-visibility'
 import { useToast } from '@/lib/use-toast'
 import { latestRequest } from '@/lib/latest-request'
 
@@ -20,12 +21,17 @@ export function useServiceSettings() {
     invalidWorkspace: boolean
   } | null>(null)
   const savingRef = useRef(false)
-  const snapshots = useRef(latestRequest(() => api.snapshot()))
-  const dirty =
-    !!form &&
-    !!snapshot &&
-    JSON.stringify(form) !== JSON.stringify(snapshot.settings)
-  const conflict = dirty && form.revision !== snapshot.settings.revision
+  const [snapshots] = useState(() => latestRequest(api.snapshot))
+  const savedSettings = snapshot?.settings
+  const dirty = useMemo(
+    () =>
+      !!form &&
+      !!savedSettings &&
+      form !== savedSettings &&
+      JSON.stringify(form) !== JSON.stringify(savedSettings),
+    [form, savedSettings],
+  )
+  const conflict = dirty && form?.revision !== savedSettings?.revision
   const invalidInactivity =
     form?.task_inactivity_warning_secs != null &&
     form.task_inactivity_timeout_secs != null &&
@@ -35,7 +41,7 @@ export function useServiceSettings() {
 
   const refresh = useCallback(async () => {
     if (savingRef.current) return
-    const request = snapshots.current.run()
+    const request = snapshots.run()
     try {
       const value = await request.request
       if (!request.current()) return
@@ -49,40 +55,29 @@ export function useServiceSettings() {
       if (request.current()) setLoading(false)
       request.finish()
     }
-  }, [])
+  }, [snapshots])
   const refreshAfterScan = useCallback(() => {
-    snapshots.current.invalidate()
+    snapshots.invalidate()
     return refresh()
-  }, [refresh])
+  }, [refresh, snapshots])
   const connections = useMcpConnections(refreshAfterScan)
   useEffect(() => {
-    void refresh()
-    let interval: ReturnType<typeof setInterval>
-    const rearm = () => {
-      clearInterval(interval)
-      interval = setInterval(() => void refresh(), taskPollInterval())
-    }
-    rearm()
-    const stop = observeTaskUpdates((_, event) => {
-      if (event) return
-      rearm()
-      void refresh()
-    })
-    return () => {
-      snapshots.current.invalidate()
-      stop()
-      clearInterval(interval)
-    }
-  }, [refresh])
+    if (isPageVisible()) void refresh()
+    return () => snapshots.invalidate()
+  }, [refresh, snapshots])
 
-  const checkingVersions = snapshot?.agents.some(
-    (agent) => agent.startup_checking,
+  const checkingVersions =
+    snapshot?.agents.some((agent) => agent.startup_checking) ?? false
+  useEffect(
+    () =>
+      observeTaskRefresh(
+        () => void refresh(),
+        'poll',
+        undefined,
+        checkingVersions,
+      ),
+    [checkingVersions, refresh],
   )
-  useEffect(() => {
-    if (!checkingVersions) return
-    const interval = setInterval(() => void refresh(), 1000)
-    return () => clearInterval(interval)
-  }, [checkingVersions, refresh])
 
   const changeAgent = (id: CliId, patch: Partial<CliConfig>) => {
     setForm(
@@ -99,7 +94,7 @@ export function useServiceSettings() {
     if (!form || !dirty || conflict || invalidInactivity || savingRef.current)
       return
     savingRef.current = true
-    snapshots.current.invalidate()
+    snapshots.invalidate()
     setSaving(true)
     setFailedSave(null)
     let saved = false

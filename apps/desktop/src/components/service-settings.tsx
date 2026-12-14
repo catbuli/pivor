@@ -2,6 +2,7 @@ import { useI18n, type MessageKey } from '@/i18n'
 import { StatusBadge } from '@/components/shared/status-badge'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { KeyValueList } from '@/components/shared/key-value-list'
+import { ElapsedTime } from '@/components/shared/elapsed-time'
 import { Section } from '@/components/shared/section'
 import { SurfaceCard } from '@/components/shared/surface-card'
 import { useEffect, useRef, useState } from 'react'
@@ -19,8 +20,6 @@ import { api, errorMessage } from '@/api'
 import type { ServiceStart, ServiceStatus } from '@/bindings'
 import { AffectedTasks } from '@/components/service-startup'
 import { isTaskActive } from '@/lib/task-labels'
-import { duration } from '@/lib/task-progress'
-import { useNow } from '@/lib/use-now'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { Button } from '@/components/ui/button'
@@ -46,7 +45,6 @@ export function ServiceSettings({
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [busy, setBusy] = useState<MessageKey | ''>('')
   const notify = useToast()
-  const now = useNow()
   const title = useRef<HTMLHeadingElement>(null)
   const actionButton = useRef<HTMLButtonElement | null>(null)
   const [restoreFocus, setRestoreFocus] = useState(false)
@@ -214,9 +212,11 @@ export function ServiceSettings({
                 {
                   label: t('service.uptime'),
                   value:
-                    online && health?.started_at
-                      ? duration(now - Date.parse(health.started_at))
-                      : '—',
+                    online && health?.started_at ? (
+                      <ElapsedTime since={health.started_at} />
+                    ) : (
+                      '—'
+                    ),
                 },
                 {
                   label: t('service.activeTasks'),

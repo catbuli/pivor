@@ -1,5 +1,5 @@
 import { useI18n } from '@/i18n'
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import {
   ArrowRight,
   ChevronLeft,
@@ -16,13 +16,15 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { cliNames } from '@/lib/cli-labels'
 import {
+  nextRelativeTaskTime,
   relativeTaskTime,
   pathName,
   taskStateName,
   taskStateTones,
   taskTime,
 } from '@/lib/task-labels'
-import { elapsed } from '@/lib/task-progress'
+import { elapsed, hasLiveElapsed } from '@/lib/task-progress'
+import { nextSecond, useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 
 export const taskTextClass =
@@ -71,13 +73,35 @@ export function TaskExecutionSetting({
   )
 }
 
-export function taskListTime(dateTime: string, now: number, task?: TaskRecord) {
+function TaskListTime({
+  dateTime,
+  task,
+  selected,
+}: {
+  dateTime: string
+  task?: TaskRecord
+  selected: boolean
+}) {
+  const nextRelative = useCallback(
+    (now: number) => nextRelativeTaskTime(dateTime, now),
+    [dateTime],
+  )
+  const live = task && hasLiveElapsed(task)
+  const fixed = task && !live && elapsed(task, 0).label
+  const now = useNow(live ? nextSecond : fixed ? null : nextRelative)
   const timing = task && elapsed(task, now)
-  return {
-    dateTime,
-    description: timing?.description ?? taskTime(dateTime),
-    label: timing?.label ?? relativeTaskTime(dateTime, now),
-  }
+  return (
+    <time
+      className={cn(
+        'relative max-w-26 shrink-0 truncate text-xs tabular-nums',
+        selected ? 'text-foreground' : 'text-muted-foreground',
+      )}
+      dateTime={dateTime}
+      title={timing?.description ?? taskTime(dateTime)}
+    >
+      {timing?.label ?? relativeTaskTime(dateTime, now)}
+    </time>
+  )
 }
 
 export function TaskListRow({
@@ -86,7 +110,8 @@ export function TaskListRow({
   title,
   state,
   cwd,
-  time,
+  updatedAt,
+  task,
   metadata,
   action,
   selected,
@@ -97,7 +122,8 @@ export function TaskListRow({
   title: string
   state: TaskState
   cwd: string
-  time: ReturnType<typeof taskListTime>
+  updatedAt: string
+  task?: TaskRecord
   metadata?: ReactNode
   action?: ReactNode
   selected: boolean
@@ -147,16 +173,7 @@ export function TaskListRow({
           >
             {title}
           </span>
-          <time
-            className={cn(
-              'relative max-w-26 shrink-0 truncate text-xs tabular-nums',
-              selected ? 'text-foreground' : 'text-muted-foreground',
-            )}
-            dateTime={time.dateTime}
-            title={time.description}
-          >
-            {time.label}
-          </time>
+          <TaskListTime dateTime={updatedAt} task={task} selected={selected} />
         </span>
         <span
           className={cn(

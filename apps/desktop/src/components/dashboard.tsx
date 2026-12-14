@@ -18,6 +18,7 @@ import { DashboardTasks } from '@/components/dashboard-tasks'
 import type { TaskTarget } from '@/lib/dashboard-alerts'
 import { useRef, type ReactNode } from 'react'
 import { EmptyState } from '@/components/shared/empty-state'
+import { ElapsedTime } from '@/components/shared/elapsed-time'
 import { Section } from '@/components/shared/section'
 import { StatusDot } from '@/components/shared/status-badge'
 import { SurfaceCard } from '@/components/shared/surface-card'
@@ -31,11 +32,9 @@ import {
   type CliState,
 } from '@/lib/cli-labels'
 import { formatBytes } from '@/lib/format-bytes'
-import { duration } from '@/lib/task-progress'
 import { sortActiveTasks } from '@/lib/task-labels'
 import { cn } from '@/lib/utils'
 import type { McpConnections } from '@/lib/use-mcp-connections'
-import { useNow } from '@/lib/use-now'
 import { useTaskQuery } from '@/lib/use-task-query'
 
 type DashboardProps = {
@@ -78,7 +77,6 @@ export function Dashboard({
   const { t } = useI18n()
   const history = useTaskQuery(api.historyUsage, refreshKey)
   const agentsHeading = useRef<HTMLHeadingElement>(null)
-  const now = useNow()
   const health = snapshot.health
   const online = !offline
   const detected = detectedIds.flatMap((id) =>
@@ -122,9 +120,13 @@ export function Dashboard({
             {online ? t('dashboard.online') : t('dashboard.offline')}
           </span>
           <span className="text-xs tabular-nums">
-            {online && health.started_at
-              ? `${t('service.uptime')} ${duration(now - Date.parse(health.started_at))}`
-              : `v${health.version}`}
+            {online && health.started_at ? (
+              <>
+                {t('service.uptime')} <ElapsedTime since={health.started_at} />
+              </>
+            ) : (
+              `v${health.version}`
+            )}
           </span>
         </button>
         <Metric
@@ -181,7 +183,6 @@ export function Dashboard({
         loading={tasks === null}
         taskError={taskError}
         retryTasks={retryTasks}
-        now={now}
         refreshKey={refreshKey}
         offline={offline}
         cancelling={cancelling}

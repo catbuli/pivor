@@ -14,8 +14,9 @@ import { EmptyState } from '@/components/shared/empty-state'
 import { Section } from '@/components/shared/section'
 import { taskTextClass } from '@/components/task-history-parts'
 import { isTaskActive } from '@/lib/task-labels'
-import { duration, elapsed, taskTimeline } from '@/lib/task-progress'
-import { useNow } from '@/lib/use-now'
+import { elapsed, hasLiveElapsed, taskTimeline } from '@/lib/task-progress'
+import { useElapsedNow } from '@/lib/use-now'
+import { ElapsedTime } from '@/components/shared/elapsed-time'
 import { cn } from '@/lib/utils'
 
 const stepStatus = {
@@ -50,7 +51,7 @@ export function TaskActivityLink({
   onOpen: () => void
 }) {
   const { t } = useI18n()
-  const now = useNow()
+  const now = useElapsedNow(hasLiveElapsed(task))
   const timing = elapsed(task, now)
   const latest = useMemo(() => {
     for (let i = task.events.length - 1; i >= 0; i--) {
@@ -82,9 +83,12 @@ export function TaskActivityLink({
   )
 }
 
+function TaskElapsed({ task }: { task: TaskRecord }) {
+  return elapsed(task, useElapsedNow(hasLiveElapsed(task))).description
+}
+
 export function TaskProgress({ task }: { task: TaskRecord }) {
   const { locale, t } = useI18n()
-  const now = useNow()
   const timeline = useMemo(
     () => taskTimeline(task.events),
     [task.events, locale],
@@ -98,7 +102,7 @@ export function TaskProgress({ task }: { task: TaskRecord }) {
       actions={
         <>
           <Clock3 className="size-3.5" aria-hidden="true" />
-          {elapsed(task, now).description}
+          <TaskElapsed task={task} />
         </>
       }
       className="space-y-1"
@@ -109,10 +113,12 @@ export function TaskProgress({ task }: { task: TaskRecord }) {
           <time dateTime={task.last_activity_at}>
             {new Date(task.last_activity_at).toLocaleTimeString(locale)}
           </time>
-          {active &&
-            t('progress.activityAgo', {
-              time: duration(now - Date.parse(task.last_activity_at)),
-            })}
+          {active && (
+            <ElapsedTime
+              since={task.last_activity_at}
+              format={(time) => t('progress.activityAgo', { time })}
+            />
+          )}
         </p>
       )}
       {timeline.length ? (

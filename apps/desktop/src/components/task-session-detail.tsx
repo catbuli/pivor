@@ -89,7 +89,6 @@ export function TaskSessionDetail({
         path = [...path, detail.next_cursor]
         detail = await fetchPage(detail.next_cursor)
       }
-      located.current = path
     }
     return { detail, path }
   }, [sessionId, initialTaskId, cursors])
@@ -98,6 +97,9 @@ export function TaskSessionDetail({
     refreshKey,
     { sessionId },
   )
+  useEffect(() => {
+    if (value && !cursors) located.current = value.path
+  }, [value, cursors])
   const session = (value ?? previousValue)?.detail.session
   const turns = value?.detail.tasks ?? []
   const selectedId =

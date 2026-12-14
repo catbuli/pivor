@@ -46,6 +46,13 @@ export function elapsed(task: TaskRecord, now: number) {
   return { label: task.finished_at ? description : time, description }
 }
 
+export function hasLiveElapsed(task: TaskRecord) {
+  return (
+    task.state === 'queued' ||
+    (isTaskActive(task.state) && !!task.started_at && !task.finished_at)
+  )
+}
+
 type TimelineStep = {
   key: string
   title: string

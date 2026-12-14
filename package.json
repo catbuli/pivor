@@ -20,7 +20,7 @@
     "format": "pnpm exec prettier --write apps/desktop/src \"apps/desktop/vite.*.config.ts\" scripts",
     "test:rust": "cargo test --workspace --features test-fixtures --locked",
     "test:preview": "node --test apps/desktop/tests/preview-proxy.test.mjs",
-    "test:desktop": "node --test apps/desktop/tests/latest-request.test.mjs apps/desktop/tests/changelog-markdown.test.mjs apps/desktop/tests/client-updates.test.mjs apps/desktop/tests/desktop-state.test.mjs",
+    "test:desktop": "node --test apps/desktop/tests/latest-request.test.mjs apps/desktop/tests/changelog-markdown.test.mjs apps/desktop/tests/client-updates.test.mjs apps/desktop/tests/desktop-state.test.mjs apps/desktop/tests/refresh-lifecycle.test.mjs",
     "test:release": "node --test scripts/tests/release-scripts.test.mjs",
     "test:upstream": "node --test \"scripts/upstream-watch/*.test.mjs\"",
     "test:agent": "cargo test -p pivor-cli --test real_agent --locked -- --ignored --nocapture",

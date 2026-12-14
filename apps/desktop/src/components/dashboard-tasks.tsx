@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from 'react'
+import { useCallback, useRef, useState, type RefObject } from 'react'
 import {
   Activity,
   ArrowUpRight,
@@ -26,17 +26,20 @@ import { cliNames } from '@/lib/cli-labels'
 import {
   dashboardAlerts,
   dismissAlert,
+  failureWindow,
   readDismissedAlerts,
   type TaskTarget,
 } from '@/lib/dashboard-alerts'
 import {
+  nextRelativeTaskTime,
   pathName,
   relativeTaskTime,
   taskStateName,
   taskStateTones,
   taskTime,
 } from '@/lib/task-labels'
-import { elapsed } from '@/lib/task-progress'
+import { elapsed, hasLiveElapsed } from '@/lib/task-progress'
+import { useElapsedNow, useNow } from '@/lib/use-now'
 import { useTaskQuery } from '@/lib/use-task-query'
 
 const rowClass =
@@ -45,13 +48,7 @@ const openClass =
   'flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2.5 pl-4 text-left @max-2xl:py-2'
 const countClass = 'text-xs font-normal text-muted-foreground tabular-nums'
 
-function AlertSummary({
-  task,
-  now,
-}: {
-  task: TaskActivitySummary
-  now: number
-}) {
+function AlertSummary({ task }: { task: TaskActivitySummary }) {
   const { t } = useI18n()
   const category = task.failure_category
   const reason =
@@ -75,13 +72,7 @@ function AlertSummary({
           <span className="truncate" title={task.prompt_preview}>
             {cliNames[task.cli_id]} · {task.prompt_preview}
           </span>
-          <time
-            className="shrink-0"
-            dateTime={task.updated_at}
-            title={taskTime(task.updated_at)}
-          >
-            · {relativeTaskTime(task.updated_at, now)}
-          </time>
+          <AlertTime dateTime={task.updated_at} />
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-1 text-xs font-medium">
@@ -98,10 +89,36 @@ function AlertSummary({
   )
 }
 
-function ActiveSummary({ task, now }: { task: TaskRecord; now: number }) {
+function AlertTime({ dateTime }: { dateTime: string }) {
+  const nextTick = useCallback(
+    (now: number) => nextRelativeTaskTime(dateTime, now),
+    [dateTime],
+  )
+  const now = useNow(nextTick)
+  return (
+    <time className="shrink-0" dateTime={dateTime} title={taskTime(dateTime)}>
+      · {relativeTaskTime(dateTime, now)}
+    </time>
+  )
+}
+
+function ActiveTime({ task }: { task: TaskRecord }) {
+  const { t } = useI18n()
+  const timing = elapsed(task, useElapsedNow(hasLiveElapsed(task)))
+  return (
+    timing.label && (
+      <span className="text-muted-foreground tabular-nums">
+        {task.state === 'queued'
+          ? t('progress.queueWaiting', { time: timing.label })
+          : timing.description}
+      </span>
+    )
+  )
+}
+
+function ActiveSummary({ task }: { task: TaskRecord }) {
   const { t } = useI18n()
   const queued = task.state === 'queued'
-  const timing = elapsed(task, now)
   const tone = taskStateTones[task.state]
   return (
     <>
@@ -128,13 +145,7 @@ function ActiveSummary({ task, now }: { task: TaskRecord; now: number }) {
             ? t('dashboard.queuePosition', { position: task.queue_position })
             : taskStateName(task.state)}
         </StatusDot>
-        {timing.label && (
-          <span className="text-muted-foreground tabular-nums">
-            {queued
-              ? t('progress.queueWaiting', { time: timing.label })
-              : timing.description}
-          </span>
-        )}
+        <ActiveTime task={task} />
       </span>
     </>
   )
@@ -146,7 +157,6 @@ export function DashboardTasks({
   loading,
   taskError,
   retryTasks,
-  now,
   refreshKey,
   offline,
   cancelling,
@@ -158,7 +168,6 @@ export function DashboardTasks({
   loading: boolean
   taskError: string
   retryTasks: () => void
-  now: number
   refreshKey: number
   offline: boolean
   cancelling: string | null
@@ -168,6 +177,25 @@ export function DashboardTasks({
   const { t } = useI18n()
   const status = useTaskQuery(api.serviceStatus, refreshKey, 'state')
   const [dismissed, setDismissed] = useState(readDismissedAlerts)
+  const recent = status.value?.recent_tasks
+  const nextExpiry = useCallback(
+    (now: number) => {
+      let next = Infinity
+      for (const task of recent ?? []) {
+        if (
+          task.state !== 'failed' ||
+          task.stop_unconfirmed ||
+          dismissed.includes(task.id)
+        )
+          continue
+        const expiry = Date.parse(task.updated_at) + failureWindow
+        if (expiry > now) next = Math.min(next, expiry)
+      }
+      return next
+    },
+    [recent, dismissed],
+  )
+  const now = useNow(recent?.length ? nextExpiry : null)
   const [cancelId, setCancelId] = useState<string | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
@@ -175,12 +203,7 @@ export function DashboardTasks({
     const target = historyButton.current ?? agentsHeading.current
     target?.focus({ preventScroll: true })
   }
-  const alerts = dashboardAlerts(
-    status.value?.recent_tasks ?? [],
-    activeTasks,
-    dismissed,
-    now,
-  )
+  const alerts = dashboardAlerts(recent ?? [], activeTasks, dismissed, now)
   const waiting = activeTasks.filter((task) => task.state === 'waiting_input')
   const running = activeTasks.filter((task) => task.state !== 'waiting_input')
   const attentionCount = alerts.length + waiting.length
@@ -227,7 +250,7 @@ export function DashboardTasks({
                   className={openClass}
                   onClick={() => onActivity(task)}
                 >
-                  <ActiveSummary task={task} now={now} />
+                  <ActiveSummary task={task} />
                 </button>
                 <TaskCancelButton
                   task={task}
@@ -254,7 +277,7 @@ export function DashboardTasks({
                     })
                   }
                 >
-                  <AlertSummary task={task} now={now} />
+                  <AlertSummary task={task} />
                 </button>
                 <Button
                   type="button"
@@ -302,7 +325,7 @@ export function DashboardTasks({
                   className={openClass}
                   onClick={() => onActivity(task)}
                 >
-                  <ActiveSummary task={task} now={now} />
+                  <ActiveSummary task={task} />
                 </button>
                 <TaskCancelButton
                   task={task}

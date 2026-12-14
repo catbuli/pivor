@@ -171,6 +171,8 @@ pnpm run dev
 
 仅用浏览器预览前端时，可分别运行 `pnpm run service` 和 `pnpm run web`。
 
+`pnpm test:desktop` 使用模拟计时和事件验证桌面端状态逻辑，`pnpm build` 执行前端类型检查并生成构建产物。两条命令均可离线运行。
+
 ### 本地打包与安装（macOS）
 
 ```sh

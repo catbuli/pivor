@@ -25,7 +25,6 @@ import {
   HistoryPagination,
   TaskCancelButton,
   TaskListRow,
-  taskListTime,
 } from '@/components/task-history-parts'
 import { TaskSessionDetail } from '@/components/task-session-detail'
 import { Button } from '@/components/ui/button'
@@ -33,7 +32,6 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { isTaskActive } from '@/lib/task-labels'
 import type { DashboardAlert } from '@/lib/dashboard-alerts'
 import { useTaskQuery } from '@/lib/use-task-query'
-import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 
 const emptyFilters: Filters = { cli_id: null, cwd: null, query: null }
@@ -99,7 +97,6 @@ export function TaskActivity({
   refreshAction: ReactNode
 }) {
   const { t } = useI18n()
-  const now = useNow()
   const [filters, setFilters] = useState<Filters>(emptyFilters)
   const [query, setQuery] = useState('')
   const [composing, setComposing] = useState(false)
@@ -162,7 +159,7 @@ export function TaskActivity({
     error,
     loading,
     retry,
-  } = useTaskQuery(load, refreshKey, 'all')
+  } = useTaskQuery(load, refreshKey, 'state')
   const activeTurns = (tasks ?? [])
     .filter((task) => task.parent_task_id && isTaskActive(task.state))
     .map((task) => `${task.session_id}:${task.id}`)
@@ -324,7 +321,8 @@ export function TaskActivity({
           title={'prompt' in row ? (session?.title ?? row.prompt) : row.title}
           state={row.state}
           cwd={row.cwd}
-          time={taskListTime(row.updated_at, now, task)}
+          updatedAt={row.updated_at}
+          task={task}
           metadata={
             session && session.task_count > 1
               ? t('history.turnCount', { count: session.task_count })

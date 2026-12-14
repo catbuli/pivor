@@ -1,19 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '@/api'
-import { observeTaskUpdates, taskPollInterval } from '@/lib/task-updates'
-
-type QueryUpdates =
-  | 'poll'
-  | 'all'
-  | 'state'
-  | 'manual'
-  | { taskId: string }
-  | { sessionId: string }
+import {
+  startTaskQueryRefresh,
+  type TaskQueryUpdates,
+} from '@/lib/task-updates'
 
 export function useTaskQuery<T>(
   load: () => Promise<T>,
   refreshKey: number,
-  updates: QueryUpdates = 'poll',
+  updates: TaskQueryUpdates = 'poll',
 ) {
   const [result, setResult] = useState<{
     load: () => Promise<T>
@@ -23,82 +18,43 @@ export function useTaskQuery<T>(
   const [loading, setLoading] = useState(true)
   const refresh = useRef<(() => void) | null>(null)
   const previousRefreshKey = useRef(refreshKey)
-  const manual = updates === 'manual'
-  const all = updates === 'all'
-  const stateChanges = updates === 'state'
+  const mode = typeof updates === 'string' ? updates : null
   const taskId =
-    typeof updates === 'object' && 'taskId' in updates ? updates.taskId : null
+    typeof updates === 'object' && 'taskId' in updates
+      ? updates.taskId
+      : undefined
   const sessionId =
     typeof updates === 'object' && 'sessionId' in updates
       ? updates.sessionId
-      : null
+      : undefined
 
   useEffect(() => {
-    let active = true
-    let pending = false
-    let queued = false
-    let timeout: ReturnType<typeof setTimeout> | undefined
-    let interval: ReturnType<typeof setInterval> | undefined
     setError('')
     setLoading(true)
 
-    const update = async () => {
-      if (pending) {
-        queued = true
-        return
-      }
-      pending = true
-      do {
-        queued = false
-        try {
-          const result = await load()
-          if (active) {
-            setResult({ load, value: result })
-            setError('')
-          }
-        } catch (error) {
-          if (active) setError(errorMessage(error))
-        }
-      } while (active && queued)
-      pending = false
-      if (active) setLoading(false)
-    }
-    const rearm = () => {
-      clearInterval(interval)
-      interval = setInterval(() => void update(), taskPollInterval())
-    }
+    const query = startTaskQueryRefresh(
+      load,
+      mode ??
+        (taskId !== undefined ? { taskId } : { sessionId: sessionId ?? '' }),
+      {
+        onResult: (value) => {
+          setResult({ load, value })
+          setError('')
+        },
+        onError: (error) => setError(errorMessage(error)),
+        onIdle: () => setLoading(false),
+      },
+    )
 
     refresh.current = () => {
       setLoading(true)
-      void update()
+      query.refresh()
     }
-    void update()
-    const stop = manual
-      ? undefined
-      : observeTaskUpdates((_, event) => {
-          if (!event) rearm()
-          if (
-            event &&
-            !all &&
-            !(stateChanges && event.sequence == null) &&
-            event.task_id !== taskId &&
-            event.session_id !== sessionId
-          )
-            return
-          timeout ??= setTimeout(() => {
-            timeout = undefined
-            void update()
-          }, 200)
-        })
-    if (!manual) rearm()
     return () => {
-      active = false
       refresh.current = null
-      stop?.()
-      clearTimeout(timeout)
-      clearInterval(interval)
+      query.stop()
     }
-  }, [load, manual, all, stateChanges, taskId, sessionId])
+  }, [load, mode, taskId, sessionId])
 
   useEffect(() => {
     if (previousRefreshKey.current !== refreshKey) {

@@ -1,6 +1,6 @@
 import type { TaskActivitySummary, TaskRecord } from '@/bindings'
 
-const failureWindow = 24 * 60 * 60 * 1000
+export const failureWindow = 24 * 60 * 60 * 1000
 const dismissedKey = 'pivor.dismissedDashboardAlerts'
 const dismissedLimit = 100
 

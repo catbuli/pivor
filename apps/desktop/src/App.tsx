@@ -42,6 +42,7 @@ import { useServiceSettings } from '@/lib/use-service-settings'
 import { useDesktopShortcuts } from '@/lib/use-desktop-shortcuts'
 import { startTaskUpdates } from '@/lib/task-updates'
 import { inactivityDuration } from '@/lib/task-progress'
+import { observeDesktopNavigation } from '@/lib/desktop-navigation'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { useAnimatedPresence } from '@/lib/use-animated-presence'
@@ -67,13 +68,15 @@ export function App() {
   const notify = useToast()
   const [mountedAt] = useState(Date.now)
   const [activityRefreshKey, setActivityRefreshKey] = useState(0)
-  const tasks = useTaskQuery(api.tasks, activityRefreshKey, 'all')
+  const tasks = useTaskQuery(api.tasks, activityRefreshKey, 'active')
   const activeTaskProps = {
     tasks: tasks.value,
     taskError: tasks.error,
     retryTasks: tasks.retry,
   }
   const [cancelling, setCancelling] = useState<string | null>(null)
+  const invalidateNavigation = useRef<(() => void) | null>(null)
+  const openTaskKey = useRef(0)
   const [openTask, setOpenTask] = useState<{
     sessionId: string
     taskId?: string
@@ -158,11 +161,12 @@ export function App() {
   )
   useEffect(() => {
     if (!api.native) return
-    let active = true
-    const navigate = async () => {
-      try {
-        const navigation = await api.takeNavigation()
-        if (!active || !navigation) return
+    const navigationListener = observeDesktopNavigation(
+      (onNavigation) => listen('desktop-navigation', onNavigation),
+      api.takeNavigation,
+      async (navigation, isCurrent) => {
+        if (navigation.page !== 'activity' || !navigation.session_id)
+          setOpenTask(null)
         if (navigation.page === 'service') {
           setPage('settings')
           setSettingsTab('service')
@@ -170,46 +174,39 @@ export function App() {
           setPage('dashboard')
         } else if (navigation.page === 'agents') {
           const value = await refresh()
-          if (!active) return
+          if (!isCurrent()) return
           setPage(
             (value
               ? detectedCliIds(value.agents, navigationClients.current)[0]
               : firstDetected.current) ?? 'dashboard',
           )
-        } else {
+        } else if (navigation.page === 'activity') {
           setPage('activity')
           if (navigation.session_id) {
             setOpenTask({
               sessionId: navigation.session_id,
               taskId: navigation.task_id ?? undefined,
-              key: Date.now(),
+              key: ++openTaskKey.current,
             })
           } else if (navigation.task_id) {
             const task = await api.task(navigation.task_id)
-            if (!active) return
+            if (!isCurrent()) return
             setOpenTask({
               sessionId: task.session_id,
               taskId: task.id,
-              key: Date.now(),
+              key: ++openTaskKey.current,
             })
           }
         }
-        void refresh()
+        if (navigation.page !== 'agents') void refresh()
         setActivityRefreshKey((key) => key + 1)
-      } catch (error) {
-        if (active) notify({ tone: 'error', message: errorMessage(error) })
-      }
-    }
-    const unlisten = listen('desktop-navigation', () => void navigate()).then(
-      (dispose) => {
-        if (!active) dispose()
-        else void navigate()
-        return dispose
       },
+      (error) => notify({ tone: 'error', message: errorMessage(error) }),
     )
+    invalidateNavigation.current = navigationListener.invalidate
     return () => {
-      active = false
-      void unlisten.then((dispose) => dispose())
+      invalidateNavigation.current = null
+      navigationListener.stop()
     }
   }, [notify, refresh])
 
@@ -254,11 +251,13 @@ export function App() {
     ? agentCliState(selectedAgent, selectedAgentStatus)
     : null
   const selectAgent = (id: CliId) => {
+    invalidateNavigation.current?.()
     setPage(id)
     if (undetectedIds.includes(id)) setUndetectedOpen(true)
   }
-  const openSettings = (tab: SettingsTab) => {
-    setSettingsTab(tab)
+  const openSettings = (tab?: SettingsTab) => {
+    invalidateNavigation.current?.()
+    if (tab) setSettingsTab(tab)
     setPage('settings')
   }
   const editWorkspaces = () => {
@@ -270,6 +269,7 @@ export function App() {
     })
   }
   const openActivity = useCallback((task?: TaskTarget) => {
+    invalidateNavigation.current?.()
     setPage('activity')
     setOpenTask(
       task
@@ -277,7 +277,7 @@ export function App() {
             sessionId: task.session_id,
             taskId: task.id,
             alert: task.alert,
-            key: Date.now(),
+            key: ++openTaskKey.current,
           }
         : null,
     )
@@ -316,7 +316,7 @@ export function App() {
   }
 
   useDesktopShortcuts({
-    openSettings: () => setPage('settings'),
+    openSettings,
     refresh: scanDisabled ? undefined : rescan,
     focusSearch:
       page === 'activity'
@@ -424,9 +424,10 @@ export function App() {
         scanning={connections.scanning}
         rescan={rescan}
         selectAgent={selectAgent}
-        openSettings={() => setPage('settings')}
+        openSettings={() => openSettings()}
         openServiceSettings={() => openSettings('service')}
         onOverview={(id) => {
+          invalidateNavigation.current?.()
           if (page === id) return
           setOpenTask(null)
           setPage(id)
@@ -509,7 +510,10 @@ export function App() {
               {page === 'settings' ? (
                 <SettingsView
                   tab={settingsTab}
-                  onTabChange={setSettingsTab}
+                  onTabChange={(tab) => {
+                    invalidateNavigation.current?.()
+                    setSettingsTab(tab)
+                  }}
                   onStart={startup.start}
                   snapshot={snapshot}
                   settings={form}

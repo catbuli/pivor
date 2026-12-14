@@ -143,6 +143,16 @@ export function relativeTaskTime(value: string, now: number) {
   return new Date(value).toLocaleDateString(getLocale())
 }
 
+export function nextRelativeTaskTime(value: string, now: number) {
+  const start = Date.parse(value)
+  const minutes = Math.max(0, Math.floor((now - start) / 60_000))
+  if (minutes < 60) return start + (minutes + 1) * 60_000
+  if (minutes < 1440) return start + (Math.floor(minutes / 60) + 1) * 3_600_000
+  if (minutes < 10_080)
+    return start + (Math.floor(minutes / 1440) + 1) * 86_400_000
+  return Infinity
+}
+
 export function sortActiveTasks(tasks: TaskRecord[]) {
   return tasks
     .filter((task) => isTaskActive(task.state))

@@ -1,10 +1,19 @@
 import { useEffect, useState } from 'react'
+import { observeClock } from '@/lib/clock'
 
-export function useNow() {
+export const nextSecond = (now: number) => Math.floor(now / 1000) * 1000 + 1000
+
+export function useNow(
+  nextTick: ((now: number) => number) | null = nextSecond,
+) {
   const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(interval)
-  }, [])
+  useEffect(
+    () => (nextTick ? observeClock(setNow, nextTick) : undefined),
+    [nextTick],
+  )
   return now
+}
+
+export function useElapsedNow(running: boolean) {
+  return useNow(running ? nextSecond : null)
 }
