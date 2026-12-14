@@ -31,11 +31,13 @@ mod output;
 mod submission;
 #[cfg(all(test, unix))]
 mod tests;
+mod validation;
 
 const TASK_INACTIVITY_SECS: std::ops::RangeInclusive<u32> = 1..=86_400;
 
 struct Active {
     decisions: tokio::sync::mpsc::Sender<approvals::Decision>,
+    validator: Option<jsonschema::Validator>,
     record: Mutex<TaskRecord>,
     cancel: CancellationToken,
     changed: Notify,

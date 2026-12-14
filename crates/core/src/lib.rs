@@ -93,6 +93,7 @@ pub fn typescript_bindings() -> String {
         ApprovalDecision::decl(),
         ApprovalResponse::decl(),
         TaskApproval::decl(),
+        OutputValidation::decl(),
         TaskRecord::decl(),
         ListSessionsRequest::decl(),
         GetSessionRequest::decl(),

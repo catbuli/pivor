@@ -151,7 +151,7 @@ pub(super) fn resolve_files(
         .transpose()
 }
 
-pub(super) fn validate_schema(schema: Option<&Value>) -> Result<(), ApiError> {
+pub(super) fn validate_schema_size(schema: Option<&Value>) -> Result<(), ApiError> {
     if let Some(schema) = schema
         && (!schema.as_object().is_some_and(|object| !object.is_empty())
             || serde_json::to_vec(schema).map_err(crate::internal)?.len() > MAX_SCHEMA_BYTES)

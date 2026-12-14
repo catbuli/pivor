@@ -313,6 +313,15 @@ pub struct TaskApproval {
     pub decision: Option<ApprovalDecision>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OutputValidation {
+    Valid,
+    Invalid { path: String, reason: String },
+    Missing,
+    Truncated,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TaskRecord {
     #[serde(default)]
@@ -370,6 +379,9 @@ pub struct TaskRecord {
     pub queue_position: Option<u32>,
     pub provider_session_id: Option<String>,
     pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub validation: Option<OutputValidation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number | null")]
     pub output_offset: Option<u64>,

@@ -497,7 +497,7 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Get task output, errors, and exit status. Returns up to 64 KiB of output by default. Optional offset and limit page through UTF-8 bytes. limit ranges from 1 to 65536 bytes. Use output_next_offset as the next offset until the field is omitted. Only succeeded indicates task success. Use response_mode=compact for output and diagnostics only (default page 8 KiB). output_incomplete is true for known missing content, null when unknown. Check output_next_offset independently.",
+        description = "Get task output, errors, and exit status. Returns up to 64 KiB of output by default. Optional offset and limit page through UTF-8 bytes. limit ranges from 1 to 65536 bytes. Use output_next_offset as the next offset until the field is omitted. Only succeeded indicates task success. For completed tasks with output_schema, validation reports valid, invalid, missing, or truncated independently of execution state and output paging. Use response_mode=compact for output and diagnostics only (default page 8 KiB). output_incomplete is true for known missing content, null when unknown. Check output_next_offset independently.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

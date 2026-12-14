@@ -23,6 +23,7 @@ axum.workspace = true
 chrono.workspace = true
 fs2.workspace = true
 futures-util = "0.3"
+jsonschema = { version = "0.66", default-features = false }
 rmcp.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

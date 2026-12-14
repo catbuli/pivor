@@ -221,7 +221,7 @@ impl Codex {
         let done = method == "item/completed";
         match item["type"].as_str() {
             Some("agentMessage") if done && item["phase"] != "commentary" => {
-                output.replace_answer(required(&item["text"])?);
+                output.replace_final_answer(required(&item["text"])?);
                 Ok(Action::Update)
             }
             Some("commandExecution" | "fileChange") => {

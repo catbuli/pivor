@@ -436,6 +436,7 @@ export const TaskRound = memo(function TaskRound({
   }
 
   const failure = task.failure
+  const validation = task.validation
   const failureTitle =
     failure && failure.category !== 'unknown'
       ? t(`failure.${failure.category}`)
@@ -540,6 +541,24 @@ export const TaskRound = memo(function TaskRound({
           }
         >
           <div className="space-y-3">
+            {validation && (
+              <div className="wrap-anywhere text-sm">
+                <p className="font-medium">
+                  {t(`round.validation.${validation.status}`)}
+                </p>
+                {validation.status === 'invalid' && (
+                  <p className="select-text text-xs text-muted-foreground">
+                    <code>#{validation.path}</code>
+                    {' · '}
+                    {validation.reason === 'not_json'
+                      ? t('round.validation.notJson')
+                      : t('round.validation.keyword', {
+                          keyword: validation.reason,
+                        })}
+                  </p>
+                )}
+              </div>
+            )}
             {output ? (
               <pre
                 className={proseClass}

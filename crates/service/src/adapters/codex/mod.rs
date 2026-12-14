@@ -250,7 +250,13 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
         && value["item"]["type"] == "agent_message"
         && let Some(text) = value["item"]["text"].as_str()
     {
-        output.append_answer(text);
+        if output.output_schema
+            && matches!(value["item"]["phase"].as_str(), None | Some("final_answer"))
+        {
+            output.append_final_answer(text);
+        } else {
+            output.append_answer(text);
+        }
     }
     if kind == "turn.completed" {
         output.completed = true;

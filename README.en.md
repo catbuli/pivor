@@ -202,6 +202,12 @@ All `task_*` tools accept `"response_mode": "compact"`. Omit it or use `"full"` 
 - `task_wait` returns state and the next action. For step summaries, call `task_status` and pass `next_after_sequence` as the next `after_sequence`. Check `has_more` for pending summaries and `events_gap` for evicted events.
 - `task_result` defaults to 8 KiB per compact page and 64 KiB in full mode. Follow `output_next_offset` until absent. Compact `output_incomplete` is `true` for known missing content, `false` for no detected loss, and `null` when unknown. Use full mode for raw retained events.
 
+### Output schema validation
+
+Pass `output_schema` per turn when starting, resuming, or handing off a task to a CLI with native output constraints. The schema must be a non-empty JSON object that serializes to at most 64 KiB. Pivor checks it before enqueueing, supports references within the document, and disables external resource loading.
+
+After execution, Pivor checks the complete captured final answer as JSON against the schema. Task details and both `task_result` response modes report `validation.status` independently of task state and preserve the original output. The status is `valid`, `invalid` (invalid JSON or a failed constraint), `missing` (no final answer), or `truncated` (incomplete capture). An invalid result includes a short JSON Pointer `path` and a `reason`. An empty path denotes the root.
+
 ### Hand off an implementation for independent review
 
 The lead agent uses `session_get` to verify that the latest turn has finished, then passes its `latest_task_id` as `source_task_id`. Call `task_handoff` directly or save these arguments in `handoff.json` and run `pivor handoff handoff.json`.

@@ -1,4 +1,4 @@
-use super::{Active, TaskManager, inputs};
+use super::{Active, TaskManager, inputs, validation};
 use crate::{
     adapters::RolloutLookup, clis, executables::ExecutableEnvironment, process::ManagedChild,
     service_log,
@@ -111,7 +111,8 @@ impl TaskManager {
             record.finished_at = Some(record.updated_at.clone());
         }
         let result = if record.state.is_terminal() {
-            self.persist_finished_task(&mut record, true, None).await
+            self.persist_finished_task(active, &mut record, true, None)
+                .await
         } else {
             self.0.store.save_task(record.clone()).await?;
             if record.state == TaskState::Running {
@@ -138,7 +139,7 @@ impl TaskManager {
                 task.error = Some(error.message);
                 task.updated_at = crate::now();
                 task.finished_at = Some(task.updated_at.clone());
-                self.persist_finished_task(&mut task, true, Some(&error.code))
+                self.persist_finished_task(active, &mut task, true, Some(&error.code))
                     .await
                     .is_ok()
             }
@@ -158,11 +159,15 @@ impl TaskManager {
 
     async fn persist_finished_task(
         &self,
+        active: &Active,
         task: &mut TaskRecord,
         cleanup_confirmed: bool,
         code: Option<&str>,
     ) -> Result<(), ApiError> {
         task.clear_approval_details();
+        if active.validator.is_some() {
+            task.validation.get_or_insert(OutputValidation::Missing);
+        }
         if task.failure.is_none()
             && let Some(message) = task.error.as_deref()
         {
@@ -592,6 +597,10 @@ impl TaskManager {
         let result = async {
             let (ended, stop_reason, mut parsed, stderr_summary, rollout_settings) = result?;
             sync_resolved_settings(&mut record, &parsed, &rollout_settings);
+            record.validation = active
+                .validator
+                .as_ref()
+                .map(|validator| validation::check(validator, &parsed, stop_reason));
             self.save_task_output(&mut record, std::mem::take(&mut parsed.answer))
                 .await?;
             record.output_source_truncated = Some(parsed.truncated);
@@ -606,7 +615,7 @@ impl TaskManager {
                 record.updated_at = crate::now();
                 record.finished_at = Some(record.updated_at.clone());
                 let persisted = self
-                    .persist_finished_task(&mut record, cleanup.is_ok(), Some(&error.code))
+                    .persist_finished_task(active, &mut record, cleanup.is_ok(), Some(&error.code))
                     .await;
                 active.changed.notify_waiters();
                 return persisted;
@@ -715,7 +724,7 @@ impl TaskManager {
         record.updated_at = crate::now();
         record.finished_at = Some(record.updated_at.clone());
         let persisted = self
-            .persist_finished_task(&mut record, cleanup.is_ok(), stop_reason)
+            .persist_finished_task(active, &mut record, cleanup.is_ok(), stop_reason)
             .await;
         active.changed.notify_waiters();
         persisted

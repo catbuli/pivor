@@ -338,6 +338,7 @@ async fn codex_passes_the_output_schema_through_an_interactive_turn() {
     let finished = h.finished(&task.id).await;
     assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
     assert_eq!(finished.output, r#"{"result":"decline"}"#);
+    assert_eq!(finished.validation, Some(OutputValidation::Valid));
     h.close().await;
 }
 

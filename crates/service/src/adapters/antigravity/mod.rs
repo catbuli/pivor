@@ -151,7 +151,7 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
             );
         } else if output.output_schema {
             if let Some(structured) = result.get("structured_output") {
-                output.replace_answer(&structured.to_string());
+                output.replace_final_answer(&structured.to_string());
             } else {
                 output.report_failure(
                     &Value::Null,
@@ -161,7 +161,7 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
             return;
         }
         if let Some(text) = result["response"].as_str() {
-            output.replace_answer(text);
+            output.replace_final_answer(text);
         }
     }
 }

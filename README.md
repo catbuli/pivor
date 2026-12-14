@@ -202,6 +202,12 @@ pivor connect --client codex --confirm-config "/Users/demo/.codex/config.toml"
 - `task_wait` 返回状态与下一步。`task_status` 只带步骤摘要，将 `next_after_sequence` 作为下次的 `after_sequence`。`has_more` 表示还有摘要，`events_gap` 表示部分早期事件已被淘汰。
 - `task_result` 精简模式默认每页 8 KiB，完整模式默认 64 KiB。按 `output_next_offset` 续读，直到该字段消失。精简结果的 `output_incomplete` 为 `true` 表示已知有缺失，`false` 表示未发现缺失，`null` 表示无法确认。需要原始事件时切回完整模式。
 
+### 输出 Schema 校验
+
+支持原生输出约束的 CLI 可在新建、续接或交接时按回合传入 `output_schema`。Schema 须为序列化后不超过 64 KiB 的非空 JSON 对象。Pivor 在入队前验证它，支持文档内引用，禁用外部资源加载。
+
+任务结束后，Pivor 对捕获的完整最终答案做 JSON 和 Schema 校验。桌面任务详情和两种 `task_result` 返回格式均显示独立的 `validation.status`，执行状态和原文照常保留。状态为 `valid`（通过）、`invalid`（JSON 无效或违反约束）、`missing`（缺少最终答案）或 `truncated`（输出捕获不完整）。`invalid` 附带简短的 JSON Pointer `path` 和 `reason`，空路径表示根节点。
+
 ### 把实现交给另一个 Agent 复核
 
 主 Agent 用 `session_get` 确认来源会话的最新一轮已结束，将 `latest_task_id` 填入 `source_task_id`。可直接调用 `task_handoff`，也可将下面的参数保存为 `handoff.json` 并执行 `pivor handoff handoff.json`。

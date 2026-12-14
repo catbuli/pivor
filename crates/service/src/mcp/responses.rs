@@ -137,6 +137,9 @@ fn compact(task: &TaskRecord, view: View) -> Value {
             if let Some(effort) = &task.resolved_reasoning_effort {
                 response["resolved_reasoning_effort"] = json!(effort);
             }
+            if let Some(validation) = &task.validation {
+                response["validation"] = json!(validation);
+            }
             response["output_offset"] = json!(task.output_offset);
             response["output_total_bytes"] = json!(task.output_total_bytes);
             if let Some(next) = task.output_next_offset {

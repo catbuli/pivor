@@ -385,6 +385,92 @@ async fn output_is_bounded_and_disconnect_does_not_cancel() {
 }
 
 #[tokio::test]
+async fn output_schema_validates_the_final_answer_independently_of_the_output_page() {
+    let harness = Harness::new().await;
+    let schema = json!({
+        "$id": "https://example.invalid/root",
+        "$defs": {"answer": {"$anchor":"answer","type":"string"}},
+        "type":"object",
+        "required":["answer"],
+        "properties":{"answer":{"$ref":"#answer"}}
+    });
+    let mut request = harness.request("schema-final");
+    request.output_schema = Some(schema.clone());
+    let started = harness.client.start(&request).await.unwrap();
+    let final_answer = harness.finished(&started.id).await;
+    assert_eq!(final_answer.state, TaskState::Succeeded);
+    assert_eq!(final_answer.output, "Checking\n{\"answer\":\"complete\"}");
+    assert_eq!(final_answer.validation, Some(OutputValidation::Valid));
+
+    let mut resume = harness.continuation(&started.id, "schema-wrong-type");
+    resume.output_schema = Some(schema.clone());
+    let resumed = harness.client.resume(&resume).await.unwrap();
+    let resumed = harness.finished(&resumed.id).await;
+    assert_eq!(resumed.state, TaskState::Succeeded);
+
+    let mcp = harness.mcp().await;
+    let result = async |id: &str, mode: &str| {
+        mcp.call_tool(
+            CallToolRequestParams::new("task_result").with_arguments(
+                json!({"task_id":id,"response_mode":mode,"limit":1024})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap()
+    };
+    for mode in ["full", "compact"] {
+        let response = result(&resumed.id, mode).await;
+        assert_eq!(response["state"], "succeeded");
+        assert_eq!(response["output"], r#"{"answer":42}"#);
+        assert_eq!(
+            response["validation"],
+            json!({"status":"invalid","path":"/answer","reason":"type"})
+        );
+    }
+
+    for (prompt, status) in [
+        ("schema-missing", OutputValidation::Missing),
+        ("schema-long", OutputValidation::Valid),
+        ("schema-truncated", OutputValidation::Truncated),
+        ("oversized-protocol", OutputValidation::Truncated),
+    ] {
+        request.prompt = prompt.into();
+        let started = harness.client.start(&request).await.unwrap();
+        let task = harness.finished(&started.id).await;
+        assert_eq!(task.validation.as_ref(), Some(&status), "{prompt}");
+        if prompt == "schema-long" {
+            assert!(task.output_next_offset.is_some());
+            assert_eq!(task.output_source_truncated, Some(false));
+        }
+        if prompt == "schema-truncated" {
+            assert_eq!(task.output_source_truncated, Some(true));
+        }
+        if prompt == "oversized-protocol" {
+            assert_eq!(task.state, TaskState::Failed);
+        } else {
+            assert_eq!(task.state, TaskState::Succeeded);
+        }
+    }
+
+    let plain = harness
+        .client
+        .start(&harness.request("ready"))
+        .await
+        .unwrap();
+    harness.finished(&plain.id).await;
+    for mode in ["full", "compact"] {
+        assert!(result(&plain.id, mode).await.get("validation").is_none());
+    }
+    mcp.cancel().await.unwrap();
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn task_result_pages_and_task_status_filters_retained_events() {
     let harness = Harness::new().await;
     let task = harness

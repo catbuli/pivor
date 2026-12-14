@@ -260,7 +260,9 @@ fn main() {
         emit(json!({"type":"turn.settings","model":"fixture-final","reasoning_effort":"high"}));
     }
     let long_answer = (prompt == "long-output").then(|| format!("A{}■", "€✓".repeat(30_000)));
-    let answer = if prompt == "recall" {
+    let answer = if prompt == "schema-wrong-type" {
+        r#"{"answer":42}"#
+    } else if prompt == "recall" {
         history
             .iter()
             .find_map(|text| text.strip_prefix("remember:"))
@@ -339,6 +341,29 @@ fn main() {
                 json!({"type":"item.completed","item":{"type":"agent_message","text":"x".repeat(1024)}}),
             );
         }
+    } else if prompt == "schema-missing" {
+        emit(
+            json!({"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":r#"{"answer":"progress"}"#}}),
+        );
+    } else if prompt == "schema-final" {
+        for (phase, text) in [
+            ("commentary", "Checking"),
+            ("final_answer", r#"{"answer":"complete"}"#),
+        ] {
+            emit(
+                json!({"type":"item.completed","item":{"type":"agent_message","phase":phase,"text":text}}),
+            );
+        }
+    } else if matches!(prompt, "schema-long" | "schema-truncated") {
+        let text = if prompt == "schema-long" {
+            json!({"answer":"€".repeat(pivor_core::MAX_OUTPUT_BYTES / 2)}).to_string()
+        } else {
+            format!(
+                r#"{{"answer":"complete"}}{}"#,
+                " ".repeat(pivor_core::MAX_LOG_BYTES)
+            )
+        };
+        emit(json!({"type":"item.completed","item":{"type":"agent_message","text":text}}));
     } else {
         emit(if codex {
             json!({"type":"item.completed","item":{"type":"agent_message","text":answer}})

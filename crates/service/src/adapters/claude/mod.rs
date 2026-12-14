@@ -353,9 +353,9 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
                 .get("structured_output")
                 .filter(|value| !value.is_null())
         {
-            output.replace_answer(&structured.to_string());
+            output.replace_final_answer(&structured.to_string());
         } else if let Some(text) = value["result"].as_str() {
-            output.replace_answer(text);
+            output.replace_final_answer(text);
         }
     }
 }

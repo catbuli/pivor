@@ -27,10 +27,10 @@ fn normalizes_file_spelling_and_enforces_limits_before_deduplication() {
 fn accepts_schema_at_the_serialized_byte_limit() {
     let overhead = json!({"description":""}).to_string().len();
     let mut schema = json!({"description":"x".repeat(MAX_SCHEMA_BYTES - overhead)});
-    validate_schema(Some(&schema)).unwrap();
+    validate_schema_size(Some(&schema)).unwrap();
     schema["description"] = json!("x".repeat(MAX_SCHEMA_BYTES + 1 - overhead));
     assert_eq!(
-        validate_schema(Some(&schema)).unwrap_err().code,
+        validate_schema_size(Some(&schema)).unwrap_err().code,
         "invalid_request"
     );
 }

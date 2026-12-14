@@ -239,7 +239,16 @@ async fn codex_output_schema_is_passed_to_each_supported_command_and_cleaned_up(
     let mut request = harness.request("nonzero");
     request.output_schema = Some(schema.clone());
     let failed = harness.client.start(&request).await.unwrap();
-    assert_eq!(harness.finished(&failed.id).await.state, TaskState::Failed);
+    let failed = harness.finished(&failed.id).await;
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.exit_code, Some(7));
+    assert_eq!(
+        failed.validation,
+        Some(OutputValidation::Invalid {
+            path: String::new(),
+            reason: "not_json".into(),
+        })
+    );
     assert_arguments(false);
 
     std::fs::remove_file(harness.workspace.join("fixture-schema.json")).unwrap();
@@ -460,6 +469,7 @@ async fn antigravity_uses_the_native_schema_for_each_requested_turn() {
     let failed = harness.client.resume(&resume).await.unwrap();
     let failed = harness.finished(&failed.id).await;
     assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.validation, Some(OutputValidation::Missing));
     assert!(
         failed
             .error
@@ -565,6 +575,10 @@ async fn output_schema_rejects_unsupported_adapters_and_codex_subcommands_before
         json!([]),
         json!({}),
         json!({"description":"x".repeat(65536)}),
+        json!({"properties":{"answer":{"type":"typo"}}}),
+        json!({"$ref":"#/$defs/missing"}),
+        json!({"$ref":"https://example.invalid/schema.json"}),
+        json!({"$ref":"file:///tmp/schema.json"}),
     ] {
         request.output_schema = Some(invalid);
         assert_eq!(

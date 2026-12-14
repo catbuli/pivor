@@ -393,6 +393,12 @@ export type TaskApproval = {
   decision: ApprovalDecision | null
 }
 
+export type OutputValidation =
+  | { status: 'valid' }
+  | { status: 'invalid'; path: string; reason: string }
+  | { status: 'missing' }
+  | { status: 'truncated' }
+
 export type TaskRecord = {
   interactive_approval: boolean
   approvals: Array<TaskApproval>
@@ -423,6 +429,7 @@ export type TaskRecord = {
   queue_position: number | null
   provider_session_id: string | null
   output: string
+  validation?: OutputValidation
   output_offset?: number | null
   output_total_bytes?: number | null
   output_next_offset?: number | null

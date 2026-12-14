@@ -39,6 +39,8 @@ async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_r
     harness.client.save_settings(&settings).await.unwrap();
     let source = start(&harness, "remember:private").await;
     let mut request = review(&source);
+    request.output_schema =
+        Some(json!({"required":["answer"],"properties":{"answer":{"type":"string"}}}));
     request.idempotency_key = Some("one-review".into());
     let (first, second) = tokio::join!(
         harness.client.handoff(&request),
@@ -47,6 +49,7 @@ async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_r
     let target = harness.finished(&first.unwrap().id).await;
     assert_eq!(second.unwrap().id, target.id);
     assert_eq!(target.state, TaskState::Succeeded);
+    assert_eq!(target.validation, Some(OutputValidation::Valid));
     assert_eq!(target.cli_id, CliId::Claude);
     assert_eq!(target.permission, Some(PermissionMode::ReadOnly));
     let context = target.permission_context.as_ref().unwrap();
@@ -77,6 +80,11 @@ async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_r
         ..harness
     };
     let client = &harness.client;
+    assert_eq!(
+        client.task(&target.id).await.unwrap().validation,
+        target.validation
+    );
+    assert!(client.task(&source.id).await.unwrap().validation.is_none());
     let detail = client
         .session(&GetSessionRequest {
             session_id: target.session_id.clone(),
@@ -104,6 +112,7 @@ async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_r
             original.permission
         );
         assert_eq!(next.output, answer);
+        assert!(next.validation.is_none());
         assert_eq!(next.handoff.is_some(), original.handoff.is_some());
     }
     assert_eq!(client.handoff(&request).await.unwrap().id, target.id);

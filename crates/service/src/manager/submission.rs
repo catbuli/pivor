@@ -1,4 +1,4 @@
-use super::{Active, TaskManager, execution::ExecutionRequest, handoff, inputs};
+use super::{Active, TaskManager, execution::ExecutionRequest, handoff, inputs, validation};
 use crate::{executables::ExecutableEnvironment, scheduler::ScheduledTask, service_log, worktree};
 use pivor_core::*;
 use std::{
@@ -82,6 +82,7 @@ fn resolve_permissions(
 struct Submission {
     permission_context: PermissionContext,
     request: StartTaskRequest,
+    validator: Option<jsonschema::Validator>,
     origin: Origin,
     canonical_request: String,
     settings: Settings,
@@ -144,7 +145,7 @@ impl TaskManager {
         mut request: HandoffTaskRequest,
     ) -> Result<TaskRecord, ApiError> {
         inputs::normalize_files(&mut request.files)?;
-        inputs::validate_schema(request.output_schema.as_ref())?;
+        inputs::validate_schema_size(request.output_schema.as_ref())?;
         let canonical = serde_json::to_string(&request).map_err(crate::internal)?;
         if let Some(task) = self
             .replay(request.idempotency_key.as_deref(), &canonical)
@@ -177,7 +178,7 @@ impl TaskManager {
 
     async fn prepare_resume(&self, mut request: ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
         inputs::normalize_files(&mut request.files)?;
-        inputs::validate_schema(request.output_schema.as_ref())?;
+        inputs::validate_schema_size(request.output_schema.as_ref())?;
         let canonical_request = serde_json::to_string(&request).map_err(crate::internal)?;
         if let Some(task) = self
             .replay(request.idempotency_key.as_deref(), &canonical_request)
@@ -270,7 +271,7 @@ impl TaskManager {
         }
         if matches!(origin, Origin::New) {
             inputs::normalize_files(&mut request.files)?;
-            inputs::validate_schema(request.output_schema.as_ref())?;
+            inputs::validate_schema_size(request.output_schema.as_ref())?;
         }
         if request.reasoning_effort.is_some()
             && !crate::adapters::supports_reasoning_override(request.cli_id)
@@ -375,6 +376,11 @@ impl TaskManager {
                 canonical
             }
         };
+        let validator = request
+            .output_schema
+            .as_ref()
+            .map(validation::compile)
+            .transpose()?;
         let mut config = settings
             .agents
             .iter()
@@ -509,6 +515,7 @@ impl TaskManager {
         let submission = Submission {
             permission_context,
             request,
+            validator,
             origin,
             canonical_request,
             settings,
@@ -544,6 +551,7 @@ impl TaskManager {
         let Submission {
             permission_context,
             mut request,
+            validator,
             origin,
             canonical_request,
             settings,
@@ -700,6 +708,7 @@ impl TaskManager {
             queue_position: None,
             provider_session_id: previous.and_then(|task| task.provider_session_id.clone()),
             output: String::new(),
+            validation: None,
             output_offset: None,
             output_total_bytes: None,
             output_next_offset: None,
@@ -737,6 +746,7 @@ impl TaskManager {
         let (decisions, responses) = tokio::sync::mpsc::channel(4);
         let active = Arc::new(Active {
             decisions,
+            validator,
             record: Mutex::new(record.clone()),
             cancel: CancellationToken::new(),
             changed: Notify::new(),

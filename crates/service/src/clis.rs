@@ -122,6 +122,7 @@ pub struct ParsedOutput {
     pub resolved_model: Option<String>,
     pub resolved_reasoning_effort: Option<String>,
     pub answer: String,
+    pub final_answer: Option<std::ops::Range<usize>>,
     pub completed: bool,
     pub failure: Option<String>,
     pub failure_detail: Option<TaskFailure>,
@@ -178,6 +179,12 @@ impl ParsedOutput {
         self.append_delta(text);
     }
 
+    pub fn append_final_answer(&mut self, text: &str) {
+        let start = self.answer.len() + usize::from(!self.answer.is_empty());
+        self.append_answer(text);
+        self.final_answer = Some(start.min(self.answer.len())..self.answer.len());
+    }
+
     pub fn set_session_id(&mut self, session: Option<&str>) {
         if let Some(session) = session.filter(|session| !session.trim().is_empty()) {
             self.session_id = Some(session.into());
@@ -196,6 +203,11 @@ impl ParsedOutput {
         self.answer.clear();
         self.truncated = false;
         self.append_delta(text);
+    }
+
+    pub fn replace_final_answer(&mut self, text: &str) {
+        self.replace_answer(text);
+        self.final_answer = Some(0..self.answer.len());
     }
 }
 
