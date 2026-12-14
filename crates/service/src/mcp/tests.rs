@@ -108,7 +108,7 @@ printf '%s\n' '{"type":"turn.completed"}'
         data_dir: data_dir.clone(),
         stop: stop.clone(),
         connection_lock: Arc::default(),
-        store,
+        store: store.clone(),
         log,
         started_at: crate::now(),
     };
@@ -152,6 +152,18 @@ printf '%s\n' '{"type":"turn.completed"}'
     let session = initialized.headers()["mcp-session-id"].clone();
     let init = read(initialized).await;
     assert!(init[0]["result"]["capabilities"]["prompts"].is_object());
+    assert!(store.connection_history().await.unwrap().is_empty());
+    let early = read(
+        post(
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}}),
+        )
+        .await,
+    )
+    .await;
+    assert!(early[0]["result"]["tools"].is_array());
+    assert!(early[0]["result"].get("cacheScope").is_none());
+    assert!(store.connection_history().await.unwrap().is_empty());
     assert_eq!(
         post(
             Some(&session),
@@ -219,6 +231,10 @@ printf '%s\n' '{"type":"turn.completed"}'
         assert_eq!(error[0]["error"]["code"], -32602);
     }
     assert!(manager.tasks().await.unwrap().is_empty());
+    let history = store.connection_history().await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].event.client_name, "wire-test");
+    assert_eq!(history[0].event.transport, "http");
     let schema = json!({"type":"object"});
     let task_request: StartTaskRequest = serde_json::from_value(json!({
         "cli_id":"codex","cwd":data_dir,"prompt":"Review the notes","files":["./notes.txt"],"output_schema":schema

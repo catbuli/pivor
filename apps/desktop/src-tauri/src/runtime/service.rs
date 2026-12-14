@@ -5,7 +5,6 @@ use pivor_core::{
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
 };
 
 static SERVICE_STOPPED: AtomicBool = AtomicBool::new(false);
@@ -188,7 +187,7 @@ async fn open_system_path(path: &Path) -> Result<(), ApiError> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(desktop_error)?;
-    match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
         Ok(status) => {
             let status = status.map_err(desktop_error)?;
             if status.success() {

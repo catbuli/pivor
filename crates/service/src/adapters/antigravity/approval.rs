@@ -288,7 +288,7 @@ impl Antigravity {
                             | "BypassSandbox"
                     )
                 }) || (!args["BypassSandbox"].is_null() && args["BypassSandbox"] != false)
-                    || (!args["Cwd"].is_null() && args["Cwd"] != json!(self.cwd))
+                    || (!args["Cwd"].is_null() && !same_directory(&self.cwd, &args["Cwd"]))
                 {
                     return None;
                 }

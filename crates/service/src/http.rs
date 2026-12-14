@@ -87,9 +87,8 @@ fn body<T>(
 }
 
 pub(super) fn router(state: AppState) -> Router {
-    let mcp_manager = state.manager.clone();
     let mcp = StreamableHttpService::new(
-        move || Ok(mcp::PivorMcp::new(mcp::Backend::Local(mcp_manager.clone()))),
+        mcp::PivorMcp::http_factory(state.manager.clone()),
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default().with_cancellation_token(state.stop.child_token()),
     );

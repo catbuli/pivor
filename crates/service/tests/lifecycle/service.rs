@@ -1,6 +1,125 @@
 use super::*;
 
 #[tokio::test]
+async fn stateless_http_records_only_valid_inline_clients_and_limits_polling() {
+    let harness = Harness::new().await;
+    let discovery: Discovery = serde_json::from_slice(
+        &std::fs::read(harness.dir.path().join("data/runtime.json")).unwrap(),
+    )
+    .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let version = "2026-07-28";
+    let post = async |method: &str, mut meta: Value| {
+        let mut request = http
+            .post(format!("{}/mcp", discovery.endpoint))
+            .bearer_auth(&discovery.mcp_token)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Mcp-Method", method)
+            .header("Mcp-Protocol-Version", version);
+        meta["io.modelcontextprotocol/protocolVersion"] = version.into();
+        let mut params = json!({"_meta":meta});
+        if method == "tools/call" {
+            request = request.header("Mcp-Name", "session_list");
+            params["name"] = "session_list".into();
+            params["arguments"] = json!({});
+        }
+        request
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+            .send()
+            .await
+            .unwrap()
+    };
+    let meta = |name: &str, version: &str| {
+        json!({
+            "io.modelcontextprotocol/clientInfo":{"name":name,"version":version},
+            "io.modelcontextprotocol/clientCapabilities":{}
+        })
+    };
+    let query = async |method: &str, metadata| {
+        let response = post(method, metadata)
+            .await
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let body = response
+            .lines()
+            .filter_map(|s| s.strip_prefix("data:"))
+            .find(|s| s.contains("jsonrpc"))
+            .unwrap_or(&response);
+        let frame: Value = serde_json::from_str(body).unwrap();
+        assert!(frame["result"].is_object(), "{frame}");
+        frame["result"].clone()
+    };
+    let mut invalid = meta("invalid", "1");
+    invalid["io.modelcontextprotocol/clientCapabilities"] = json!(false);
+    assert!(post("tools/list", invalid).await.status().is_client_error());
+    query(
+        "tools/list",
+        json!({"io.modelcontextprotocol/clientCapabilities":{}}),
+    )
+    .await;
+    query("tools/call", meta(" \n", "1")).await;
+    assert!(
+        harness
+            .client
+            .connection_history()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let client = meta("codex", "1");
+    let discovered = query("server/discover", client.clone()).await;
+    assert!(
+        discovered["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == version)
+    );
+    let history = harness.client.connection_history().await.unwrap();
+    assert_eq!(history.len(), 1);
+    let record = &history[0];
+    assert_eq!(record.event.transport, "http");
+    assert!(record.event.client_id.is_none() && record.event.config_key.is_none());
+    assert_eq!(record.event.client_name, "codex");
+    assert_eq!(record.event.client_version, "1");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let (tools, result) = tokio::join!(
+        query("tools/list", client.clone()),
+        query("tools/call", client.clone())
+    );
+    assert_eq!(tools["cacheScope"], "public");
+    assert_eq!(result["structuredContent"]["sessions"], json!([]));
+    assert_eq!(
+        harness.client.connection_history().await.unwrap()[0].connected_at,
+        record.connected_at
+    );
+    for (method, name, version) in [
+        ("tools/call", "codex", "2"),
+        ("tools/list", "different", "2"),
+        ("prompts/list", "another", "3"),
+    ] {
+        query(method, meta(name, version)).await;
+        let history = harness.client.connection_history().await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].event.client_name, name);
+        assert_eq!(history[0].event.client_version, version);
+        assert!(history[0].event.client_id.is_none());
+        query("tools/call", client.clone()).await;
+        assert_eq!(
+            harness.client.connection_history().await.unwrap()[0]
+                .event
+                .client_name,
+            name
+        );
+    }
+    assert!(harness.client.tasks().await.unwrap().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn http_mcp_lists_tools_and_dispatches_into_same_store() {
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();

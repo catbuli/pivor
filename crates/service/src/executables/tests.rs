@@ -255,7 +255,9 @@ async fn discovers_every_agent_without_bypassing_failed_or_valid_launchers() {
         assert!(
             result.candidates[0]
                 .detail
-                .contains("required helper not found")
+                .contains("required helper not found"),
+            "{}",
+            result.candidates[0].detail
         );
         assert!(result.candidates[1].startup_verified);
         assert!(result.candidates[2].startup_verified);

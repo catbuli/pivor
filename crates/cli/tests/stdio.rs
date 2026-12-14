@@ -103,6 +103,135 @@ async fn initialize_without_initialized_notification_is_not_connection_evidence(
 }
 
 #[tokio::test]
+async fn inline_stdio_records_the_installed_source_once_and_refreshes_on_reconnect() {
+    use pivor_core::{CliId, InstallMcpRequest, Settings};
+    use rmcp::{
+        ClientLifecycleMode, ClientServiceExt,
+        model::{ClientConfig, Implementation, ProtocolVersion},
+    };
+    use std::{process::Stdio, time::Duration};
+    use tokio::process::Command;
+
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().canonicalize().unwrap();
+    let mut server = start_service(&data).await;
+    let client = ServiceClient::discover(&data).await.unwrap();
+    let mut settings = Settings::default();
+    for agent in &mut settings.agents {
+        agent.executable = env!("CARGO_BIN_EXE_pivor").into();
+    }
+    client.save_settings(&settings).await.unwrap();
+    let codex = client
+        .connections()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|status| status.id == CliId::Codex)
+        .unwrap();
+    let installed = client
+        .install_mcp(&InstallMcpRequest {
+            target_cli_id: codex.id,
+            expected_revision: codex.revision,
+            replace: false,
+            confirm_target: false,
+        })
+        .await
+        .unwrap()
+        .client;
+    assert!(installed.config_key.is_some());
+    assert!(installed.diagnostics.connection.is_none());
+
+    let mut previous = None;
+    for excluded in [
+        Some("PIVOR_MCP_DIAGNOSTIC"),
+        Some("PIVOR_PARENT_TASK_ID"),
+        None,
+        None,
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pivor"));
+        command
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["mcp", "--client", "codex"])
+            .env_remove("PIVOR_PARENT_TASK_ID")
+            .env_remove("PIVOR_MCP_DIAGNOSTIC")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(key) = excluded {
+            command.env(key, "1");
+        }
+        let mut bridge = command.spawn().unwrap();
+        let mcp = ClientConfig::new(Default::default(), Implementation::new("other-client", "5"))
+            .serve_with_lifecycle(
+                (bridge.stdout.take().unwrap(), bridge.stdin.take().unwrap()),
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await
+            .unwrap();
+        let discovered = client.connection_history().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(tools_match_contract(&mcp.list_all_tools().await.unwrap()));
+        let query = mcp
+            .call_tool(
+                CallToolRequestParams::new("session_list").with_arguments(Default::default()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            query.structured_content.unwrap()["sessions"],
+            serde_json::json!([])
+        );
+        mcp.cancel().await.unwrap();
+        assert!(bridge.wait().await.unwrap().success());
+        let history = client.connection_history().await.unwrap();
+        if excluded.is_some() {
+            assert!(discovered.is_empty() && history.is_empty());
+            continue;
+        }
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(history.len(), 1);
+        let record = &history[0];
+        assert_eq!(record.connected_at, discovered[0].connected_at);
+        assert_ne!(previous.as_ref(), Some(&record.connected_at));
+        previous = Some(record.connected_at.clone());
+        assert_eq!(record.event.client_id, Some(CliId::Codex));
+        assert_eq!(record.event.config_key, installed.config_key);
+        assert_eq!(record.event.transport, "stdio");
+        assert_eq!(record.event.client_name, "other-client");
+        assert_eq!(record.event.client_version, "5");
+    }
+    let doctor = Command::new(env!("CARGO_BIN_EXE_pivor"))
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("doctor")
+        .output()
+        .await
+        .unwrap();
+    assert!(doctor.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let history = &report["connection_history"];
+    assert_eq!(history[0]["connected_at"], previous.unwrap());
+    assert_eq!(
+        report["connections"].as_array().unwrap().len(),
+        CliId::ALL.len()
+    );
+    for status in report["connections"].as_array().unwrap() {
+        let diagnostics = &status["diagnostics"];
+        if status["id"] == "codex" {
+            assert_eq!(diagnostics["connection"], history[0]);
+        } else {
+            assert!(diagnostics["connection"].is_null());
+        }
+        assert!(diagnostics["protocol"].is_null() && diagnostics["task"].is_null());
+    }
+    client.shutdown().await.unwrap();
+    assert!(server.wait().await.unwrap().success());
+}
+
+#[tokio::test]
 async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
     let directory = tempfile::tempdir().unwrap();
     let _server = start_service(directory.path()).await;

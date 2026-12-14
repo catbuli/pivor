@@ -32,6 +32,24 @@ pub enum OrphanCleanupOutcome {
     Failed(String),
 }
 
+#[cfg(target_os = "linux")]
+fn spawn_child(command: &mut Command) -> io::Result<Child> {
+    for attempt in 0..5 {
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempt < 4 => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_child(command: &mut Command) -> io::Result<Child> {
+    command.spawn()
+}
+
 pub struct ManagedChild {
     pub child: Child,
     #[cfg(unix)]
@@ -80,7 +98,7 @@ impl ManagedChild {
             windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP
                 | windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
         );
-        let child = command.spawn()?;
+        let child = spawn_child(&mut command)?;
         #[cfg(windows)]
         {
             use std::mem::size_of;

@@ -98,7 +98,7 @@ impl Codex {
                 let (network, roots) = sandbox_options(&self.config);
                 let write = self.config.permission == PermissionMode::AllowEdits;
                 if self.thread.as_deref().is_some_and(|t| t != id)
-                    || result["cwd"] != json!(self.cwd)
+                    || !same_directory(&self.cwd, &result["cwd"])
                     || result["approvalPolicy"] != "untrusted"
                     || result["approvalsReviewer"] != "user"
                     || sandbox["networkAccess"] != network
@@ -283,7 +283,7 @@ impl Codex {
             return None;
         }
         if method == "item/commandExecution/requestApproval" {
-            if p["cwd"] != json!(self.cwd)
+            if !same_directory(&self.cwd, &p["cwd"])
                 || p["kind"] != "command"
                 || p["environmentId"] != "local"
             {

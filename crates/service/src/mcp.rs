@@ -3,10 +3,14 @@ use pivor_client::ServiceClient;
 use pivor_core::*;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    handler::server::{
+        router::tool::ToolRouter,
+        tool::{InputResponses as ToolInputResponses, RequestState, ToolCallContext},
+        wrapper::Parameters,
+    },
     model::*,
     service::{NotificationContext, RequestContext},
-    tool, tool_handler, tool_router,
+    tool, tool_router,
 };
 use std::{
     sync::{Arc, Mutex},
@@ -14,8 +18,9 @@ use std::{
 };
 
 mod approvals;
-use rmcp::handler::server::tool::{InputResponses as ToolInputResponses, RequestState};
+mod evidence;
 mod responses;
+use evidence::RecentConnections;
 use responses::{ResponseMode, TaskInput, View};
 
 #[cfg(all(test, unix))]
@@ -159,6 +164,7 @@ pub struct PivorMcp {
     forms: Arc<Mutex<approvals::Forms>>,
     connection_source: McpConnectionEvent,
     peer_client_name: Arc<Mutex<Option<String>>>,
+    recent_connections: Arc<RecentConnections>,
 }
 
 fn result(value: Result<impl serde::Serialize, ApiError>) -> Result<CallToolResult, McpError> {
@@ -174,6 +180,10 @@ fn result(value: Result<impl serde::Serialize, ApiError>) -> Result<CallToolResu
 #[tool_router]
 impl PivorMcp {
     pub fn new(backend: Backend) -> Self {
+        Self::with_history(backend, Default::default())
+    }
+
+    fn with_history(backend: Backend, recent_connections: Arc<RecentConnections>) -> Self {
         let transport = match &backend {
             Backend::Local(_) => "http",
             Backend::Remote(_) => "stdio",
@@ -192,6 +202,7 @@ impl PivorMcp {
             nested: std::env::var_os("PIVOR_PARENT_TASK_ID").is_some(),
             connection_source,
             peer_client_name: Arc::new(Mutex::new(None)),
+            recent_connections,
         }
     }
 
@@ -552,13 +563,55 @@ impl PivorMcp {
     }
 }
 
-#[tool_handler(router = self.tool_router)]
 impl ServerHandler for PivorMcp {
+    async fn discover(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, McpError> {
+        self.record_request(&context).await;
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        ))
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        self.record_request(&context).await;
+        Ok(ListToolsResult::with_all_items(self.tool_router.list_all())
+            .with_ttl_ms(0)
+            .with_cache_scope(CacheScope::Public))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tool_router.get(name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let info = self.request_client(&context);
+        let response = self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await?;
+        if let Some(info) = info {
+            self.record_client(&info).await;
+        }
+        Ok(response)
+    }
+
     async fn list_prompts(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, McpError> {
+        self.record_request(&context).await;
         Ok(ListPromptsResult::with_all_items(
             PROMPTS
                 .iter()
@@ -579,7 +632,7 @@ impl ServerHandler for PivorMcp {
     async fn get_prompt(
         &self,
         request: GetPromptRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, McpError> {
         let preset = PROMPTS
             .iter()
@@ -611,6 +664,7 @@ impl ServerHandler for PivorMcp {
         if let Some(optional) = value(preset.optional)?.filter(|value| !value.is_empty()) {
             prompt.push_str(&format!("\n{}: {optional}", preset.optional));
         }
+        self.record_request(&context).await;
         Ok(
             GetPromptResult::new(vec![PromptMessage::new_text(Role::User, prompt)])
                 .with_description(preset.description)
@@ -619,10 +673,7 @@ impl ServerHandler for PivorMcp {
     }
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
-        if self.nested
-            || (matches!(self.backend, Backend::Remote(_))
-                && std::env::var_os("PIVOR_MCP_DIAGNOSTIC").is_some())
-        {
+        if !self.tracks_connections() {
             return;
         }
         let Some(info) = context.peer.peer_info() else {
@@ -634,29 +685,7 @@ impl ServerHandler for PivorMcp {
         {
             *slot = Some(peer_name.chars().take(64).collect());
         }
-        let mut event = self.connection_source.clone();
-        event.client_name = info.client_info.name.clone();
-        event.client_version = info.client_info.version.clone();
-        let report = |result: Result<(), ApiError>| {
-            if let Err(error) = result {
-                crate::service_log::record(
-                    ServiceLogLevel::Warn,
-                    "service/mcp",
-                    "Could not save the MCP connection record",
-                    Some(error.code),
-                );
-            }
-        };
-        match &self.backend {
-            Backend::Local(manager) => {
-                manager
-                    .with_service_log(async {
-                        report(manager.record_connection(event).await);
-                    })
-                    .await
-            }
-            Backend::Remote(client) => report(client.record_connection(&event).await),
-        }
+        self.save_connection(&info.client_info).await;
     }
 
     fn get_info(&self) -> ServerConfig {
