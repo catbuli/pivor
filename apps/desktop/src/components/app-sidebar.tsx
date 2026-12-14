@@ -10,14 +10,14 @@ import {
 import { Collapsible } from 'radix-ui'
 import type { Snapshot } from '@/api'
 import type { CliId, McpClientStatus, Settings } from '@/bindings'
-import { AgentLogo } from '@/components/agent-logo'
-import { StatusDot } from '@/components/shared/status-badge'
-import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import { CliLogo } from '@/components/cli-logo'
+import { StatusDot } from '@/ui/components/status-badge'
+import { Button } from '@/ui/components/button'
+import { ScrollArea } from '@/ui/components/scroll-area'
 import { agentNavigationState, cliNames } from '@/lib/cli-labels'
 import { cn } from '@/lib/utils'
+import type { Route } from '@/navigation'
 
-export type Page = 'dashboard' | 'activity' | 'settings' | CliId
 const overviewPages = [
   { id: 'dashboard', label: 'nav.dashboard', icon: LayoutDashboard },
   { id: 'activity', label: 'nav.taskHistory', icon: Activity },
@@ -26,7 +26,7 @@ const overviewPages = [
 export function AppSidebar({
   settingsButtonRef,
   updateAvailable,
-  page,
+  route,
   snapshot,
   form,
   clients,
@@ -47,7 +47,7 @@ export function AppSidebar({
 }: {
   settingsButtonRef?: Ref<HTMLButtonElement>
   updateAvailable: boolean
-  page: Page
+  route: Route
   snapshot: Snapshot | null
   form: Settings | null
   clients: McpClientStatus[]
@@ -67,6 +67,8 @@ export function AppSidebar({
   onOverview: (id: (typeof overviewPages)[number]['id']) => void
 }) {
   const { t } = useI18n()
+  const { page } = route
+  const selectedCliId = page === 'cli' ? route.cliId : undefined
   const sourceList = useRef<HTMLDivElement>(null)
   const selection = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -89,7 +91,7 @@ export function AppSidebar({
     const resize = new ResizeObserver(move)
     resize.observe(list)
     return () => resize.disconnect()
-  }, [page, undetectedOpen, detectedIds.join(',')])
+  }, [page, selectedCliId, undetectedOpen, detectedIds.join(',')])
   const navItem = (selected: boolean) =>
     cn(
       'source-list-item relative flex h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left transition-interactive max-rail:justify-center max-rail:px-0',
@@ -128,15 +130,15 @@ export function AppSidebar({
         key={id}
         type="button"
         className={cn(
-          navItem(page === id),
+          navItem(selectedCliId === id),
           'max-compact:gap-1.5 rail:max-compact:px-1.5',
         )}
-        aria-current={page === id ? 'page' : undefined}
+        aria-current={selectedCliId === id ? 'page' : undefined}
         aria-label={`${cliNames[id]}, ${cli.label}`}
         title={`${cliNames[id]} - ${cli.label}`}
         onClick={() => selectAgent(id)}
       >
-        <AgentLogo agent={id} size="sm" />
+        <CliLogo agent={id} size="sm" />
         <span className={cn(navLabel, 'max-compact:text-xs')}>
           {cliNames[id]}
         </span>
@@ -211,7 +213,7 @@ export function AppSidebar({
               <span className="max-rail:hidden">{t('nav.localAgents')}</span>
               <Button
                 type="button"
-                variant="ghost"
+                preset="ghost"
                 size="icon-xs"
                 className="-mr-2 max-rail:mr-0"
                 disabled={scanDisabled}

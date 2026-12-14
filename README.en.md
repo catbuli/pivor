@@ -173,6 +173,8 @@ For browser-only UI preview, run `pnpm run service` and `pnpm run web` in separa
 
 `pnpm test:desktop` checks desktop state logic with simulated timers and events. `pnpm build` type-checks and builds the frontend. Both commands can run offline.
 
+The desktop app keeps reusable controls in [ui/components](apps/desktop/src/ui/components), their slot styles and appearance presets in [ui/presenters](apps/desktop/src/ui/presenters), and shared app components in [components](apps/desktop/src/components).
+
 ### Bundle & Install Locally (macOS)
 
 ```sh

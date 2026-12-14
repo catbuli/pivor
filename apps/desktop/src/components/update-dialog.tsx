@@ -13,7 +13,7 @@ import { ChangelogDialog } from '@/components/changelog-dialog'
 import { ReleaseNotes } from '@/components/shared/release-notes'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { ContentDialog } from '@/components/shared/content-dialog'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/ui/components/button'
 import { useToast } from '@/lib/use-toast'
 import {
   acceptManualDownload,
@@ -233,7 +233,7 @@ export function UpdateDialog({
               ) : (
                 <Button
                   type="button"
-                  variant="ghost"
+                  preset="ghost"
                   size="sm"
                   className="-ml-2 text-muted-foreground"
                   onClick={skipClientUpdate}
@@ -247,7 +247,7 @@ export function UpdateDialog({
                 <Button
                   ref={laterButton}
                   type="button"
-                  variant="outline"
+                  preset="outline"
                   size="sm"
                   onClick={closeUpdateDialog}
                 >

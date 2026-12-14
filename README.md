@@ -173,6 +173,8 @@ pnpm run dev
 
 `pnpm test:desktop` 使用模拟计时和事件验证桌面端状态逻辑，`pnpm build` 执行前端类型检查并生成构建产物。两条命令均可离线运行。
 
+桌面端的仪表盘、任务记录、本机 CLI 和全局设置各有一个 [页面目录](apps/desktop/src/pages)，页面专用组件与入口放在一起。通用控件放在 [ui/components](apps/desktop/src/ui/components)，按槽位组织的样式和外观预设放在 [ui/presenters](apps/desktop/src/ui/presenters)，跨页面的应用内组件放在 [components](apps/desktop/src/components)。[导航类型](apps/desktop/src/navigation.ts) 描述当前页面、CLI 标识或设置页签，侧栏和原生通知共用窗口的导航状态。
+
 ### 本地打包与安装（macOS）
 
 ```sh

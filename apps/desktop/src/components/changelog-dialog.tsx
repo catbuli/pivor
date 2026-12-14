@@ -4,7 +4,7 @@ import { FileText, LoaderCircle } from 'lucide-react'
 import { api, errorMessage } from '@/api'
 import { useI18n } from '@/i18n'
 import { ContentDialog } from '@/components/shared/content-dialog'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/ui/components/button'
 import { ReleaseNotes } from '@/components/shared/release-notes'
 
 export function ChangelogDialog({
@@ -52,7 +52,7 @@ export function ChangelogDialog({
     >
       {showTrigger && (
         <Dialog.Trigger asChild>
-          <Button variant="outline" size="sm">
+          <Button preset="outline" size="sm">
             <FileText />
             {t('about.releaseNotes')}
           </Button>
@@ -84,7 +84,7 @@ export function ChangelogDialog({
                 {error}
               </p>
               {content === null && (
-                <Button variant="outline" size="sm" onClick={() => void load()}>
+                <Button preset="outline" size="sm" onClick={() => void load()}>
                   {t('common.retry')}
                 </Button>
               )}

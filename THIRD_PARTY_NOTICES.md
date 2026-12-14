@@ -2,7 +2,7 @@
 
 ## UI Components
 
-`apps/desktop/src/components/ui` contains components adapted from the official [shadcn/ui](https://github.com/shadcn-ui/ui) registry under the MIT License. Component configuration is maintained in `apps/desktop/components.json`.
+`apps/desktop/src/ui` contains components and styles adapted from the official [shadcn/ui](https://github.com/shadcn-ui/ui) registry under the MIT License. Component configuration is maintained in `apps/desktop/components.json`.
 
 MIT License
 

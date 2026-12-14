@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { useI18n } from '@/i18n'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/ui/components/button'
 import { cn } from '@/lib/utils'
 
 export function ContentDialog({
@@ -50,7 +50,7 @@ export function ContentDialog({
             <Dialog.Close asChild>
               <Button
                 type="button"
-                variant="ghost"
+                preset="ghost"
                 size="icon-sm"
                 disabled={closeDisabled}
                 aria-label={t('common.close')}

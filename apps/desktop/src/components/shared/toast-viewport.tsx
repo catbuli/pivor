@@ -1,7 +1,7 @@
 import { useI18n } from '@/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/ui/components/button'
 import { cn } from '@/lib/utils'
 import { useToastState, type Toast } from '@/lib/use-toast'
 import { useAnimatedPresence } from '@/lib/use-animated-presence'
@@ -88,7 +88,7 @@ function ToastCard({
         {toast.action && (
           <Button
             type="button"
-            variant="link"
+            preset="link"
             size="xs"
             className="mt-1 px-0"
             onClick={() => {
@@ -102,7 +102,7 @@ function ToastCard({
       </div>
       <Button
         type="button"
-        variant="ghost"
+        preset="ghost"
         size="icon-xs"
         aria-label={t('toast.dismiss')}
         onClick={() => dismiss(toast.id)}

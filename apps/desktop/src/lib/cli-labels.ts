@@ -8,7 +8,7 @@ import type {
   McpClientStatus,
 } from '@/bindings'
 
-import type { StatusTone } from '@/components/shared/status-badge'
+import type { StatusTone } from '@/ui/components/status-badge'
 
 export type CliState = { label: string; shortLabel?: string; tone: StatusTone }
 

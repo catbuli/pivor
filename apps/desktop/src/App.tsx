@@ -10,26 +10,23 @@ import { LoaderCircle, Plug, RefreshCw } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
 import { api, errorMessage, subscribeServiceLogStream } from './api'
 import type { CliId, TaskRecord } from './bindings'
-import { AppSidebar, type Page } from '@/components/app-sidebar'
-import { AgentLogo } from '@/components/agent-logo'
-import { EmptyState } from '@/components/shared/empty-state'
+import { AppSidebar } from '@/components/app-sidebar'
+import { CliLogo } from '@/components/cli-logo'
+import { EmptyState } from '@/ui/components/empty-state'
 import { PageHeader } from '@/components/shared/page-header'
 import { PageShell } from '@/components/shared/page-shell'
-import { StatusBadge } from '@/components/shared/status-badge'
+import { StatusBadge } from '@/ui/components/status-badge'
 import { ToastViewport } from '@/components/shared/toast-viewport'
 import { UpdateDialog } from '@/components/update-dialog'
-import { AgentSettings } from '@/components/agent-settings'
-import { Dashboard } from '@/components/dashboard'
+import { CliPage } from '@/pages/cli/page'
+import { DashboardPage } from '@/pages/dashboard/page'
 import { useServiceStartup } from '@/components/service-startup'
-import { SettingsView, type SettingsTab } from '@/components/settings-view'
-import {
-  TaskActivity,
-  type TaskActivityHandle,
-} from '@/components/task-activity'
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Switch } from '@/components/ui/switch'
+import { SettingsPage } from '@/pages/settings/page'
+import { ActivityPage, type ActivityPageHandle } from '@/pages/activity/page'
+import { Alert, AlertTitle, AlertDescription } from '@/ui/components/alert'
+import { Button } from '@/ui/components/button'
+import { ScrollArea } from '@/ui/components/scroll-area'
+import { Switch } from '@/ui/components/switch'
 import {
   agentCliState,
   cliIds,
@@ -43,6 +40,7 @@ import { useDesktopShortcuts } from '@/lib/use-desktop-shortcuts'
 import { startTaskUpdates } from '@/lib/task-updates'
 import { inactivityDuration } from '@/lib/task-progress'
 import { observeDesktopNavigation } from '@/lib/desktop-navigation'
+import type { Route, SettingsTab } from '@/navigation'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { useAnimatedPresence } from '@/lib/use-animated-presence'
@@ -58,12 +56,19 @@ export function App() {
   const { autoCheck } = updateState
   const startupUpdateChecked = useRef(false)
   const settingsButton = useRef<HTMLButtonElement>(null)
-  const [page, setPage] = useState<Page>('dashboard')
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('preferences')
+  const [route, setRoute] = useState<Route>({ page: 'dashboard' })
+  const lastSettingsTab = useRef<SettingsTab>('preferences')
+  const { page } = route
+  const cliId = page === 'cli' ? route.cliId : undefined
+  const settingsTab = page === 'settings' ? route.tab : undefined
+  const navigateToSettings = useCallback((tab = lastSettingsTab.current) => {
+    lastSettingsTab.current = tab
+    setRoute({ page: 'settings', tab })
+  }, [])
   const pageViewport = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     pageViewport.current?.scrollTo({ top: 0 })
-  }, [page, settingsTab])
+  }, [page, cliId, settingsTab])
   const [undetectedOpen, setUndetectedOpen] = useState(false)
   const notify = useToast()
   const [mountedAt] = useState(Date.now)
@@ -106,7 +111,7 @@ export function App() {
     setActivityRefreshKey((key) => key + 1)
   })
   const saveBar = useAnimatedPresence<HTMLElement>(dirty)
-  const taskActivity = useRef<TaskActivityHandle>(null)
+  const taskActivity = useRef<ActivityPageHandle>(null)
   const detectedIds = detectedCliIds(snapshot?.agents, connections.clients)
   const navigationIds = cliIds.filter(
     (id) =>
@@ -168,20 +173,18 @@ export function App() {
         if (navigation.page !== 'activity' || !navigation.session_id)
           setOpenTask(null)
         if (navigation.page === 'service') {
-          setPage('settings')
-          setSettingsTab('service')
+          navigateToSettings('service')
         } else if (navigation.page === 'dashboard') {
-          setPage('dashboard')
+          setRoute({ page: 'dashboard' })
         } else if (navigation.page === 'agents') {
           const value = await refresh()
           if (!isCurrent()) return
-          setPage(
-            (value
-              ? detectedCliIds(value.agents, navigationClients.current)[0]
-              : firstDetected.current) ?? 'dashboard',
-          )
+          const id = value
+            ? detectedCliIds(value.agents, navigationClients.current)[0]
+            : firstDetected.current
+          setRoute(id ? { page: 'cli', cliId: id } : { page: 'dashboard' })
         } else if (navigation.page === 'activity') {
-          setPage('activity')
+          setRoute({ page: 'activity' })
           if (navigation.session_id) {
             setOpenTask({
               sessionId: navigation.session_id,
@@ -208,7 +211,7 @@ export function App() {
       invalidateNavigation.current = null
       navigationListener.stop()
     }
-  }, [notify, refresh])
+  }, [navigateToSettings, notify, refresh])
 
   const cancel = async (task: TaskRecord) => {
     setCancelling(task.id)
@@ -243,7 +246,7 @@ export function App() {
       : (snapshot?.health.active_tasks ?? 0)
   const servicePage = page === 'settings' && settingsTab === 'service'
   const aboutPage = page === 'settings' && settingsTab === 'about'
-  const selectedAgent = form?.agents.find((agent) => agent.id === page)
+  const selectedAgent = form?.agents.find((agent) => agent.id === cliId)
   const selectedAgentStatus = snapshot?.agents.find(
     (item) => item.config.id === selectedAgent?.id,
   )
@@ -252,13 +255,12 @@ export function App() {
     : null
   const selectAgent = (id: CliId) => {
     invalidateNavigation.current?.()
-    setPage(id)
+    setRoute({ page: 'cli', cliId: id })
     if (undetectedIds.includes(id)) setUndetectedOpen(true)
   }
   const openSettings = (tab?: SettingsTab) => {
     invalidateNavigation.current?.()
-    if (tab) setSettingsTab(tab)
-    setPage('settings')
+    navigateToSettings(tab)
   }
   const editWorkspaces = () => {
     openSettings('tasks')
@@ -270,7 +272,7 @@ export function App() {
   }
   const openActivity = useCallback((task?: TaskTarget) => {
     invalidateNavigation.current?.()
-    setPage('activity')
+    setRoute({ page: 'activity' })
     setOpenTask(
       task
         ? {
@@ -326,7 +328,7 @@ export function App() {
 
   const refreshAction = (
     <Button
-      variant="ghost"
+      preset="ghost"
       size={page === 'activity' ? 'icon-sm' : 'sm'}
       type="button"
       onClick={rescan}
@@ -346,7 +348,7 @@ export function App() {
       <EmptyState title={t('connection.connecting')} />
     ) : (
       <EmptyState
-        variant="panel"
+        preset="panel"
         title={t('connection.disconnected')}
         description={connectionError}
         icon={<Plug className="size-6" />}
@@ -354,7 +356,7 @@ export function App() {
           <div className="flex flex-wrap justify-center gap-2">
             <Button
               type="button"
-              variant="outline"
+              preset="outline"
               size="sm"
               onClick={() => openSettings('service')}
             >
@@ -380,7 +382,7 @@ export function App() {
       page === 'activity' ||
       (page === 'settings' && settingsTab === 'preferences')) ? (
       <Alert
-        variant="destructive"
+        preset="destructive"
         className="flex items-center justify-between gap-3"
       >
         <div className="min-w-0">
@@ -392,7 +394,7 @@ export function App() {
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          preset="outline"
           onClick={rescan}
           disabled={scanDisabled}
         >
@@ -409,7 +411,7 @@ export function App() {
       <AppSidebar
         settingsButtonRef={settingsButton}
         updateAvailable={hasUpdateNotice(updateState)}
-        page={page}
+        route={route}
         snapshot={snapshot}
         form={form}
         clients={connections.scanError ? [] : connections.clients}
@@ -430,7 +432,7 @@ export function App() {
           invalidateNavigation.current?.()
           if (page === id) return
           setOpenTask(null)
-          setPage(id)
+          setRoute({ page: id })
         }}
       />
 
@@ -442,10 +444,10 @@ export function App() {
                 ? t('nav.dashboard')
                 : page === 'settings'
                   ? t('nav.settings')
-                  : cliNames[page]
+                  : cliNames[route.cliId]
             }
             left={
-              selectedAgent && <AgentLogo agent={selectedAgent.id} size="lg" />
+              selectedAgent && <CliLogo agent={selectedAgent.id} size="lg" />
             }
             badge={
               selectedAgentCli && (
@@ -483,7 +485,7 @@ export function App() {
           />
         )}
         {page === 'activity' ? (
-          <TaskActivity
+          <ActivityPage
             ref={taskActivity}
             {...activeTaskProps}
             refreshKey={activityRefreshKey}
@@ -500,7 +502,7 @@ export function App() {
           />
         ) : (
           <ScrollArea
-            key={page}
+            key={cliId ?? page}
             viewportRef={pageViewport}
             className="min-h-0 flex-1"
             viewportClassName={page === 'settings' ? 'scroll-pt-14' : undefined}
@@ -508,12 +510,9 @@ export function App() {
             <PageShell>
               {feedback}
               {page === 'settings' ? (
-                <SettingsView
-                  tab={settingsTab}
-                  onTabChange={(tab) => {
-                    invalidateNavigation.current?.()
-                    setSettingsTab(tab)
-                  }}
+                <SettingsPage
+                  tab={route.tab}
+                  onTabChange={openSettings}
                   onStart={startup.start}
                   snapshot={snapshot}
                   settings={form}
@@ -531,7 +530,7 @@ export function App() {
                 />
               ) : snapshot && form ? (
                 page === 'dashboard' ? (
-                  <Dashboard
+                  <DashboardPage
                     snapshot={snapshot}
                     {...activeTaskProps}
                     settings={form}
@@ -548,7 +547,7 @@ export function App() {
                     onCancel={cancel}
                   />
                 ) : selectedAgent ? (
-                  <AgentSettings
+                  <CliPage
                     key={selectedAgent.id}
                     agent={selectedAgent}
                     status={selectedAgentStatus}
@@ -600,7 +599,7 @@ export function App() {
                   {invalidWorkspace && (
                     <Button
                       type="button"
-                      variant="link"
+                      preset="link"
                       size="xs"
                       onClick={editWorkspaces}
                     >
@@ -614,7 +613,7 @@ export function App() {
               <div className="ml-auto flex shrink-0 gap-2">
                 <Button
                   size="sm"
-                  variant="outline"
+                  preset="outline"
                   type="button"
                   disabled={saving}
                   onClick={revert}

@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n'
 import type { ReactNode } from 'react'
 import { AlertDialog } from 'radix-ui'
 import { LoaderCircle } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/ui/components/button'
 
 export function ConfirmDialog({
   open,
@@ -60,14 +60,14 @@ export function ConfirmDialog({
           {children}
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             <AlertDialog.Cancel asChild>
-              <Button type="button" size="sm" variant="outline" disabled={busy}>
+              <Button type="button" size="sm" preset="outline" disabled={busy}>
                 {cancelLabel ?? t('common.back')}
               </Button>
             </AlertDialog.Cancel>
             <Button
               type="button"
               size="sm"
-              variant="destructive"
+              preset="destructive"
               disabled={busy || disabled}
               onClick={onConfirm}
             >

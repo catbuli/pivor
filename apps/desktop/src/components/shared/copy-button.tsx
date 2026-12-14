@@ -1,7 +1,7 @@
 import { useI18n } from '@/i18n'
 import { useEffect, useState } from 'react'
 import { Check, Copy, X } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Button } from '@/ui/components/button'
 
 export function CopyButton({
   text,
@@ -35,7 +35,7 @@ export function CopyButton({
     <>
       <Button
         type="button"
-        variant="ghost"
+        preset="ghost"
         size={variant === 'icon' ? 'icon-xs' : 'xs'}
         disabled={disabled || !text}
         aria-label={message}
