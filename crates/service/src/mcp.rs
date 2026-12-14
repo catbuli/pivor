@@ -245,7 +245,7 @@ impl PivorMcp {
             Backend::Local(manager) => {
                 manager
                     .with_service_log(
-                        manager.wait(&request.task_id, request.timeout_secs.unwrap_or(20)),
+                        manager.wait(&request.task_id, request.timeout_secs.unwrap_or(50)),
                     )
                     .await
             }
@@ -467,7 +467,7 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Wait up to 20 seconds for task completion or human approval. If a form fails, retry task_wait once with the same task_id. If that fails or waiting_input is returned, ask the user to review the pending request in Pivor desktop. Continue with the same task_id. Never answer a form on the user’s behalf. A wait timeout leaves the task running. Include progressToken in MCP metadata to receive progress notifications. Prefer response_mode=compact for state and next without output. Use task_result when finished."
+        description = "Wait up to 50 seconds for task completion or human approval. If a form fails, retry task_wait once with the same task_id. If that fails or waiting_input is returned, ask the user to review the pending request in Pivor desktop. Continue with the same task_id. Never answer a form on the user’s behalf. A wait timeout leaves the task running. Include progressToken in MCP metadata to receive progress notifications. Prefer response_mode=compact for state and next without output. Use task_result when finished."
     )]
     async fn task_wait(
         &self,

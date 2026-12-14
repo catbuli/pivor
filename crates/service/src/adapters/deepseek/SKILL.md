@@ -48,7 +48,7 @@ The target CLI can read files and send data to its provider. Share only user-aut
 `task_start`, `task_resume` and `task_handoff` return an `id` and may include a `wait_command`.
 
 - If there is a `wait_command`, run it with the `bash` tool and set `run_in_background: true`. End the turn immediately and wait for the completion notification without polling or repeatedly checking status. When notified, call `task_result`.
-- If there is no `wait_command`, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state.
+- If there is no `wait_command`, call `task_wait` with `timeout_secs: 50` until the task reaches a terminal state.
 
 Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. An inactivity timeout is reported as `failed` with `error: "Task timed out"`.
 

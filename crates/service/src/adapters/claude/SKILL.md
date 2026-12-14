@@ -47,7 +47,7 @@ The target CLI can read files and send data to its provider. Share only user-aut
 `task_start`, `task_resume` and `task_handoff` return immediately and may include a `wait_command`. A queued or started task still needs to finish.
 
 - If a `wait_command` is returned, pass it unchanged to the `Bash` tool with `run_in_background: true` and end the turn immediately. The command exits when the task ends. When you receive the completion notification, call `task_result`. While waiting, do not call `task_wait` or `task_status`.
-- If no `wait_command` is returned, call `task_wait` with `timeout_secs: 20` until the task reaches a terminal state.
+- If no `wait_command` is returned, call `task_wait` with `timeout_secs: 50` until the task reaches a terminal state.
 - An interrupted wait, a timeout, or empty output can leave the task running. Call `task_status` with the original task ID. If it is still running, resume waiting with the original `wait_command` if available or use `task_wait`. Do not dispatch a duplicate task.
 
 Terminal states are `succeeded`, `failed`, `cancelled`, and `interrupted`. Only `succeeded` indicates success. For failures, report the exit code and error. Treat incomplete output as provisional.

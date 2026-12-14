@@ -532,6 +532,40 @@ async fn inactivity_settings_and_task_overrides_validate_bounds_and_order() {
 }
 
 #[tokio::test]
+async fn task_wait_caps_single_waits_at_fifty_seconds() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    fixture.before_output(&fixture.gate("wait-ready", "release-wait"));
+    let mut request = fixture.request("stay active while testing wait deadlines");
+    request.timeout_secs = Some(180);
+    let task = manager.start(request).await.unwrap();
+    fixture.wait_for("wait-ready").await;
+
+    tokio::time::pause();
+    for (requested, expected) in [(3, 3), (50, 50), (120, 50)] {
+        let wait = manager.wait(&task.id, requested);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        tokio::time::advance(Duration::from_secs(expected - 1)).await;
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let state = tokio::time::timeout(Duration::from_millis(10), wait)
+            .await
+            .unwrap()
+            .unwrap()
+            .state;
+        assert_eq!(state, TaskState::Running);
+    }
+    tokio::time::resume();
+
+    fs::write(fixture.directory.path().join("release-wait"), "").unwrap();
+    assert_eq!(
+        manager.wait(&task.id, 5).await.unwrap().state,
+        TaskState::Succeeded
+    );
+}
+
+#[tokio::test]
 async fn inactivity_warns_once_per_silence_and_allows_completion_without_timeout() {
     let fixture = Fixture::new().await;
     let manager = &fixture.manager;

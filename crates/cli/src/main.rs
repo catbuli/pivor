@@ -91,7 +91,7 @@ enum Action {
     Handoff { file: PathBuf },
     #[command(about = "Show a task")]
     Status { id: String },
-    #[command(about = "Wait up to 20 seconds for a task")]
+    #[command(about = "Wait up to 50 seconds for a task")]
     Wait { id: String },
     #[command(
         about = "Cancel a managed task. Verify Hermes gateway task completion in the original client"
@@ -370,7 +370,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                     client
                         .wait(&WaitTaskRequest {
                             task_id: id,
-                            timeout_secs: Some(20),
+                            timeout_secs: Some(50),
                         })
                         .await?,
                 )?,

@@ -114,7 +114,7 @@ async fn finished(
                 tool(
                     mcp,
                     "task_wait",
-                    json!({"task_id": started.id, "timeout_secs": 20}),
+                    json!({"task_id": started.id, "timeout_secs": 50}),
                 )
                 .await?,
             )?;

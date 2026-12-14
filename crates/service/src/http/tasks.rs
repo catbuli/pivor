@@ -132,7 +132,7 @@ pub(super) async fn wait_task(
     Ok(Json(
         state
             .manager
-            .wait(&id, request.timeout_secs.unwrap_or(20))
+            .wait(&id, request.timeout_secs.unwrap_or(50))
             .await?,
     ))
 }

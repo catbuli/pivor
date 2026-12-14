@@ -357,7 +357,7 @@ impl TaskManager {
     }
 
     pub async fn wait(&self, id: &str, seconds: u32) -> Result<TaskRecord, ApiError> {
-        let deadline = Instant::now() + Duration::from_secs(seconds.min(20) as u64);
+        let deadline = Instant::now() + Duration::from_secs(seconds.min(50) as u64);
         loop {
             let active = self.0.active.lock().await.get(id).cloned();
             let Some(active) = active else {

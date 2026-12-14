@@ -13,7 +13,7 @@ Tools are usually prefixed with `mcp__pivor__`. If they are not loaded, discover
 
 - Read-only queries: `cli_list`, `cli_models`, `session_list`, `session_get`
 - Dispatch, resume and hand off with `task_start`, `task_resume` and `task_handoff`
-- Wait and retrieve results: `task_wait`, `task_result`. Use `task_status` for progress
+- Wait and retrieve results with `task_wait` and `task_result`. Use `task_status` only to troubleshoot an interrupted or stalled wait or when the user explicitly asks for intermediate progress.
 - Cancel: `task_cancel`
 
 Check that the target Agent is `available` with `cli_list`. Honor the user's choice and report why it is unavailable if necessary. If the user did not specify an Agent, choose based on the task and availability.
@@ -34,7 +34,7 @@ When `interactive_approval` is true, use `task_wait` on the same MCP connection 
 
 For each `task_*` tool that advertises `response_mode`, prefer `"compact"`. Omit it on older tools. Check the returned `permission` and `uses_worktree`. For continued read-only reviews, explicitly send `permission: read_only` on every turn. Never dispatch again just to change response mode.
 
-Compact `wait_command` prints only `{"ready":true}`. Call `task_result` with the original task ID after wake-up. For full text or JSON, use `limit: 65536` on `task_result` and pass each `output_next_offset` as `offset` until absent. Report known missing content when `output_incomplete` is true. A null value means unknown. For raw retained events use `task_status` in full mode. If `hermes_stop_unconfirmed` appears, check Hermes before continuing.
+Compact `wait_command` prints only `{"ready":true}`. Call `task_result` with the original task ID after wake-up. For full text or JSON, use `limit: 65536` on `task_result` and pass each `output_next_offset` as `offset` until absent. Report known missing content when `output_incomplete` is true. A null value means unknown. When a `task_status` check is warranted, use full mode if you need raw retained events. If `hermes_stop_unconfirmed` appears, check Hermes before continuing.
 
 ## Hand off a finished task
 
@@ -48,7 +48,8 @@ The target CLI can read files and send data to its provider. Share only user-aut
 
 `task_start`, `task_resume` and `task_handoff` return immediately. A queued or started task still needs to finish.
 
-- By default, call `task_wait` with `timeout_secs: 20`. Keep waiting if the task is still active. Repeated `task_status` calls are unnecessary.
+- In a `task_wait` loop, keep calling `task_wait` with `timeout_secs: 50` until the task reaches a terminal state or `waiting_input`. After each routine 50-second wait timeout, call `task_wait` again without an intervening `task_status` call or progress update.
+- Call `task_status` once only if a wait is interrupted, appears stalled, or the user explicitly asks for intermediate progress. Return to `task_wait` if the task is still active.
 - If a `wait_command` is returned and the current terminal can reach Pivor's local IPC, you can run the command unchanged. If the terminal returns a running session ID, continue waiting with its terminal tool. Use that tool's own parameters and do not assume clients' `run_in_background` options or completion notifications apply here.
 - A wait timeout or interrupted terminal wait can leave the task running. Keep using the original task ID. Do not dispatch a duplicate task.
 

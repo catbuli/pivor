@@ -743,10 +743,10 @@ impl ServiceClient {
         .await
     }
     pub async fn wait(&self, request: &WaitTaskRequest) -> Result<TaskRecord, ApiError> {
-        self.request(
-            reqwest::Method::POST,
+        self.post_with_timeout(
             &format!("/tasks/{}/wait", valid_id(&request.task_id)?),
-            Some(request),
+            request,
+            Duration::from_secs(70),
         )
         .await
     }
@@ -810,3 +810,5 @@ fn valid_id(id: &str) -> Result<&str, ApiError> {
 
 #[cfg(test)]
 mod service_stop_tests;
+#[cfg(test)]
+mod wait_tests;
