@@ -2,6 +2,14 @@ import { translate } from '@/i18n/locale'
 import { isTaskActive } from '@/lib/task-labels'
 import type { ExecutionStepState, TaskEvent, TaskRecord } from '@/bindings'
 
+export function inactivityDuration(seconds: number) {
+  if (seconds % 3600 === 0)
+    return translate('time.hours', { hours: seconds / 3600 })
+  if (seconds % 60 === 0)
+    return translate('time.minutes', { minutes: seconds / 60 })
+  return translate('time.seconds', { seconds })
+}
+
 export function duration(milliseconds: number) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000))
   if (seconds < 60) return translate('time.seconds', { seconds })

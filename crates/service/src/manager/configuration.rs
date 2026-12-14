@@ -143,6 +143,26 @@ fn trim_override(value: Option<String>) -> Option<String> {
 }
 
 fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
+    let warning = settings.task_inactivity_warning_secs;
+    let timeout = settings.task_inactivity_timeout_secs;
+    if [warning, timeout]
+        .into_iter()
+        .flatten()
+        .any(|value| !super::TASK_INACTIVITY_SECS.contains(&value))
+    {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "Task inactivity warning and timeout must each be 1 to 86400 seconds or disabled",
+        ));
+    }
+    if let (Some(warning), Some(timeout)) = (warning, timeout)
+        && warning >= timeout
+    {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "The inactivity warning must be earlier than the inactivity timeout",
+        ));
+    }
     if !(1..=MAX_CONCURRENT_TASKS).contains(&settings.max_concurrent_tasks)
         || settings
             .history_retention_days

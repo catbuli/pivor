@@ -32,7 +32,7 @@ mod submission;
 #[cfg(all(test, unix))]
 mod tests;
 
-const DEFAULT_TASK_TIMEOUT_SECS: u32 = 300;
+const TASK_INACTIVITY_SECS: std::ops::RangeInclusive<u32> = 1..=86_400;
 
 struct Active {
     decisions: tokio::sync::mpsc::Sender<approvals::Decision>,
@@ -98,6 +98,15 @@ impl TaskManager {
     }
 
     fn publish(&self, task: &TaskRecord, sequence: Option<u32>) {
+        self.publish_update(task, sequence, None);
+    }
+
+    fn publish_update(
+        &self,
+        task: &TaskRecord,
+        sequence: Option<u32>,
+        notice: Option<TaskStreamNotice>,
+    ) {
         if self.0.task_updates.receiver_count() != 0 {
             let _ = self.0.task_updates.send(TaskStreamEvent {
                 task_id: task.id.clone(),
@@ -105,6 +114,7 @@ impl TaskManager {
                 state: task.state,
                 updated_at: task.updated_at.clone(),
                 sequence,
+                notice,
             });
         }
     }

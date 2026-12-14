@@ -110,6 +110,21 @@ async fn acp_cancellation_answers_the_pending_rpc() {
 }
 
 #[tokio::test]
+async fn inactivity_warning_excludes_pending_approval_and_timeout_sends_cancel() {
+    let h = setup(CliId::Antigravity).await;
+    let mut settings = h.client.settings().await.unwrap();
+    settings.task_inactivity_warning_secs = Some(1);
+    h.client.save_settings(&settings).await.unwrap();
+    let task = pending(&h, CliId::Antigravity, 2).await;
+    let finished = h.finished(&task.id).await;
+    assert_eq!(finished.error.as_deref(), Some("Task timed out"));
+    assert!(h.workspace.join("cancellation-received").exists());
+    let log = std::fs::read_to_string(h.dir.path().join("data/pivor.log")).unwrap();
+    assert!(!log.contains("inactive_secs="));
+    h.close().await;
+}
+
+#[tokio::test]
 async fn cancellation_and_idle_timeout_close_pending_operations() {
     let h = setup(CliId::Codex).await;
     for cancel in [true, false] {

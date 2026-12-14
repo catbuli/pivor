@@ -17,7 +17,7 @@ export function observeTaskUpdates(observer: Observer) {
   }
 }
 
-export function startTaskUpdates() {
+export function startTaskUpdates(onNotice: (event: TaskStreamEvent) => void) {
   function setConnected(next: boolean) {
     if (connected === next) return
     connected = next
@@ -25,6 +25,10 @@ export function startTaskUpdates() {
   }
 
   const close = subscribeTaskStream((event) => {
+    if (event.notice) {
+      onNotice(event)
+      return
+    }
     for (const observer of observers) observer(connected, event)
   }, setConnected)
   return () => {

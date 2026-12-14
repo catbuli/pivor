@@ -40,6 +40,8 @@ export type Settings = {
   revision: number
   agents: Array<CliConfig>
   max_concurrent_tasks: number
+  task_inactivity_timeout_secs: number | null
+  task_inactivity_warning_secs: number | null
   allow_concurrent_directory_writes: boolean
   history_retention_days: number | null
   notifications_enabled: boolean
@@ -226,12 +228,19 @@ export type TaskState =
   | 'cancelled'
   | 'interrupted'
 
+export type TaskStreamNotice = {
+  kind: 'inactivity'
+  cli_id: CliId
+  inactive_secs: number
+}
+
 export type TaskStreamEvent = {
   task_id: string
   session_id: string
   state: TaskState
   updated_at: string
   sequence: number | null
+  notice?: TaskStreamNotice
 }
 
 export type TaskDiffFile = {

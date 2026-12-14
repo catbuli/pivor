@@ -308,7 +308,7 @@ impl TaskManager {
         }
         if request
             .timeout_secs
-            .is_some_and(|value| !(1..=3600).contains(&value))
+            .is_some_and(|value| !super::TASK_INACTIVITY_SECS.contains(&value))
             || request
                 .idempotency_key
                 .as_ref()
@@ -316,7 +316,7 @@ impl TaskManager {
         {
             return Err(ApiError::new(
                 "invalid_request",
-                "The inactivity timeout must be 1 to 3600 seconds and the idempotency key must be 1 to 128 bytes",
+                "The inactivity timeout must be 1 to 86400 seconds and the idempotency key must be 1 to 128 bytes",
             ));
         }
         if !Path::new(&request.cwd).is_absolute() {
@@ -763,6 +763,14 @@ impl TaskManager {
             );
             self.publish(&record, None);
         }
+        request.timeout_secs = request
+            .timeout_secs
+            .or(settings.task_inactivity_timeout_secs);
+        let warning_secs = settings.task_inactivity_warning_secs.filter(|warning| {
+            request
+                .timeout_secs
+                .is_none_or(|timeout| *warning < timeout)
+        });
         let (registered, ready) = oneshot::channel();
         let manager = self.clone();
         tokio::spawn(service_log::CURRENT.scope(self.0.log.clone(), async move {
@@ -772,6 +780,7 @@ impl TaskManager {
                     &config,
                     ExecutionRequest {
                         task: request,
+                        warning_secs,
                         responses,
                         source_context,
                     },

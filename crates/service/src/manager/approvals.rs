@@ -103,6 +103,10 @@ impl<'a> Channel<'a> {
         Ok(channel)
     }
 
+    pub fn waiting_for_input(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.pending
             .iter()

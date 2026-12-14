@@ -6,6 +6,14 @@ fn default_concurrency() -> u32 {
     4
 }
 
+fn default_task_inactivity_timeout_secs() -> Option<u32> {
+    Some(1800)
+}
+
+fn default_task_inactivity_warning_secs() -> Option<u32> {
+    Some(300)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CliId {
@@ -87,6 +95,10 @@ pub struct Settings {
     pub agents: Vec<CliConfig>,
     #[serde(default = "default_concurrency")]
     pub max_concurrent_tasks: u32,
+    #[serde(default = "default_task_inactivity_timeout_secs")]
+    pub task_inactivity_timeout_secs: Option<u32>,
+    #[serde(default = "default_task_inactivity_warning_secs")]
+    pub task_inactivity_warning_secs: Option<u32>,
     #[serde(default)]
     pub allow_concurrent_directory_writes: bool,
     #[serde(default)]
@@ -123,6 +135,8 @@ impl Default for Settings {
                 .collect(),
             restrict_workspaces: false,
             max_concurrent_tasks: default_concurrency(),
+            task_inactivity_timeout_secs: default_task_inactivity_timeout_secs(),
+            task_inactivity_warning_secs: default_task_inactivity_warning_secs(),
             allow_concurrent_directory_writes: false,
             history_retention_days: None,
             notifications_enabled: false,

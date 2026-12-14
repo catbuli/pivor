@@ -65,6 +65,12 @@ Under Local CLIs, select the **CLI that will run the task**, enable **Request ap
 - Denial affects only the current operation. Check `task_result` for the final outcome. Waiting keeps the concurrency slot and directory protection. Each request expires after 120 seconds. The task inactivity timeout still applies. Either timeout stops the task and preserves changes already made.
 - In local tests, Codex CLI returned native form responses. When Antigravity CLI called Pivor over ACP, the first wait could fail while parsing the form. The original task remained available for desktop review. Individual desktop hosts still need separate verification.
 
+### Inactivity warnings and automatic stop
+
+Under **Settings → Tasks & Storage → Task Scheduling**, adjust or turn off either option independently. By default, Pivor shows one in-app warning after 5 minutes without output. Select **View task** to open that turn. Warnings pause while the task awaits approval. After 30 minutes without output, the service stops the task. On Unix, the process group gets up to 3 seconds to save the session before Pivor forcibly stops any remaining processes.
+
+New output resets both timers. Saved settings apply to newly submitted turns. Set `timeout_secs` on a start, resume, or handoff request to override automatic stop for one turn (1–86400 seconds). If this interval is shorter than or equal to the warning interval, Pivor skips the warning for that turn.
+
 ### MCP Client Setup
 
 Use Pivor from these clients to dispatch tasks to any available CLI in the table above.

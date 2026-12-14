@@ -49,7 +49,7 @@ The target CLI can read files and send data to its provider. Share only user-aut
 
 ## Wait and retrieve results
 
-`timeout_secs` on `task_start`, `task_resume` and `task_handoff` is an inactivity timeout: default 300 seconds, range 1..=3600. Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
+`timeout_secs` on `task_start`, `task_resume` and `task_handoff` overrides the saved inactivity timeout for that turn (1..=86400 seconds). Omit it to use the saved setting (default 1800 seconds, can be disabled). Each stdout or stderr output event resets it. There is no hard limit on total task duration, so usually omit this parameter instead of estimating runtime. The same field on `task_wait` only limits that individual wait and does not change the task timeout. A returned `wait_command` waits for completion without a total runtime limit.
 
 `task_start`, `task_resume` and `task_handoff` return immediately and may include a `wait_command`. A queued or started task still needs to finish.
 

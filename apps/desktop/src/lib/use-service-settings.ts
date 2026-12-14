@@ -26,6 +26,10 @@ export function useServiceSettings() {
     !!snapshot &&
     JSON.stringify(form) !== JSON.stringify(snapshot.settings)
   const conflict = dirty && form.revision !== snapshot.settings.revision
+  const invalidInactivity =
+    form?.task_inactivity_warning_secs != null &&
+    form.task_inactivity_timeout_secs != null &&
+    form.task_inactivity_warning_secs >= form.task_inactivity_timeout_secs
   const dirtyRef = useRef(false)
   dirtyRef.current = dirty
 
@@ -92,7 +96,8 @@ export function useServiceSettings() {
     )
   }
   const save = async () => {
-    if (!form || !dirty || conflict || savingRef.current) return
+    if (!form || !dirty || conflict || invalidInactivity || savingRef.current)
+      return
     savingRef.current = true
     snapshots.current.invalidate()
     setSaving(true)
@@ -159,6 +164,7 @@ export function useServiceSettings() {
     conflict,
     saveError: failedSave?.form === form ? failedSave.message : '',
     invalidWorkspace: failedSave?.form === form && failedSave.invalidWorkspace,
+    invalidInactivity,
     refresh,
     connections,
     changeAgent,

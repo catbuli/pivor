@@ -8,6 +8,26 @@ fn sleeper() -> Command {
 }
 
 #[tokio::test]
+async fn graceful_termination_waits_for_descendants_after_the_leader_exits() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = Command::new("sh");
+    command.current_dir(directory.path()).args([
+        "-c",
+        "trap 'exit 0' TERM\n(trap 'sleep 0.2; echo saved > session; exit 0' TERM; echo ready; while :; do sleep 0.05; done) &\nwait",
+    ]);
+    let mut child = ManagedChild::spawn(command).unwrap();
+    let group = child.process_group().unwrap();
+    let mut lines = BufReader::new(child.child.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("ready"));
+    let status = child.terminate_process_tree_gracefully().await.unwrap();
+    assert!(status.success());
+    assert!(directory.path().join("session").exists());
+    assert!(!group_exists(group).unwrap());
+}
+
+#[tokio::test]
 async fn matching_identity_terminates_orphaned_process_group() {
     let mut child = ManagedChild::spawn(sleeper()).unwrap();
     let identity = child.identity().unwrap();

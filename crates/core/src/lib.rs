@@ -72,6 +72,7 @@ pub fn typescript_bindings() -> String {
         InstallMcpRequest::decl(),
         InstallMcpResult::decl(),
         TaskState::decl(),
+        TaskStreamNotice::decl(),
         TaskStreamEvent::decl(),
         TaskDiffFile::decl(),
         TaskDiffSummary::decl(),

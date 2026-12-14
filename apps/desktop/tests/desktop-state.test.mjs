@@ -9,7 +9,9 @@ const loader = register({
 })
 const load = (path) => loader.import(path, import.meta.url)
 const { sessionRows } = await load('../src/lib/session-rows.ts')
-const { elapsed } = await load('../src/lib/task-progress.ts')
+const { elapsed, inactivityDuration } = await load(
+  '../src/lib/task-progress.ts',
+)
 const { dashboardAlerts, dismissAlert, readDismissedAlerts } = await load(
   '../src/lib/dashboard-alerts.ts',
 )
@@ -51,6 +53,23 @@ const task = {
   prompt: 'Follow-up',
 }
 const session = { id: task.session_id, state: task.state }
+
+test('inactivity labels preserve exact intervals in both languages', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  assert.deepEqual([90, 300, 3600].map(inactivityDuration), [
+    '90 秒',
+    '5 分钟',
+    '1 小时',
+  ])
+  setLocale('en')
+  assert.deepEqual([90, 300, 3600].map(inactivityDuration), [
+    '90s',
+    '5 min',
+    '1 hr',
+  ])
+})
 
 test('permission labels follow the selected turn and never infer missing history', (context) => {
   const previous = getLocale()

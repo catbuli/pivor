@@ -1,5 +1,11 @@
 import { translate, useI18n } from '@/i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { LoaderCircle, Plug, RefreshCw } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
 import { api, errorMessage, subscribeServiceLogStream } from './api'
@@ -35,6 +41,7 @@ import type { DashboardAlert, TaskTarget } from '@/lib/dashboard-alerts'
 import { useServiceSettings } from '@/lib/use-service-settings'
 import { useDesktopShortcuts } from '@/lib/use-desktop-shortcuts'
 import { startTaskUpdates } from '@/lib/task-updates'
+import { inactivityDuration } from '@/lib/task-progress'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { useAnimatedPresence } from '@/lib/use-animated-presence'
@@ -84,6 +91,7 @@ export function App() {
     conflict,
     saveError,
     invalidWorkspace,
+    invalidInactivity,
     refresh,
     connections,
     changeAgent,
@@ -108,7 +116,6 @@ export function App() {
   const navigationClients = useRef(connections.clients)
   navigationClients.current = connections.clients
 
-  useEffect(startTaskUpdates, [])
   useEffect(() => {
     if (!api.native || !autoCheck || startupUpdateChecked.current) return
     const timer = setTimeout(() => {
@@ -262,7 +269,7 @@ export function App() {
       field?.scrollIntoView({ block: 'center' })
     })
   }
-  const openActivity = (task?: TaskTarget) => {
+  const openActivity = useCallback((task?: TaskTarget) => {
     setPage('activity')
     setOpenTask(
       task
@@ -274,7 +281,29 @@ export function App() {
           }
         : null,
     )
-  }
+  }, [])
+  useEffect(
+    () =>
+      startTaskUpdates((event) => {
+        const notice = event.notice
+        if (notice?.kind !== 'inactivity') return
+        notify({
+          tone: 'warning',
+          target: cliNames[notice.cli_id],
+          dedupeKey: `inactivity:${event.task_id}:${event.updated_at}`,
+          message: () =>
+            translate('task.inactivityWarning', {
+              duration: inactivityDuration(notice.inactive_secs),
+            }),
+          action: {
+            label: 'task.view',
+            run: () =>
+              openActivity({ id: event.task_id, session_id: event.session_id }),
+          },
+        })
+      }),
+    [notify, openActivity],
+  )
   const scanDisabled =
     saving ||
     connections.scanning ||
@@ -547,6 +576,13 @@ export function App() {
                 >
                   {t('settings.newer')}
                 </span>
+              ) : invalidInactivity ? (
+                <span
+                  className="min-w-0 flex-1 basis-52 text-danger"
+                  role="alert"
+                >
+                  {t('storage.inactivityOrder')}
+                </span>
               ) : saveError ? (
                 <span
                   role="alert"
@@ -585,7 +621,9 @@ export function App() {
                   size="sm"
                   className="min-w-22"
                   type="button"
-                  disabled={disabled || scanDisabled || conflict}
+                  disabled={
+                    disabled || scanDisabled || conflict || invalidInactivity
+                  }
                   onClick={() => void save()}
                 >
                   {saving && <LoaderCircle className="spin" />}

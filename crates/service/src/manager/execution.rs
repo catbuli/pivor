@@ -1,4 +1,4 @@
-use super::{Active, DEFAULT_TASK_TIMEOUT_SECS, TaskManager, inputs};
+use super::{Active, TaskManager, inputs};
 use crate::{clis, executables::ExecutableEnvironment, process::ManagedChild, service_log};
 use pivor_core::*;
 use std::{path::Path, sync::atomic::Ordering, time::Duration};
@@ -14,8 +14,17 @@ struct OutputReaders([tokio::task::JoinHandle<()>; 2]);
 
 pub(super) struct ExecutionRequest {
     pub task: StartTaskRequest,
+    pub warning_secs: Option<u32>,
     pub responses: tokio::sync::mpsc::Receiver<super::approvals::Decision>,
     pub source_context: Option<serde_json::Value>,
+}
+
+async fn inactivity_elapsed(since: Instant, seconds: Option<u32>) -> u32 {
+    let Some(seconds) = seconds else {
+        return std::future::pending().await;
+    };
+    tokio::time::sleep_until(since + Duration::from_secs(seconds.into())).await;
+    seconds
 }
 
 impl Drop for OutputReaders {
@@ -27,6 +36,30 @@ impl Drop for OutputReaders {
 }
 
 impl TaskManager {
+    async fn warn_inactive(&self, active: &Active, inactive_secs: u32) {
+        let record = active.record.lock().await;
+        if record.state != TaskState::Running || active.cancel.is_cancelled() {
+            return;
+        }
+        service_log::record(
+            ServiceLogLevel::Warn,
+            "service/task",
+            "Task is still running without output",
+            Some(format!(
+                "{} | inactive_secs={inactive_secs}",
+                service_log::task_detail(&record)
+            )),
+        );
+        self.publish_update(
+            &record,
+            None,
+            Some(TaskStreamNotice::Inactivity {
+                cli_id: record.cli_id,
+                inactive_secs,
+            }),
+        );
+    }
+
     pub(super) async fn transition(
         &self,
         active: &Active,
@@ -221,6 +254,7 @@ impl TaskManager {
         };
         let ExecutionRequest {
             task: mut request,
+            warning_secs,
             mut responses,
             mut source_context,
         } = execution;
@@ -285,6 +319,7 @@ impl TaskManager {
                 format!("Could not start CLI ({}): {error}", config.executable),
             )
         })?;
+        let mut timeout_cleanup = None;
         let result = async {
             if let Some(identity) = process.identity() {
                 self.0.store.save_task_process(id.clone(), identity).await?;
@@ -327,11 +362,9 @@ impl TaskManager {
             let mut sequence = 0u32;
             let mut output_bytes = 0usize;
             let mut last_save = Instant::now();
-            let idle_timeout = Duration::from_secs(u64::from(
-                request.timeout_secs.unwrap_or(DEFAULT_TASK_TIMEOUT_SECS),
-            ));
-            let deadline = tokio::time::sleep(idle_timeout);
-            tokio::pin!(deadline);
+            let mut last_output = Instant::now();
+            let mut warning_since = last_output;
+            let mut pending_warning = warning_secs;
             let mut ended = None;
             let mut output_open = true;
             let mut stop_reason = None;
@@ -340,10 +373,17 @@ impl TaskManager {
                     break;
                 }
                 let expires = channel.as_ref().and_then(|c| c.deadline());
+                let waiting = channel.as_ref().is_some_and(|c| c.waiting_for_input());
                 tokio::select! {
                     biased;
                     _ = active.cancel.cancelled() => { stop_reason = Some("cancelled"); break; }
-                    _ = &mut deadline, if ended.is_none() => { stop_reason = Some("timeout"); break; }
+                    status = process.wait_for_exit_and_terminate(), if ended.is_none() => {
+                        ended = Some(status.map_err(crate::internal)?);
+                    }
+                    _ = inactivity_elapsed(last_output, request.timeout_secs), if ended.is_none() => {
+                        stop_reason = Some("timeout");
+                        break;
+                    }
                     _ = tokio::time::sleep_until(expires.unwrap_or_else(Instant::now)), if expires.is_some() => {
                         stop_reason = Some(if active.record.lock().await.state == TaskState::WaitingInput {
                             "approval_timeout"
@@ -352,12 +392,12 @@ impl TaskManager {
                         });
                         break
                     }
-                    status = process.wait_for_exit_and_terminate(), if ended.is_none() => {
-                        ended = Some(status.map_err(crate::internal)?);
-                    }
                     Some(decision) = responses.recv(), if channel.is_some() && ended.is_none() => {
                         if let Some(channel) = channel.as_mut() {
                             channel.decide(decision).await?;
+                            if waiting && !channel.waiting_for_input() {
+                                warning_since = Instant::now();
+                            }
                         }
                     }
                     event = receiver.recv(), if output_open => {
@@ -378,7 +418,9 @@ impl TaskManager {
                                 break;
                             }
                         };
-                        deadline.as_mut().reset(Instant::now() + idle_timeout);
+                        last_output = Instant::now();
+                        warning_since = last_output;
+                        pending_warning = warning_secs;
                         if let Some(channel) = channel.as_mut() {
                             if stderr || !channel.receive(&line, &mut parsed).await? {
                                 continue;
@@ -425,20 +467,38 @@ impl TaskManager {
                         self.publish(&record, Some(sequence));
                         active.changed.notify_waiters();
                     }
+                    seconds = inactivity_elapsed(warning_since, pending_warning), if ended.is_none() && !waiting => {
+                        pending_warning = None;
+                        self.warn_inactive(active, seconds).await;
+                    }
                 }
             }
             if stop_reason.is_some() && let Some(channel) = channel.as_mut() {
                 channel.cancel().await;
                 if ended.is_none() {
-                    let _ = tokio::time::timeout(Duration::from_millis(500), process.wait_for_exit_and_terminate()).await;
+                    let _ = tokio::time::timeout(Duration::from_millis(500), process.wait_for_exit()).await;
                 }
             }
             responses.close();
+            if stop_reason == Some("timeout") {
+                let cleanup = process.terminate_process_tree_gracefully();
+                tokio::pin!(cleanup);
+                timeout_cleanup = Some(loop {
+                    tokio::select! {
+                        biased;
+                        result = &mut cleanup => break result,
+                        Some(_) = receiver.recv() => {}
+                    }
+                });
+            }
             log.flush().await.map_err(crate::internal)?;
             Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
         }
         .await;
-        let cleanup = process.terminate_process_tree().await;
+        let cleanup = match timeout_cleanup {
+            Some(result) => result,
+            None => process.terminate_process_tree().await,
+        };
         drop(temporary_file);
         let mut record = active.record.lock().await;
         if let Err(error) = &cleanup {

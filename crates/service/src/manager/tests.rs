@@ -101,6 +101,17 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
         .unwrap();
     }
 
+    fn before_output(&self, script: &str) {
+        let path = self.directory.path().join("fixture-agent");
+        let original = fs::read_to_string(&path).unwrap();
+        let start = "printf '%s\\n' ran >> executions";
+        fs::write(
+            path,
+            original.replacen(start, &format!("{script}\n{start}"), 1),
+        )
+        .unwrap();
+    }
+
     async fn wait_for(&self, marker: &str) {
         tokio::time::timeout(Duration::from_secs(5), async {
             while !self.directory.path().join(marker).exists() {
@@ -464,6 +475,196 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
         manager.0.store.task(next.id).await.unwrap().state,
         TaskState::Succeeded
     );
+}
+
+#[tokio::test]
+async fn inactivity_settings_and_task_overrides_validate_bounds_and_order() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    for (warning, timeout) in [
+        (Some(0), None),
+        (None, Some(0)),
+        (Some(86_401), None),
+        (None, Some(86_401)),
+        (Some(5), Some(5)),
+        (Some(10), Some(5)),
+    ] {
+        settings.task_inactivity_warning_secs = warning;
+        settings.task_inactivity_timeout_secs = timeout;
+        assert_eq!(
+            manager
+                .save_settings(settings.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_settings"
+        );
+    }
+    for (warning, timeout) in [
+        (Some(1), Some(86_400)),
+        (Some(86_400), None),
+        (None, Some(1)),
+        (None, None),
+    ] {
+        settings.task_inactivity_warning_secs = warning;
+        settings.task_inactivity_timeout_secs = timeout;
+        settings = manager.save_settings(settings).await.unwrap();
+        let saved = manager.settings().await.unwrap();
+        assert_eq!(saved.task_inactivity_warning_secs, warning);
+        assert_eq!(saved.task_inactivity_timeout_secs, timeout);
+    }
+    let mut request = fixture.request("check bounds");
+    for timeout in [0, 86_401] {
+        request.timeout_secs = Some(timeout);
+        assert_eq!(
+            manager.start(request.clone()).await.unwrap_err().code,
+            "invalid_request"
+        );
+    }
+    request.timeout_secs = Some(86_400);
+    let task = manager.start(request).await.unwrap();
+    assert_eq!(
+        manager.wait(&task.id, 5).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+}
+
+#[tokio::test]
+async fn inactivity_warns_once_per_silence_and_allows_completion_without_timeout() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    settings.task_inactivity_warning_secs = Some(1);
+    settings.task_inactivity_timeout_secs = None;
+    manager.save_settings(settings).await.unwrap();
+    fixture.before_output(&format!(
+        "{}echo progress >&2\n{}echo output\n{}",
+        fixture.gate("first", "resume-first"),
+        fixture.gate("second", "resume-second"),
+        fixture.gate("third", "finish"),
+    ));
+    let mut updates = manager.subscribe();
+    let mut request = fixture.request("pause between outputs");
+    request.timeout_secs = None;
+    let task = manager.start(request).await.unwrap();
+    for (index, release) in ["resume-first", "resume-second", "finish"]
+        .iter()
+        .enumerate()
+    {
+        let event = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = updates.recv().await.unwrap();
+                if event.notice.is_some() {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(event.task_id, task.id);
+        assert_eq!(event.session_id, task.session_id);
+        assert_eq!(event.state, TaskState::Running);
+        assert_eq!(event.sequence, None);
+        assert!(matches!(
+            event.notice,
+            Some(TaskStreamNotice::Inactivity {
+                cli_id: CliId::Codex,
+                inactive_secs: 1,
+            })
+        ));
+        let current = manager.task(&task.id).await.unwrap();
+        assert_eq!(current.events.len(), index);
+        assert_eq!(current.last_activity_at.is_none(), index == 0);
+        if index == 0 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1200), updates.recv())
+                    .await
+                    .is_err()
+            );
+        }
+        fs::write(fixture.directory.path().join(release), "").unwrap();
+    }
+    let finished = manager.wait(&task.id, 5).await.unwrap();
+    assert_eq!(finished.state, TaskState::Succeeded);
+    assert_eq!(finished.output, "fixture answer");
+    fixture.wait_until_idle().await;
+    let log = fs::read_to_string(fixture.directory.path().join("pivor.log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("WARN") && line.contains("inactive_secs=1"))
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn inactivity_timeout_allows_a_final_save_and_still_reports_timeout() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    settings.task_inactivity_warning_secs = Some(1);
+    settings.task_inactivity_timeout_secs = Some(2);
+    manager.save_settings(settings).await.unwrap();
+    fixture.before_output(
+        "trap 'sleep 0.1; echo saved > session; exit 0' TERM\nwhile :; do sleep 0.1; done",
+    );
+    let mut request = fixture.request("save session on TERM");
+    request.timeout_secs = None;
+    let mut updates = manager.subscribe();
+    let task = manager.start(request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while updates.recv().await.unwrap().notice.is_none() {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        manager.task(&task.id).await.unwrap().state,
+        TaskState::Running
+    );
+    assert!(!fixture.directory.path().join("session").exists());
+    let result = manager.wait(&task.id, 7).await.unwrap();
+    assert_eq!(result.state, TaskState::Failed, "{result:?}");
+    assert_eq!(result.error.as_deref(), Some("Task timed out"));
+    assert_eq!(
+        result.failure.unwrap().category,
+        TaskFailureCategory::Timeout
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.directory.path().join("session")).unwrap(),
+        "saved\n"
+    );
+    fixture.wait_until_idle().await;
+}
+
+#[tokio::test]
+async fn inactivity_override_skips_conflicting_warning_and_kills_unresponsive_group() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    settings.task_inactivity_warning_secs = Some(1);
+    settings.task_inactivity_timeout_secs = None;
+    manager.save_settings(settings).await.unwrap();
+    fixture
+        .before_output("trap '' TERM\nwhile :; do printf . >> heartbeat; sleep 0.05; done &\nwait");
+    let mut updates = manager.subscribe();
+    let mut request = fixture.request("ignore TERM");
+    request.timeout_secs = Some(1);
+    let started = Instant::now();
+    let task = manager.start(request).await.unwrap();
+    let result = manager.wait(&task.id, 8).await.unwrap();
+    assert_eq!(result.error.as_deref(), Some("Task timed out"));
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    while let Ok(event) = updates.try_recv() {
+        assert!(event.notice.is_none());
+    }
+    let heartbeat = fixture.directory.path().join("heartbeat");
+    let bytes = fs::metadata(&heartbeat).unwrap().len();
+    assert!(bytes > 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fs::metadata(heartbeat).unwrap().len(), bytes);
+    fixture.wait_until_idle().await;
 }
 
 #[tokio::test]

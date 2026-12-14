@@ -12,6 +12,8 @@ pub(crate) use capture::{CommandTimeout, capture_output, read_bounded};
 
 const CLEANUP_TIMEOUT: Duration = Duration::from_millis(1500);
 const CLEANUP_POLL: Duration = Duration::from_millis(25);
+#[cfg(unix)]
+const TERMINATION_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessIdentity {
@@ -166,7 +168,7 @@ impl ManagedChild {
         }
     }
 
-    pub async fn wait_for_exit_and_terminate(&mut self) -> io::Result<ExitStatus> {
+    pub async fn wait_for_exit(&mut self) -> io::Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(pid) = self.child.id() {
             use tokio::signal::unix::{SignalKind, signal};
@@ -181,6 +183,29 @@ impl ManagedChild {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         self.child.wait().await?;
+        Ok(())
+    }
+
+    pub async fn wait_for_exit_and_terminate(&mut self) -> io::Result<ExitStatus> {
+        self.wait_for_exit().await?;
+        self.terminate_process_tree().await
+    }
+
+    pub async fn terminate_process_tree_gracefully(&mut self) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        if let Some(group) = self.group
+            && !self.group_signalled
+            && self.child.id() == Some(group as u32)
+            && signal_group(group, libc::SIGTERM).is_ok()
+        {
+            let deadline = tokio::time::Instant::now() + TERMINATION_GRACE;
+            if wait_for_cleanup(deadline, || group_running(group))
+                .await
+                .is_ok()
+            {
+                self.group_signalled = true;
+            }
+        }
         self.terminate_process_tree().await
     }
 
@@ -370,6 +395,47 @@ fn group_exists(pgid: i32) -> io::Result<bool> {
         Err(error) if error.raw_os_error() == Some(libc::EPERM) => Ok(true),
         result => result,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn group_running(group: i32) -> io::Result<bool> {
+    if !waitid_exited(group as u32)? {
+        return Ok(true);
+    }
+    let mut members = [0i32; 2];
+    let count = unsafe {
+        libc::proc_listpgrppids(
+            group,
+            members.as_mut_ptr().cast(),
+            std::mem::size_of_val(&members) as i32,
+        )
+    };
+    if count <= 0 {
+        return group_exists(group);
+    }
+    Ok(members.iter().any(|&pid| pid > 0 && pid != group))
+}
+
+#[cfg(target_os = "linux")]
+fn group_running(group: i32) -> io::Result<bool> {
+    if !waitid_exited(group as u32)? {
+        return Ok(true);
+    }
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if pid != group && unsafe { libc::getpgid(pid) } == group {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn group_running(group: i32) -> io::Result<bool> {
+    group_exists(group)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

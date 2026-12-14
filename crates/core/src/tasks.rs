@@ -28,12 +28,21 @@ impl TaskState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskStreamNotice {
+    Inactivity { cli_id: CliId, inactive_secs: u32 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TaskStreamEvent {
     pub task_id: String,
     pub session_id: String,
     pub state: TaskState,
     pub updated_at: String,
     pub sequence: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notice: Option<TaskStreamNotice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -92,6 +101,7 @@ pub struct StartTaskRequest {
     #[ts(type = "Record<string, unknown> | null")]
     pub output_schema: Option<serde_json::Value>,
     pub idempotency_key: Option<String>,
+    #[schemars(range(min = 1, max = 86400))]
     pub timeout_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -134,6 +144,7 @@ pub struct HandoffTaskRequest {
     #[ts(optional)]
     pub idempotency_key: Option<String>,
     #[ts(optional)]
+    #[schemars(range(min = 1, max = 86400))]
     pub timeout_secs: Option<u32>,
     #[ts(optional)]
     pub model: Option<String>,
@@ -171,6 +182,7 @@ pub struct ResumeTaskRequest {
     #[ts(type = "Record<string, unknown> | null")]
     pub output_schema: Option<serde_json::Value>,
     pub idempotency_key: Option<String>,
+    #[schemars(range(min = 1, max = 86400))]
     pub timeout_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

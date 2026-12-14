@@ -9,6 +9,7 @@ import {
 } from 'react'
 
 type ToastInput = {
+  dedupeKey?: string
   tone: 'success' | 'info' | 'warning' | 'error'
   message: string | (() => string)
   target?: string
@@ -50,9 +51,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const time = Date.now()
     for (const [message, entry] of recent.current)
       if (time - entry.time >= 5000) recent.current.delete(message)
-    const message =
-      typeof input.message === 'string' ? input.message : input.message()
-    const duplicate = recent.current.get(message)
+    const key =
+      input.dedupeKey ??
+      (typeof input.message === 'string' ? input.message : input.message())
+    const duplicate = recent.current.get(key)
     if (duplicate) {
       duplicate.time = time
       setToasts((current) =>
@@ -70,7 +72,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       return
     }
     const id = ++nextId.current
-    recent.current.set(message, { time, id })
+    recent.current.set(key, { time, id })
     setToasts((current) => [...current, { ...input, id, count: 1 }].slice(-4))
   }, [])
   return (

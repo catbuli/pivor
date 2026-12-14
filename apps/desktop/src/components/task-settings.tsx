@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { api, errorMessage } from '@/api'
 import type { HistoryCleanupPreview, Settings } from '@/bindings'
+import { inactivityDuration } from '@/lib/task-progress'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { formatBytes as bytes } from '@/lib/format-bytes'
@@ -25,6 +26,20 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 
 const retentionOptions = [7, 30, 90, 180, 365]
+const inactivityOptions = [
+  {
+    field: 'task_inactivity_warning_secs',
+    title: 'storage.inactivityWarning',
+    hint: 'storage.inactivityWarningHint',
+    seconds: [null, 180, 300, 600, 900, 1800],
+  },
+  {
+    field: 'task_inactivity_timeout_secs',
+    title: 'storage.inactivityTimeout',
+    hint: 'storage.inactivityTimeoutHint',
+    seconds: [300, 900, 1800, 3600, 7200, null],
+  },
+] as const
 
 export function TaskSettings({
   settings,
@@ -179,6 +194,49 @@ export function TaskSettings({
               </NativeSelect>
             )}
           </SettingRow>
+          {inactivityOptions.map(({ field, title, hint, seconds }) => {
+            const value = settings[field]
+            const choices: (number | null)[] = [...seconds]
+            if (value != null && !choices.includes(value)) choices.push(value)
+            return (
+              <SettingRow
+                key={field}
+                title={t(title)}
+                htmlFor={field}
+                description={t(hint)}
+                responsive
+              >
+                {(descriptionId) => (
+                  <NativeSelect
+                    id={field}
+                    size="sm"
+                    className="tabular-nums"
+                    aria-describedby={descriptionId}
+                    disabled={disabled}
+                    value={value ?? ''}
+                    onChange={(event) =>
+                      onChange({
+                        [field]: event.target.value
+                          ? Number(event.target.value)
+                          : null,
+                      })
+                    }
+                  >
+                    {choices.map((choice) => (
+                      <NativeSelectOption
+                        key={choice ?? 'off'}
+                        value={choice ?? ''}
+                      >
+                        {choice === null
+                          ? t('common.off')
+                          : inactivityDuration(choice)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </SettingRow>
+            )
+          })}
           <SettingRow
             title={t('storage.gitWorktree')}
             htmlFor="default-worktree"

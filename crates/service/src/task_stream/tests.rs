@@ -1,7 +1,7 @@
 use super::*;
 use axum::response::IntoResponse;
 use futures_util::StreamExt;
-use pivor_core::{TaskState, TaskStreamEvent};
+use pivor_core::{CliId, TaskState, TaskStreamEvent, TaskStreamNotice};
 
 fn update(state: TaskState) -> TaskStreamEvent {
     TaskStreamEvent {
@@ -10,6 +10,7 @@ fn update(state: TaskState) -> TaskStreamEvent {
         state,
         updated_at: "2026-12-07T00:00:00Z".into(),
         sequence: None,
+        notice: None,
     }
 }
 
@@ -21,7 +22,14 @@ async fn streams_json_and_closes_on_shutdown() {
     assert_eq!(response.headers()["content-type"], "text/event-stream");
     let mut body = response.into_body().into_data_stream();
     for state in [TaskState::Running, TaskState::Succeeded] {
-        sender.send(update(state)).unwrap();
+        let mut update = update(state);
+        if state == TaskState::Running {
+            update.notice = Some(TaskStreamNotice::Inactivity {
+                cli_id: CliId::Antigravity,
+                inactive_secs: 300,
+            });
+        }
+        sender.send(update).unwrap();
         let bytes = body.next().await.unwrap().unwrap();
         let json = bytes
             .strip_prefix(b"data: ")
@@ -31,6 +39,18 @@ async fn streams_json_and_closes_on_shutdown() {
         let event: TaskStreamEvent = serde_json::from_slice(json).unwrap();
         assert_eq!(event.state, state);
         assert_eq!(event.session_id, "session");
+        if state == TaskState::Running {
+            assert!(matches!(
+                event.notice,
+                Some(TaskStreamNotice::Inactivity {
+                    cli_id: CliId::Antigravity,
+                    inactive_secs: 300
+                })
+            ));
+        } else {
+            assert!(!std::str::from_utf8(json).unwrap().contains("notice"));
+            assert!(event.notice.is_none());
+        }
     }
     stop.cancel();
     assert!(body.next().await.is_none());
