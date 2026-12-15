@@ -76,7 +76,7 @@ impl ModelDiscovery {
         } else {
             let path = key.path.as_deref().ok_or_else(|| {
                 ApiError::new(
-                    "agent_unavailable",
+                    "cli_unavailable",
                     "CLI not found. Check the path and retry the model query",
                 )
             })?;

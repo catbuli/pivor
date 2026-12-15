@@ -11,7 +11,7 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let data_dir = directory.path().canonicalize().unwrap();
         fs::create_dir(data_dir.join("logs")).unwrap();
-        let executable = data_dir.join("fixture-agent");
+        let executable = data_dir.join("fixture-cli");
         fs::write(
             &executable,
             r#"#!/bin/sh
@@ -33,9 +33,9 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
             ..Settings::default()
         };
         let codex = settings
-            .agents
+            .clis
             .iter_mut()
-            .find(|agent| agent.id == CliId::Codex)
+            .find(|cli| cli.id == CliId::Codex)
             .unwrap();
         codex.executable = executable.to_str().unwrap().into();
         codex.enabled = true;
@@ -85,7 +85,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
     }
 
     fn slow_startup(&self) {
-        let path = self.directory.path().join("fixture-agent");
+        let path = self.directory.path().join("fixture-cli");
         let original = fs::read_to_string(&path).unwrap();
         fs::write(
             path,
@@ -102,7 +102,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
     }
 
     fn before_output(&self, script: &str) {
-        let path = self.directory.path().join("fixture-agent");
+        let path = self.directory.path().join("fixture-cli");
         let original = fs::read_to_string(&path).unwrap();
         let start = "printf '%s\\n' ran >> executions";
         fs::write(
@@ -134,7 +134,11 @@ impl Drop for Fixture {
 async fn cli_login_excludes_parallel_authorization_and_discards_cli_diagnostics() {
     let fixture = Fixture::new().await;
     let manager = &fixture.manager;
-    let executable = fixture.directory.path().join("fixture-agent");
+    let executable = fixture
+        .directory
+        .path()
+        .join("ZCode.app/Contents/Resources/glm/zcode.cjs");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
     fs::write(
         &executable,
         format!(
@@ -143,6 +147,7 @@ async fn cli_login_excludes_parallel_authorization_and_discards_cli_diagnostics(
         ),
     )
     .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let request = CliLoginRequest {
         cli_id: CliId::Zcode,
         provider: Some("bigmodel".into()),
@@ -150,7 +155,7 @@ async fn cli_login_excludes_parallel_authorization_and_discards_cli_diagnostics(
     };
     let mut settings = manager.settings().await.unwrap();
     settings
-        .agents
+        .clis
         .iter_mut()
         .find(|cli| cli.id == CliId::Zcode)
         .unwrap()
@@ -228,7 +233,7 @@ async fn slow_preflight_allows_settings_save_and_rejects_the_stale_configuration
     });
     fixture.wait_for("startup-ready").await;
     let mut settings = fixture.manager.settings().await.unwrap();
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     tokio::time::timeout(
         Duration::from_secs(1),
         fixture.manager.save_settings(settings),
@@ -395,12 +400,12 @@ async fn concurrent_continuations_with_different_keys_accept_only_one_new_turn()
 }
 
 #[tokio::test]
-async fn saving_incomplete_agent_sets_is_rejected_without_mutating_settings() {
+async fn saving_incomplete_cli_sets_is_rejected_without_mutating_settings() {
     let fixture = Fixture::new().await;
     let original = fixture.manager.settings().await.unwrap();
     for count in [3, 4, 5] {
         let mut incomplete = original.clone();
-        incomplete.agents.truncate(count);
+        incomplete.clis.truncate(count);
         assert_eq!(
             fixture
                 .manager
@@ -791,7 +796,7 @@ async fn inactivity_override_skips_conflicting_warning_and_kills_unresponsive_gr
 #[tokio::test]
 async fn stdout_and_stderr_activity_allow_tasks_to_outlive_the_idle_timeout() {
     let fixture = Fixture::new().await;
-    let path = fixture.directory.path().join("fixture-agent");
+    let path = fixture.directory.path().join("fixture-cli");
     let original = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
@@ -849,7 +854,7 @@ async fn stdout_and_stderr_activity_allow_tasks_to_outlive_the_idle_timeout() {
 #[tokio::test]
 async fn idle_timeout_fails_the_task_and_cleans_its_process_tree() {
     let fixture = Fixture::new().await;
-    let path = fixture.directory.path().join("fixture-agent");
+    let path = fixture.directory.path().join("fixture-cli");
     let original = fs::read_to_string(&path).unwrap();
     let setup = original
         .split_once("printf '%s\\n' ran >> executions")
@@ -882,7 +887,7 @@ async fn idle_timeout_fails_the_task_and_cleans_its_process_tree() {
 async fn closed_output_pipes_still_wait_for_exit_or_idle_timeout() {
     for (delay, expected) in [("0.2", TaskState::Succeeded), ("2", TaskState::Failed)] {
         let fixture = Fixture::new().await;
-        let path = fixture.directory.path().join("fixture-agent");
+        let path = fixture.directory.path().join("fixture-cli");
         let original = fs::read_to_string(&path).unwrap();
         fs::write(path, format!("{original}\nexec 1>&- 2>&-\nsleep {delay}\n")).unwrap();
         let mut request = fixture.request("close pipes before exit");
@@ -902,7 +907,7 @@ async fn closed_output_pipes_still_wait_for_exit_or_idle_timeout() {
 #[tokio::test]
 async fn exited_process_drains_buffered_output_and_cleans_inherited_pipes() {
     let fixture = Fixture::new().await;
-    let path = fixture.directory.path().join("fixture-agent");
+    let path = fixture.directory.path().join("fixture-cli");
     let original = fs::read_to_string(&path).unwrap();
     let (setup, completion) = original
         .split_once("printf '%s\\n' ran >> executions")
@@ -954,7 +959,7 @@ async fn an_unavailable_marker_directory_still_allows_task_wait() {
 async fn cancelled_running_and_queued_tasks_publish_completion_markers() {
     let fixture = Fixture::new().await;
     fs::write(
-        fixture.directory.path().join("fixture-agent"),
+        fixture.directory.path().join("fixture-cli"),
         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n    printf '%s\\n' 'codex 1.0.0'\n    exit 0\nfi\nsleep 30\n",
     )
     .unwrap();

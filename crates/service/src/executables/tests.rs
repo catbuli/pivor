@@ -28,7 +28,7 @@ fn binary_name(name: &str) -> String {
 }
 
 #[test]
-fn shares_ordered_search_paths_across_every_agent() {
+fn shares_ordered_search_paths_across_every_cli() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first installation with spaces");
     let second = dir.path().join("other installation");
@@ -150,7 +150,11 @@ fn explicit_and_invalid_paths_never_select_a_different_installation() {
     let missing = dir.path().join("missing").join(binary_name("zcode"));
     for requested in [missing.to_str().unwrap(), "relative/zcode", ".", ""] {
         assert_eq!(
-            environment.resolve_with_candidates(requested, std::slice::from_ref(&installed)),
+            environment.resolve_with_candidates(
+                CliId::Zcode,
+                requested,
+                std::slice::from_ref(&installed)
+            ),
             None
         );
     }
@@ -172,13 +176,13 @@ fn validates_bundle_candidates_and_preserves_launcher_symlinks() {
     let candidates = vec![dir.path().to_path_buf(), unusable, bundle.clone()];
     let environment = ExecutableEnvironment::from_paths([dir.path().to_path_buf()]);
     assert_eq!(
-        environment.resolve_with_candidates("zcode", &candidates),
+        environment.resolve_with_candidates(CliId::Zcode, "zcode", &candidates),
         Some(bundle.clone())
     );
     let launcher = dir.path().join("zcode");
     symlink(&bundle, &launcher).unwrap();
     assert_eq!(
-        environment.resolve_with_candidates("zcode", &candidates),
+        environment.resolve_with_candidates(CliId::Zcode, "zcode", &candidates),
         Some(launcher.clone())
     );
     assert_eq!(
@@ -205,7 +209,7 @@ fn rejects_batch_shims_including_uppercase_extensions() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn discovers_every_agent_without_bypassing_failed_or_valid_launchers() {
+async fn discovers_every_cli_without_bypassing_failed_or_valid_launchers() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1175,7 +1179,7 @@ async fn startup_checks_bound_time_output_and_descendants() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn availability_does_not_run_disabled_agents_and_reports_startup_failures() {
+async fn availability_does_not_run_disabled_clis_and_reports_startup_failures() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("unexpected");
     let cli = executable(
@@ -1185,7 +1189,7 @@ async fn availability_does_not_run_disabled_agents_and_reports_startup_failures(
     let environment = Arc::new(ExecutableEnvironment::from_paths([dir
         .path()
         .to_path_buf()]));
-    let mut config = pivor_core::Settings::default().agents.remove(0);
+    let mut config = pivor_core::Settings::default().clis.remove(0);
     config.enabled = false;
     let status =
         crate::clis::inspect_cli_availability(config.clone(), &environment, Default::default())
@@ -1258,15 +1262,16 @@ async fn candidates_preserve_first_source_and_only_report_known_bundles_and_boun
         .unwrap();
     assert_eq!(scan.candidates.len(), 4);
     let items = &scan.candidates;
-    assert_eq!(items[0].discovered_via, Some(DiscoverySource::ShellPath));
-    assert_eq!(items[0].bundled_app.as_deref(), Some("ChatGPT"));
-    assert_eq!(items[0].version.as_deref(), Some("1.2.3-alpha.42"));
-    assert_eq!(items[1].discovered_via, Some(DiscoverySource::ServicePath));
+    assert_eq!(items[0].discovered_via, Some(DiscoverySource::ServicePath));
     assert!(
-        items[1].startup_verified && items[1].version.is_none() && items[1].bundled_app.is_none()
+        items[0].startup_verified && items[0].version.is_none() && items[0].bundled_app.is_none()
     );
-    assert_eq!(items[2].discovered_via, Some(DiscoverySource::CommonDir));
-    assert_eq!(items[2].version.as_deref(), Some("1.5.0"));
+    assert_eq!(items[1].discovered_via, Some(DiscoverySource::CommonDir));
+    assert_eq!(items[1].version.as_deref(), Some("1.5.0"));
+    assert_eq!(items[2].discovered_via, Some(DiscoverySource::ShellPath));
+    assert_eq!(items[2].bundled_app.as_deref(), Some("ChatGPT"));
+    assert_eq!(items[2].version.as_deref(), Some("1.2.3-alpha.42"));
+    assert_eq!(scan.resolved_path.as_deref(), Some(items[0].path.as_str()));
     assert_eq!(items[3].discovered_via, Some(DiscoverySource::Platform));
     assert!(!items[3].startup_verified);
     assert_eq!(items[3].bundled_app.as_deref(), Some("Codex"));
@@ -1274,8 +1279,8 @@ async fn candidates_preserve_first_source_and_only_report_known_bundles_and_boun
         .discover_with_candidates(
             CliId::Codex,
             known.to_str().unwrap(),
-            ExecutableDiscoveryMode::Full,
-            &platform,
+            ExecutableDiscoveryMode::Check,
+            &[],
         )
         .await
         .unwrap();
@@ -1288,6 +1293,74 @@ async fn candidates_preserve_first_source_and_only_report_known_bundles_and_boun
         Some("ChatGPT")
     );
     assert_eq!(std::fs::read(counter).unwrap(), b"x");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manual_bundle_paths_and_symlinks_report_the_same_entry_capabilities() {
+    use pivor_core::{CliAccountAuth, Settings};
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let environment = Arc::new(ExecutableEnvironment::from_paths([]));
+    for (id, suffix, app, account_auth) in [
+        (
+            CliId::Codex,
+            "Codex.app/Contents/Resources/codex",
+            Some("Codex"),
+            None,
+        ),
+        (
+            CliId::Claude,
+            "claude.app/Contents/MacOS/claude",
+            Some("Claude"),
+            None,
+        ),
+        (
+            CliId::Claude,
+            "Claude/claude-code/v1.2.3/claude",
+            Some("Claude"),
+            None,
+        ),
+        (
+            CliId::Zcode,
+            "ZCode.app/Contents/Resources/glm/zcode.cjs",
+            Some("ZCode"),
+            Some(CliAccountAuth::ZcodeCodingPlan),
+        ),
+        (
+            CliId::Zcode,
+            "Other.app/Contents/Resources/glm/zcode.cjs",
+            None,
+            None,
+        ),
+        (CliId::Zcode, "bin/zcode", None, None),
+    ] {
+        let path = executable(&root.join(suffix), b"#!/bin/sh\necho 1.2.3\n");
+        let alias = root.join("links").join(suffix.replace('/', "-"));
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        symlink(&path, &alias).unwrap();
+        for entry in [&path, &alias] {
+            let mut config = Settings::default()
+                .clis
+                .into_iter()
+                .find(|cli| cli.id == id)
+                .unwrap();
+            config.executable = entry.to_str().unwrap().into();
+            let status =
+                crate::clis::inspect_cli_availability(config, &environment, Default::default())
+                    .await;
+            assert_eq!(status.resolved_path.as_deref(), entry.to_str());
+            assert_eq!(status.bundled_app.as_deref(), app);
+            assert_eq!(status.capabilities.account_auth, account_auth);
+        }
+        let discovered = environment
+            .discover(id, alias.to_str().unwrap(), ExecutableDiscoveryMode::Check)
+            .await
+            .unwrap();
+        assert_eq!(discovered.candidates[0].bundled_app.as_deref(), app);
+    }
 }
 
 #[cfg(unix)]
@@ -1344,7 +1417,7 @@ fn desktop_and_path_selection_are_independent_of_the_installation_manifest() {
     env.isolated_home = None;
     let connections = Connections::new(home.join("data"), Arc::new(env)).unwrap();
     let mut settings = Settings::default();
-    settings.agents.retain(|config| config.id == CliId::Codex);
+    settings.clis.retain(|config| config.id == CliId::Codex);
     let initial = connections.scan(&settings).remove(0);
     assert_eq!(initial.executable.as_deref(), desktop.to_str());
     assert!(initial.locations.as_ref().unwrap().review_reason.is_none());
@@ -1370,7 +1443,7 @@ fn desktop_and_path_selection_are_independent_of_the_installation_manifest() {
         connections.scan(&settings)[0].executable.as_deref(),
         command.to_str()
     );
-    settings.agents[0].executable = desktop.to_str().unwrap().to_owned();
+    settings.clis[0].executable = desktop.to_str().unwrap().to_owned();
     assert_eq!(
         connections.scan(&settings)[0].executable.as_deref(),
         desktop.to_str()

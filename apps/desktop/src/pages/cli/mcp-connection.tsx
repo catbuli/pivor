@@ -5,7 +5,7 @@ import { ChevronRight, Plug, Plus, RefreshCw } from 'lucide-react'
 import type { CliId, McpCheckItemState } from '@/bindings'
 import type { McpConnections } from '@/lib/use-mcp-connections'
 import {
-  agentMcpState,
+  cliMcpState,
   canInstallMcp,
   cliNames,
   mcpNeedsUpdate,
@@ -44,12 +44,12 @@ function EvidenceTime({ value }: { value: string }) {
 }
 
 export function McpConnection({
-  agent,
+  cli,
   connections,
   disabled,
   unsaved,
 }: {
-  agent: CliId
+  cli: CliId
   connections: McpConnections
   disabled: boolean
   unsaved: boolean
@@ -68,11 +68,11 @@ export function McpConnection({
     install,
     check,
   } = connections
-  const client = clients.find((item) => item.id === agent)
+  const client = clients.find((item) => item.id === cli)
   const items = client?.items ?? []
   const result =
-    results[agent]?.client.revision === client?.revision
-      ? results[agent]
+    results[cli]?.client.revision === client?.revision
+      ? results[cli]
       : undefined
   const conflict =
     client?.state === 'conflict' || client?.state === 'different_command'
@@ -83,7 +83,7 @@ export function McpConnection({
   const locations = client?.locations
   const reason = locations?.review_reason
   const canInstall = !blocked && canInstallMcp(client, replace)
-  const summary = agentMcpState(scanError ? undefined : client)
+  const summary = cliMcpState(scanError ? undefined : client)
   const { protocol, connection, task } = client?.diagnostics ?? {}
   const protocolDetail = protocol ? mcpDetail(protocol.detail) : ''
   const readyCount = t('mcp.readyCount', {
@@ -102,7 +102,7 @@ export function McpConnection({
     setReviewing(false)
     setReplace(false)
   }, [
-    agent,
+    cli,
     client?.revision,
     conflict,
     connections.scanId,
@@ -114,7 +114,7 @@ export function McpConnection({
     <Section
       title={t('mcp.title')}
       icon={Plug}
-      aria-busy={scanning || installing === agent || checking === agent}
+      aria-busy={scanning || installing === cli || checking === cli}
     >
       <SurfaceCard padding="none">
         <div className="flex flex-wrap items-center gap-3 px-4 py-3.5">
@@ -184,12 +184,12 @@ export function McpConnection({
                 size="sm"
                 preset="outline"
                 disabled={blocked}
-                aria-label={t('mcp.checkForAgent', {
-                  agent: cliNames[agent],
+                aria-label={t('mcp.checkForCli', {
+                  cli: cliNames[cli],
                 })}
                 onClick={() => void check(client)}
               >
-                {checking === agent ? t('common.checking') : t('mcp.check')}
+                {checking === cli ? t('common.checking') : t('mcp.check')}
               </Button>
             )}
             {(!installed || update) && (
@@ -203,9 +203,9 @@ export function McpConnection({
                     size="sm"
                     disabled={!canInstall}
                     aria-haspopup={reason ? 'dialog' : undefined}
-                    aria-label={t('mcp.installForAgent', {
+                    aria-label={t('mcp.installForCli', {
                       action: installLabel,
-                      agent: cliNames[agent],
+                      cli: cliNames[cli],
                     })}
                     onClick={(event) => {
                       if (reason) return
@@ -214,15 +214,15 @@ export function McpConnection({
                         void install(client, conflict && replace)
                     }}
                   >
-                    {installing === agent || update ? (
+                    {installing === cli || update ? (
                       <RefreshCw
-                        className={installing === agent ? 'spin' : ''}
+                        className={installing === cli ? 'spin' : ''}
                         aria-hidden="true"
                       />
                     ) : (
                       !conflict && <Plus aria-hidden="true" />
                     )}
-                    {installing === agent ? t('mcp.installing') : installLabel}
+                    {installing === cli ? t('mcp.installing') : installLabel}
                   </Button>
                 </Dialog.Trigger>
                 {client && reason && (
@@ -265,11 +265,11 @@ export function McpConnection({
             )}
             {conflict && (
               <FieldLabel
-                htmlFor={`mcp-replace-${agent}`}
+                htmlFor={`mcp-replace-${cli}`}
                 className="flex items-center gap-2 text-xs font-normal"
               >
                 <Checkbox
-                  id={`mcp-replace-${agent}`}
+                  id={`mcp-replace-${cli}`}
                   checked={replace}
                   disabled={blocked}
                   onCheckedChange={(checked) => setReplace(checked === true)}
@@ -334,8 +334,8 @@ export function McpConnection({
                       </h3>
                       <ul
                         className="divide-y divide-border"
-                        aria-label={t('mcp.checklistForAgent', {
-                          agent: cliNames[agent],
+                        aria-label={t('mcp.checklistForCli', {
+                          cli: cliNames[cli],
                         })}
                       >
                         {items.map((item) => (
@@ -345,7 +345,7 @@ export function McpConnection({
                           >
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <span className="font-medium">
-                                {mcpItemLabel(agent, item)}
+                                {mcpItemLabel(cli, item)}
                               </span>
                               <p className="wrap-anywhere text-xs text-muted-foreground select-text">
                                 {mcpDetail(item.detail)}
@@ -357,7 +357,7 @@ export function McpConnection({
                                   </code>
                                   <CopyButton
                                     text={item.path}
-                                    label={mcpItemLabel(agent, item)}
+                                    label={mcpItemLabel(cli, item)}
                                   />
                                 </div>
                               )}
@@ -380,7 +380,7 @@ export function McpConnection({
                     <h3 className="pb-2 text-xs font-semibold text-muted-foreground">
                       {t('mcp.diagnostics')}
                     </h3>
-                    {agent === 'claude' && (
+                    {cli === 'claude' && (
                       <p className="mb-2 wrap-anywhere text-xs text-muted-foreground">
                         {t('mcp.claudeCodeMode')}
                       </p>
@@ -396,7 +396,7 @@ export function McpConnection({
                         {
                           label: t('mcp.protocol'),
                           value:
-                            checking === agent ? (
+                            checking === cli ? (
                               t('common.checking')
                             ) : protocol ? (
                               <div
@@ -430,7 +430,7 @@ export function McpConnection({
                           ),
                         },
                         {
-                          label: t('mcp.agentTasks'),
+                          label: t('mcp.cliTasks'),
                           value: task ? (
                             <>
                               <StatusBadge tone={taskStateTones[task.state]}>

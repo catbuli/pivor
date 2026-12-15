@@ -55,7 +55,7 @@ impl ServerHandler for MockMcp {
 fn cli_list() -> CallToolResult {
     CallToolResult::structured(json!(
         Settings::default()
-            .agents
+            .clis
             .into_iter()
             .map(|config| json!({
                 "config": config,

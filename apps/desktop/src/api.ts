@@ -44,7 +44,7 @@ import type {
 import { externalHttpsUrl } from '@/lib/external-url'
 
 type DesktopNavigation = {
-  page: 'dashboard' | 'agents' | 'activity' | 'service'
+  page: 'dashboard' | 'clis' | 'activity' | 'service'
   task_id: string | null
   session_id: string | null
 }
@@ -52,7 +52,7 @@ type DesktopNavigation = {
 export type Snapshot = {
   health: Health
   settings: Settings
-  agents: CliStatus[]
+  clis: CliStatus[]
   cli_path: string
 }
 
@@ -164,11 +164,11 @@ export const api = {
   discoverExecutables: (request: DiscoverExecutablesRequest) =>
     isTauri()
       ? invoke<ExecutableCandidates>('discover_executables', { request })
-      : preview<ExecutableCandidates>('/agents/executables', 'POST', request),
-  agentModels: (request: DiscoverCliModelsRequest) =>
+      : preview<ExecutableCandidates>('/clis/executables', 'POST', request),
+  cliModels: (request: DiscoverCliModelsRequest) =>
     isTauri()
-      ? invoke<CliModelCatalog>('discover_agent_models', { request })
-      : preview<CliModelCatalog>('/agents/models', 'POST', request),
+      ? invoke<CliModelCatalog>('discover_cli_models', { request })
+      : preview<CliModelCatalog>('/clis/models', 'POST', request),
   cliLogin: (request: CliLoginRequest) =>
     invoke<CliLoginResult>('cli_login', { request }),
   cliAccount: (request: CliAccountRequest) =>

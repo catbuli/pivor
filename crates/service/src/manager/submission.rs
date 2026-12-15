@@ -59,7 +59,7 @@ fn resolve_permissions(
     if configured == PermissionMode::ReadOnly && permission == PermissionMode::AllowEdits {
         return Err(ApiError::new(
             "permission_escalation_denied",
-            "A task cannot grant additional permissions. Enable edits for this Agent in Pivor settings first",
+            "A task cannot grant additional permissions. Enable edits for this CLI in Pivor settings first",
         ));
     }
     if permission == PermissionMode::ReadOnly
@@ -278,7 +278,7 @@ impl TaskManager {
         {
             return Err(ApiError::new(
                 "unsupported_capability",
-                "This Agent does not support per-task reasoning effort. Omit reasoning_effort",
+                "This CLI does not support per-task reasoning effort. Omit reasoning_effort",
             ));
         }
         if request.model.is_some() && !crate::adapters::supports_model_override(request.cli_id) {
@@ -382,11 +382,11 @@ impl TaskManager {
             .map(validation::compile)
             .transpose()?;
         let mut config = settings
-            .agents
+            .clis
             .iter()
-            .find(|agent| agent.id == request.cli_id)
+            .find(|cli| cli.id == request.cli_id)
             .cloned()
-            .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is disabled"))?;
+            .ok_or_else(|| ApiError::new("cli_unavailable", "This CLI is disabled"))?;
         if config.interactive_approval && !crate::adapters::supports_approval(config.id) {
             return Err(ApiError::new(
                 "unsupported_capability",
@@ -404,7 +404,7 @@ impl TaskManager {
             ));
         }
         if !config.enabled {
-            return Err(ApiError::new("agent_unavailable", "This Agent is disabled"));
+            return Err(ApiError::new("cli_unavailable", "This CLI is disabled"));
         }
         let permission_context =
             resolve_permissions(&mut config, request.permission, &origin, settings.revision)?;
@@ -488,8 +488,8 @@ impl TaskManager {
             .resolve(config.id, &config.executable)
             .ok_or_else(|| {
                 ApiError::new(
-                    "agent_unavailable",
-                    format!("Agent CLI not found: {}", config.executable),
+                    "cli_unavailable",
+                    format!("CLI not found: {}", config.executable),
                 )
             })?;
         environment
@@ -499,14 +499,11 @@ impl TaskManager {
                 service_log::record(
                     ServiceLogLevel::Warn,
                     "service/process",
-                    "Agent CLI startup check failed",
-                    Some(format!(
-                        "cli_id={:?} | code=agent_startup_failed",
-                        config.id
-                    )),
+                    "CLI startup check failed",
+                    Some(format!("cli_id={:?} | code=cli_startup_failed", config.id)),
                 );
                 ApiError::new(
-                    "agent_startup_failed",
+                    "cli_startup_failed",
                     format!(
                         "CLI startup check failed: {reason}. Executable: {}",
                         executable.display()

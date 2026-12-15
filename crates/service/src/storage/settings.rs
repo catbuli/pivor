@@ -28,7 +28,7 @@ impl Store {
                 .query_row("SELECT data FROM settings WHERE id=1", [], |row| row.get(0))
                 .optional()
                 .map_err(failure)?;
-            data.map(|data| serde_json::from_str(&data).map_err(failure))
+            data.map(|data| parse_settings(&data))
                 .unwrap_or_else(|| Ok(Settings::default()))
         })
         .await
@@ -63,4 +63,15 @@ impl Store {
             Ok(settings)
         }).await
     }
+}
+
+fn parse_settings(data: &str) -> Result<Settings, ApiError> {
+    let mut value: serde_json::Value = serde_json::from_str(data).map_err(failure)?;
+    if let Some(object) = value.as_object_mut()
+        && !object.contains_key("clis")
+        && let Some(agents) = object.remove("agents")
+    {
+        object.insert("clis".into(), agents);
+    }
+    serde_json::from_value(value).map_err(failure)
 }

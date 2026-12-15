@@ -277,7 +277,7 @@ fn plugin_manifest_bytes() -> Vec<u8> {
         "version": PLUGIN_VERSION,
         "suggestedPrompts": [
             "Use Pivor to have Codex review the changes in this workspace",
-            "List available Pivor Agents and Codex models",
+            "List available local CLIs and Codex models",
             "Use Pivor to have Codex investigate this issue, then follow up in the same session"
         ]
     });

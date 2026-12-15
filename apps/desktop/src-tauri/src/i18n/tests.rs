@@ -52,10 +52,10 @@ fn both_desktop_locales_load_with_all_native_messages() {
 fn interpolation_replaces_named_parameters_without_expanding_values() {
     assert_eq!(
         interpolate(
-            "{{caller}} started {{agent}} for {{caller}} ({{unknown}})",
-            &[("agent", "Codex"), ("caller", "{{agent}}")],
+            "{{caller}} started {{cli}} for {{caller}} ({{unknown}})",
+            &[("cli", "Codex"), ("caller", "{{cli}}")],
         ),
-        "{{agent}} started Codex for {{agent}} ({{unknown}})"
+        "{{cli}} started Codex for {{cli}} ({{unknown}})"
     );
     assert_eq!(
         Locale::En.format("tray.serviceRunningWithTasks", &[("count", "3")]),

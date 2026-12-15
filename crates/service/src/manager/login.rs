@@ -4,8 +4,14 @@ use crate::{
     executables::ExecutableEnvironment,
     process::capture_output,
 };
-use pivor_core::{ApiError, CliAccountRequest, CliId, CliLoginRequest, CliLoginResult};
-use std::{io::ErrorKind, path::PathBuf, time::Duration};
+use pivor_core::{
+    ApiError, CliAccountAuth, CliAccountRequest, CliId, CliLoginRequest, CliLoginResult,
+};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(315);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -13,14 +19,17 @@ const LOGIN_OUTPUT_LIMIT: u64 = 64 * 1024;
 
 impl TaskManager {
     pub async fn cli_login(&self, request: CliLoginRequest) -> Result<CliLoginResult, ApiError> {
-        let method = adapters::login_method(request.cli_id, request.provider.as_deref())?;
-        let _login = self.0.cli_logins[&request.cli_id]
-            .try_lock()
-            .map_err(account_busy)?;
+        let id = request.cli_id;
+        let environment = self.executable_environment(false).await;
+        let (executable, auth) = self
+            .account_executable(id, &request.resolved_path, &environment)
+            .await?;
+        let method = adapters::login_method(auth, request.provider.as_deref())?;
+        let _login = self.0.cli_logins[&id].try_lock().map_err(account_busy)?;
         tokio::select! {
             biased;
             _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
-            result = self.run_cli_login(request, method) => result,
+            result = self.run_cli_login(id, &executable, &environment, method) => result,
         }
     }
 
@@ -28,38 +37,41 @@ impl TaskManager {
         &self,
         request: CliAccountRequest,
     ) -> Result<Option<&'static str>, ApiError> {
-        adapters::check_cli_account(request.cli_id)?;
         let environment = self.executable_environment(false).await;
-        self.account_executable(request.cli_id, &request.resolved_path, &environment)
+        let (_, auth) = self
+            .account_executable(request.cli_id, &request.resolved_path, &environment)
             .await?;
-        adapters::zcode_account_provider(environment.home.as_deref()).await
+        adapters::cli_account_provider(auth, environment.home.as_deref()).await
     }
 
     pub async fn cli_logout(&self, request: CliAccountRequest) -> Result<(), ApiError> {
-        adapters::check_cli_account(request.cli_id)?;
-        let _login = self.0.cli_logins[&request.cli_id]
-            .try_lock()
-            .map_err(account_busy)?;
+        let id = request.cli_id;
+        let environment = self.executable_environment(false).await;
+        let (executable, auth) = self
+            .account_executable(id, &request.resolved_path, &environment)
+            .await?;
+        let _login = self.0.cli_logins[&id].try_lock().map_err(account_busy)?;
         tokio::select! {
             biased;
             _ = self.0.stopping.cancelled() => Err(Self::stopping_error()),
-            result = self.run_cli_logout(request) => result,
+            result = self.run_cli_logout(id, &executable, &environment, auth) => result,
         }
     }
 
-    async fn run_cli_logout(&self, request: CliAccountRequest) -> Result<(), ApiError> {
-        let id = request.cli_id;
-        let environment = self.executable_environment(false).await;
-        let executable = self
-            .account_executable(id, &request.resolved_path, &environment)
-            .await?;
+    async fn run_cli_logout(
+        &self,
+        id: CliId,
+        executable: &Path,
+        environment: &ExecutableEnvironment,
+        auth: CliAccountAuth,
+    ) -> Result<(), ApiError> {
         let directory = tempfile::tempdir().map_err(|_| logout_error())?;
-        let mut command = environment.command(id, &executable, directory.path());
-        adapters::configure_cli_logout(&mut command, &executable);
+        let mut command = environment.command(id, executable, directory.path());
+        adapters::configure_cli_logout(auth, &mut command);
         let output = capture_output(command, LOGIN_OUTPUT_LIMIT, Some(LOGOUT_TIMEOUT))
             .await
             .map_err(|_| logout_error())?;
-        if adapters::confirm_cli_logout(&output) {
+        if adapters::confirm_cli_logout(auth, &output) {
             Ok(())
         } else {
             Err(logout_error())
@@ -68,17 +80,14 @@ impl TaskManager {
 
     async fn run_cli_login(
         &self,
-        request: CliLoginRequest,
+        id: CliId,
+        executable: &Path,
+        environment: &ExecutableEnvironment,
         method: CliLoginMethod,
     ) -> Result<CliLoginResult, ApiError> {
-        let id = request.cli_id;
-        let environment = self.executable_environment(false).await;
-        let executable = self
-            .account_executable(id, &request.resolved_path, &environment)
-            .await?;
         let directory = tempfile::tempdir().map_err(|_| CliLoginError::Failed)?;
-        let mut command = environment.command(id, &executable, directory.path());
-        method.configure(&mut command, &executable);
+        let mut command = environment.command(id, executable, directory.path());
+        method.configure(&mut command);
         let output = capture_output(command, LOGIN_OUTPUT_LIMIT, Some(LOGIN_TIMEOUT))
             .await
             .map_err(|error| match error.kind() {
@@ -93,14 +102,14 @@ impl TaskManager {
         id: CliId,
         resolved_path: &str,
         environment: &ExecutableEnvironment,
-    ) -> Result<PathBuf, ApiError> {
+    ) -> Result<(PathBuf, CliAccountAuth), ApiError> {
         let executable = self
             .settings()
             .await?
-            .agents
+            .clis
             .into_iter()
-            .find(|agent| agent.id == id && agent.enabled)
-            .and_then(|agent| environment.resolve(id, &agent.executable))
+            .find(|cli| cli.id == id && cli.enabled)
+            .and_then(|cli| environment.resolve(id, &cli.executable))
             .ok_or_else(|| {
                 ApiError::new(
                     "cli_login_unavailable",
@@ -114,7 +123,16 @@ impl TaskManager {
             ));
         }
 
-        Ok(executable)
+        let executable = executable.canonicalize().map_err(|_| {
+            ApiError::new("cli_login_unavailable", "The CLI executable is unavailable")
+        })?;
+        let auth = adapters::account_auth(id, Some(&executable)).ok_or_else(|| {
+            ApiError::new(
+                "unsupported_capability",
+                "Pivor does not support account authorization for this CLI entry point",
+            )
+        })?;
+        Ok((executable, auth))
     }
 }
 

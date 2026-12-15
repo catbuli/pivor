@@ -26,8 +26,8 @@ import { HistoryFeedback } from '@/components/task-history-feedback'
 import { Button } from '@/ui/components/button'
 import { Switch } from '@/ui/components/switch'
 import {
-  agentCliState,
-  agentMcpState,
+  cliState,
+  cliMcpState,
   cliNames,
   type CliState,
 } from '@/lib/cli-labels'
@@ -49,8 +49,8 @@ type DashboardProps = {
   offline: boolean
   refreshKey: number
   cancelling: string | null
-  onAgentChange: (id: CliId, patch: Partial<CliConfig>) => void
-  onAgentSelect: (id: CliId) => void
+  onCliChange: (id: CliId, patch: Partial<CliConfig>) => void
+  onCliSelect: (id: CliId) => void
   onSettings: (tab: 'service' | 'tasks') => void
   onActivity: (task?: TaskTarget) => void
   onCancel: (task: TaskRecord) => Promise<void>
@@ -68,21 +68,21 @@ export function DashboardPage({
   offline,
   refreshKey,
   cancelling,
-  onAgentChange,
-  onAgentSelect,
+  onCliChange,
+  onCliSelect,
   onSettings,
   onActivity,
   onCancel,
 }: DashboardProps) {
   const { t } = useI18n()
   const history = useTaskQuery(api.historyUsage, refreshKey)
-  const agentsHeading = useRef<HTMLHeadingElement>(null)
+  const clisHeading = useRef<HTMLHeadingElement>(null)
   const health = snapshot.health
   const online = !offline
   const detected = detectedIds.flatMap((id) =>
-    settings.agents.filter((agent) => agent.id === id),
+    settings.clis.filter((cli) => cli.id === id),
   )
-  const ready = snapshot.agents.filter(
+  const ready = snapshot.clis.filter(
     (status) => status.config.enabled && status.startup_verified,
   ).length
   const installed = connections.clients.filter(
@@ -142,12 +142,12 @@ export function DashboardPage({
           note={tasks ? t('dashboard.queued', { count: queued }) : undefined}
         />
         <Metric
-          label={t('dashboard.agentsReady')}
+          label={t('dashboard.clisReady')}
           icon={<UsersRound />}
           value={<Capacity used={ready} total={detected.length} ready />}
           note={
             connections.scanError
-              ? t('agent.mcpUnchecked')
+              ? t('cli.mcpUnchecked')
               : connections.scanning
                 ? t('common.scanning')
                 : t('dashboard.connectedCount', { count: installed })
@@ -178,7 +178,7 @@ export function DashboardPage({
       </SurfaceCard>
 
       <DashboardTasks
-        agentsHeading={agentsHeading}
+        clisHeading={clisHeading}
         activeTasks={activeTasks}
         loading={tasks === null}
         taskError={taskError}
@@ -199,8 +199,8 @@ export function DashboardPage({
       )}
       <Section
         icon={Terminal}
-        headingRef={agentsHeading}
-        title={t('nav.localAgents')}
+        headingRef={clisHeading}
+        title={t('nav.localClis')}
         actions={
           connections.scanning
             ? t('common.scanning')
@@ -209,48 +209,48 @@ export function DashboardPage({
       >
         {detected.length ? (
           <SurfaceCard padding="none">
-            <div className="agent-columns hidden min-h-8 items-center bg-accent text-xs font-medium text-muted-foreground @md:grid">
-              <span>{t('dashboard.agent')}</span>
+            <div className="cli-columns hidden min-h-8 items-center bg-accent text-xs font-medium text-muted-foreground @md:grid">
+              <span>{t('dashboard.cli')}</span>
               <span>{t('dashboard.cliStatus')}</span>
               <span>{t('dashboard.mcpStatus')}</span>
               <span className="text-center">{t('dashboard.enabled')}</span>
             </div>
-            {detected.map((agent) => {
-              const status = snapshot.agents.find(
-                (item) => item.config.id === agent.id,
+            {detected.map((cli) => {
+              const status = snapshot.clis.find(
+                (item) => item.config.id === cli.id,
               )
               const client = connections.clients.find(
-                (item) => item.id === agent.id,
+                (item) => item.id === cli.id,
               )
-              const cli = agentCliState(agent, status)
-              const mcp = agentMcpState(
+              const state = cliState(cli, status)
+              const mcp = cliMcpState(
                 connections.scanError ? undefined : client,
               )
               const path =
-                status?.config.executable === agent.executable
+                status?.config.executable === cli.executable
                   ? (status.resolved_path ??
                     client?.executable ??
-                    agent.executable)
-                  : agent.executable
+                    cli.executable)
+                  : cli.executable
               return (
                 <div
-                  key={agent.id}
-                  className="agent-columns group grid items-center transition-interactive hover:bg-accent"
+                  key={cli.id}
+                  className="cli-columns group grid items-center transition-interactive hover:bg-accent"
                 >
                   <button
                     type="button"
                     className="col-span-3 grid min-w-0 cursor-pointer grid-cols-subgrid items-center gap-y-1.5 py-3 text-left"
-                    aria-label={`${cliNames[agent.id]}, ${cli.label}, ${mcp.label}`}
-                    onClick={() => onAgentSelect(agent.id)}
+                    aria-label={`${cliNames[cli.id]}, ${state.label}, ${mcp.label}`}
+                    onClick={() => onCliSelect(cli.id)}
                   >
                     <span className="flex min-w-0 items-center gap-3 @max-md:col-span-3 @max-2xl:gap-2">
-                      <CliLogo agent={agent.id} size="md" />
+                      <CliLogo cli={cli.id} size="md" />
                       <span className="min-w-0 flex-1">
                         <span
                           className="block truncate font-semibold"
-                          title={cliNames[agent.id]}
+                          title={cliNames[cli.id]}
                         >
-                          {cliNames[agent.id]}
+                          {cliNames[cli.id]}
                         </span>
                         <code
                           className="block truncate text-xs text-muted-foreground"
@@ -261,8 +261,8 @@ export function DashboardPage({
                       </span>
                     </span>
                     <span className="col-span-3 grid grid-cols-subgrid @md:col-span-2 @max-md:flex @max-md:flex-wrap @max-md:items-center @max-md:gap-x-2 @max-md:gap-y-1 @max-md:pl-9">
-                      <AgentStatus state={cli} />
-                      <AgentStatus state={mcp} connection />
+                      <CliStatus state={state} />
+                      <CliStatus state={mcp} connection />
                     </span>
                     <ChevronRight
                       className="link-arrow absolute right-3 size-4 text-muted-foreground group-hover:text-foreground"
@@ -271,20 +271,20 @@ export function DashboardPage({
                   </button>
                   <label
                     className="z-10 flex items-center justify-center py-2"
-                    htmlFor={`quick-enabled-${agent.id}`}
-                    title={t('agent.runWithAgent', {
-                      agent: cliNames[agent.id],
+                    htmlFor={`quick-enabled-${cli.id}`}
+                    title={t('cli.runWithCli', {
+                      cli: cliNames[cli.id],
                     })}
                   >
                     <Switch
-                      id={`quick-enabled-${agent.id}`}
-                      aria-label={t('agent.runWithAgent', {
-                        agent: cliNames[agent.id],
+                      id={`quick-enabled-${cli.id}`}
+                      aria-label={t('cli.runWithCli', {
+                        cli: cliNames[cli.id],
                       })}
-                      checked={agent.enabled}
+                      checked={cli.enabled}
                       disabled={disabled}
                       onCheckedChange={(enabled) =>
-                        onAgentChange(agent.id, { enabled })
+                        onCliChange(cli.id, { enabled })
                       }
                     />
                   </label>
@@ -297,8 +297,8 @@ export function DashboardPage({
             preset="panel"
             title={
               connections.scanning
-                ? t('dashboard.detectingAgents')
-                : t('dashboard.noAgents')
+                ? t('dashboard.detectingClis')
+                : t('dashboard.noClis')
             }
             icon={<Plug className="size-6" />}
             action={
@@ -306,7 +306,7 @@ export function DashboardPage({
                 type="button"
                 size="sm"
                 preset="outline"
-                onClick={() => onAgentSelect(settings.agents[0]?.id ?? 'codex')}
+                onClick={() => onCliSelect(settings.clis[0]?.id ?? 'codex')}
               >
                 {t('dashboard.configurePaths')}
               </Button>
@@ -411,7 +411,7 @@ function Metric({
   return <div className={layout}>{content}</div>
 }
 
-function AgentStatus({
+function CliStatus({
   state: { tone, label, shortLabel },
   connection = false,
 }: {

@@ -177,7 +177,7 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
           .slice(before)
           .map(({ arguments: [url] }) => new URL(url).pathname)
           .sort(),
-        ['/api/v1/agents', '/api/v1/health', '/api/v1/settings'],
+        ['/api/v1/clis', '/api/v1/health', '/api/v1/settings'],
       )
     },
   )
@@ -285,7 +285,7 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
           '/tasks/task-123/approval',
           '{"request_id":"op","decision":"deny"}',
         ],
-        ['POST', '/agents/models', '{"cli_id":"codex"}'],
+        ['POST', '/clis/models', '{"cli_id":"codex"}'],
         ['POST', '/connections/install', '{"target_cli_id":"codex"}'],
         ['POST', '/connections/check', '{"target_cli_id":"codex"}'],
       ]) {

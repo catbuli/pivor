@@ -1,3 +1,4 @@
+pub(super) mod bundled;
 use super::{invalid_mcp_config, mcp_conflict};
 use crate::{clis::ParsedOutput, executables::ExecutableEnvironment};
 use pivor_core::{
@@ -10,54 +11,6 @@ use tokio::process::Command;
 
 const SKILL_VERSION: &str = "5";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
-
-pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        home.map(|home| {
-            bundled_executable_candidates(
-                &home.join("Library/Application Support/Claude/claude-code"),
-            )
-        })
-        .unwrap_or_default()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = home;
-        Vec::new()
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn bundled_executable_candidates(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut versions: Vec<_> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            let version = semver::Version::parse(name.strip_prefix('v').unwrap_or(name)).ok()?;
-            entry.path().is_dir().then_some((version, entry.path()))
-        })
-        .collect();
-    versions
-        .sort_by(|(a, path_a), (b, path_b)| b.cmp_precedence(a).then_with(|| path_b.cmp(path_a)));
-    versions
-        .into_iter()
-        .flat_map(|(_, path)| {
-            [
-                path.join("claude.app/Contents/MacOS/claude"),
-                path.join("claude"),
-            ]
-        })
-        .filter(|path| {
-            std::fs::symlink_metadata(path)
-                .is_ok_and(|metadata| metadata.is_file() || metadata.is_symlink())
-        })
-        .collect()
-}
 
 pub async fn query_models(
     mut command: Command,

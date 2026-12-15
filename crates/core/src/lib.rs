@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub const SERVICE_COMPAT_VERSION: u32 = 3;
+pub const SERVICE_COMPAT_VERSION: u32 = 4;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 200;
@@ -46,6 +46,7 @@ pub fn typescript_bindings() -> String {
         CodexSandboxConfig::decl(),
         CliConfig::decl(),
         Settings::decl(),
+        CliAccountAuth::decl(),
         CliCapabilities::decl(),
         CliStatus::decl(),
         CliModelsRequest::decl(),

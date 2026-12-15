@@ -95,10 +95,6 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 
 ### 2. 接入你的 MCP 客户端
 
-在 Pivor 桌面端打开 **本机 CLI → ZCode → 官方账号**，可选择 BigModel（国内版）或 Z.AI（国际版），在浏览器授权后查看结果。ZCode 的同一个本地配置只保留一份 OAuth 授权。退出登录时，由 ZCode 清理本机的编程套餐授权和套餐密钥。模型请求返回认证失败时，可从任务详情打开账号设置。
-
-在「模型与推理强度」中，可为新会话选择 GLM-5.4、GLM-5.3、GLM-5.3-Flash 和 low、high、max。覆盖选项使用已登录的个人编程套餐，留空沿用 CLI 设置。续接时沿用原生会话的模型和档位。
-
 先确保需要执行任务的本机 Agent CLI 已安装并完成登录或 API Key 配置，然后任选一种方式接入：
 
 - **桌面端一键接入**：打开 Pivor，在侧栏 **「本机 CLI」** 中选择你的主客户端，点击 **「安装 MCP」**。
@@ -111,6 +107,10 @@ pivor connect --client codex      # 为指定客户端安装（codex / antigravi
 ```
 
 安装完成后，在目标客户端中**重新加载 MCP 或新建聊天**即可生效。如需手动配置 stdio MCP，将 `command` 设为 `pivor` 绝对路径、`args` 设为 `["mcp"]`。
+
+官方 `zcode` CLI 在终端完成认证。使用 `ZCode.app` 内置入口时，Pivor 桌面端的 **本机 CLI → ZCode → ZCode 内置入口授权** 会优先检查并复用本机已有授权。需要授权时可在浏览器选择 BigModel（国内版）或 Z.AI（国际版）。退出前，Pivor 会提示本次操作将清除 ZCode 桌面应用与独立 CLI 共享的本机编程套餐授权和密钥。内置入口认证失败时，可从任务详情打开账号设置。
+
+在「模型与推理强度」中，可为新会话选择 GLM-5.4、GLM-5.3、GLM-5.3-Flash 和 low、high、max。覆盖选项使用已登录的个人编程套餐，留空沿用 CLI 设置。续接时沿用原生会话的模型和档位。
 
 ### 3. 在原客户端中直接委派任务
 
@@ -150,7 +150,7 @@ pivor serve                                           # 在当前终端运行后
 pivor paths                                           # 查看数据目录、可执行文件和兼容版本
 pivor doctor                                          # 检查后台连接与各 CLI 状态
 pivor mcp-check                                       # 检查 stdio MCP 协议和 CLI 列表
-pivor sessions --cwd /abs/path --agent codex          # 检索历史会话
+pivor sessions --cwd /abs/path --cli codex            # 检索历史会话
 pivor session <会话ID> --limit 20                     # 查看会话回合摘要
 pivor update                                          # 检查新版本
 pivor stop                                            # 后台空闲时停止（加 --cancel-active 可取消活动任务）
@@ -179,7 +179,7 @@ pnpm run dev
 
 桌面端的仪表盘、任务记录、本机 CLI 和全局设置各有一个 [页面目录](apps/desktop/src/pages)，页面专用组件与入口放在一起。通用控件放在 [ui/components](apps/desktop/src/ui/components)，按槽位组织的样式和外观预设放在 [ui/presenters](apps/desktop/src/ui/presenters)，跨页面的应用内组件放在 [components](apps/desktop/src/components)。[导航类型](apps/desktop/src/navigation.ts) 描述当前页面、CLI 标识或设置页签，侧栏和原生通知共用窗口的导航状态。
 
-`POST /api/v1/agents/login` 是桌面端发起 CLI 登录的本地接口。后台在 [manager/login.rs](crates/service/src/manager/login.rs) 统一处理入口校验、同一 CLI 的并发登录、服务停止、超时和输出上限。各适配器负责接受支持的账号选项、构造官方命令并解析结果。当前支持 ZCode 个人编程套餐，凭据由官方 CLI 管理。
+本机 HTTP API 的兼容版本为 `4`。`GET /api/v1/clis` 列出执行入口及能力。`/api/v1/clis/login`、`/api/v1/clis/account` 和 `/api/v1/clis/logout` 接受 POST 请求，仅供 `ZCode.app` 内置入口管理账号。请求不支持该能力的 CLI 会返回 `unsupported_capability`。任务预检使用 `cli_unavailable` 和 `cli_startup_failed` 报告入口不可用或启动失败。账号处理实现见 [manager/login.rs](crates/service/src/manager/login.rs)。
 
 ### 本地打包与安装（macOS）
 

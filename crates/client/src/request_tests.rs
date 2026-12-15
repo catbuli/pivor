@@ -36,11 +36,11 @@ async fn missing_cli_login_route_is_distinct_from_other_service_errors() {
         client.cli_login(&request).await.unwrap_err().code,
         "cli_login_route_unavailable"
     );
-    assert_eq!(client.agents().await.unwrap_err().code, "service_error");
+    assert_eq!(client.clis().await.unwrap_err().code, "service_error");
     server.abort();
 
     let app = Router::new().route(
-        "/api/v1/agents/login",
+        "/api/v1/clis/login",
         post(|| async {
             (
                 StatusCode::NOT_FOUND,

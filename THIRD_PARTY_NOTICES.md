@@ -12,6 +12,8 @@ Copyright (c) 2023 LobeHub
 
 Copyright (c) 2026 yetone
 
+Copyright (c) 2025 Jason Young
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
@@ -34,10 +36,8 @@ SOFTWARE.
 
 The interface displays official product names — Codex, Antigravity, ZCode, DeepSeek Harness, Hermes Agent, and Claude Code — solely to identify the corresponding executors and MCP clients. Their inclusion does not imply official endorsement by their respective owners.
 
-Pivor vendors the CLI icon files in `apps/desktop/public/brands` from Magpie's icon collection, which includes assets from Lobe Icons. SVG files declare a 128 × 128 px default canvas for standalone previews and retain the upstream artwork and viewBox. The MIT notices above apply to the respective collections. [Magpie source snapshot](https://github.com/yetone/magpie/tree/c8b28a00d701b4882dbdc7efcfb280a645530fb3/internal/gui/assets/icons) · [Magpie license](https://github.com/yetone/magpie/blob/c8b28a00d701b4882dbdc7efcfb280a645530fb3/LICENSE) · [Lobe Icons license](https://github.com/lobehub/lobe-icons/blob/master/LICENSE)
+The desktop interface uses the original SVG and PNG assets from the CC Switch icon collection in `apps/desktop/public/brands/cc-switch`. The active icons follow CC Switch's selection, including the OpenAI mark for Codex and the DeepSeek mark for DeepSeek Harness. This directory also includes assets for potential integrations such as Kimi Code, MiniMax Code, Qwen Code, Qoder CLI, Xiaomi MiMo, and StepCode. [CC Switch source snapshot](https://github.com/farion1231/cc-switch/tree/1c79a9ec867b0aeaa8befa23b16ac3f9641b410f/src/icons/extracted) · [CC Switch license](https://github.com/farion1231/cc-switch/blob/1c79a9ec867b0aeaa8befa23b16ac3f9641b410f/LICENSE)
 
-- Active CLI icons are `codex-color.svg`, `antigravity-color.svg`, `claudecode-color.svg`, `zcode.png`, `deepseek-color.svg`, and `hermes.svg`. DeepSeek Harness uses the DeepSeek brand mark.
-- The collection includes icons for potential Chinese CLI integrations: Kimi Code (`kimi.svg`), MiniMax Code (`minimax-color.svg`), Qwen Code (`qwen-color.svg`), Qoder CLI (`qoder.svg`), CodeBuddy Code (`codebuddy-color.svg`), MiMo Code (`mimocode.svg`), and StepCode (`stepfun.svg`).
-- Other reserved icons include Amp, Cline, Copilot CLI, Crush, Factory Droid, Gemini CLI, Goose, Kilo Code, Mistral Vibe, OpenCode, and Pi. Reserved icons are assets for possible integrations.
+Other assets in `apps/desktop/public/brands` come from Magpie's icon collection, which includes assets from Lobe Icons. Those SVGs declare a 128 × 128 px default canvas for standalone previews and retain the upstream artwork and viewBox. [Magpie source snapshot](https://github.com/yetone/magpie/tree/c8b28a00d701b4882dbdc7efcfb280a645530fb3/internal/gui/assets/icons) · [Magpie license](https://github.com/yetone/magpie/blob/c8b28a00d701b4882dbdc7efcfb280a645530fb3/LICENSE) · [Lobe Icons license](https://github.com/lobehub/lobe-icons/blob/master/LICENSE)
 
 The brand marks and trademarks remain the property of their respective owners and are excluded from Pivor's Apache License 2.0.

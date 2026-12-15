@@ -3,7 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, Folder } from 'lucide-react'
 import { Tabs } from 'radix-ui'
 import { api } from '@/api'
-import type { SessionSummary, TaskRecord } from '@/bindings'
+import type {
+  CliAccountAuth,
+  CliId,
+  SessionSummary,
+  TaskRecord,
+} from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { CopyButton } from '@/components/shared/copy-button'
 import { SegmentedControl } from '@/ui/components/segmented-control'
@@ -44,7 +49,8 @@ export function TaskSessionDetail({
   offline,
   cancelling,
   onCancel,
-  onOpenZcodeAccount,
+  accountAuthForCli,
+  onOpenCliAccount,
   focusDetail,
   focusNavigation,
   onSession,
@@ -57,7 +63,8 @@ export function TaskSessionDetail({
   refreshKey: number
   focusDetail: boolean
   focusNavigation: boolean
-  onOpenZcodeAccount: () => void
+  accountAuthForCli: (id: CliId) => CliAccountAuth | null
+  onOpenCliAccount: (id: CliId) => void
   onSession?: (session: SessionSummary) => void
   onOpenRelated: (task: TaskRecord, sessionId: string, taskId?: string) => void
   onReturn?: () => void
@@ -180,7 +187,7 @@ export function TaskSessionDetail({
     session?.state
   const cwd = task?.cwd ?? session?.cwd
   const title = session?.title ?? task?.prompt ?? t('session.details')
-  const agent = session?.cli_id ?? task?.cli_id
+  const cli = session?.cli_id ?? task?.cli_id
   const path = cursors ?? value?.path ?? located.current
   const roundPage = path.length - 1
   const visibleTurns = value?.detail.tasks ?? previousValue?.detail.tasks ?? []
@@ -222,13 +229,13 @@ export function TaskSessionDetail({
           </div>
           <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground @lg:flex-row @lg:items-center @lg:gap-3">
             <div className="flex min-h-6 min-w-0 items-center gap-2 @lg:flex-1">
-              {agent && (
+              {cli && (
                 <span
                   className="inline-flex max-w-1/2 shrink-0 items-center gap-1.5 font-medium text-foreground"
-                  title={cliNames[agent]}
+                  title={cliNames[cli]}
                 >
-                  <CliLogo agent={agent} />
-                  <span className="truncate">{cliNames[agent]}</span>
+                  <CliLogo cli={cli} />
+                  <span className="truncate">{cliNames[cli]}</span>
                 </span>
               )}
               {cwd && (
@@ -309,7 +316,7 @@ export function TaskSessionDetail({
                 >
                   <span className="truncate">
                     {t('handoff.from', {
-                      agent: cliNames[handoff.source_cli_id],
+                      cli: cliNames[handoff.source_cli_id],
                     })}
                   </span>
                   <ArrowUpRight aria-hidden="true" />
@@ -390,7 +397,8 @@ export function TaskSessionDetail({
             task={task}
             offline={offline}
             onProgress={openProgress}
-            onOpenZcodeAccount={onOpenZcodeAccount}
+            accountAuth={accountAuthForCli(task.cli_id)}
+            onOpenCliAccount={onOpenCliAccount}
             onOpenOwner={
               ownerId ? () => onOpenRelated(task, ownerId) : undefined
             }

@@ -12,7 +12,7 @@ import { NativeSelect, NativeSelectOption } from '@/ui/components/native-select'
 import zcodePlanModels from '../../../../../crates/service/src/adapters/zcode/plan-models.json'
 
 type Props = {
-  agent: CliConfig
+  cli: CliConfig
   capabilities?: CliCapabilities
   executableFound: boolean
   disabled: boolean
@@ -91,10 +91,10 @@ function ModelSelect({
 }
 
 export function ZcodeModelSettings({
-  agent,
+  cli,
   disabled,
   onChange,
-}: Pick<Props, 'agent' | 'disabled' | 'onChange'>) {
+}: Pick<Props, 'cli' | 'disabled' | 'onChange'>) {
   const { t } = useI18n()
 
   return zcodeSelections.map(({ field, id, title, description, options }) => (
@@ -110,7 +110,7 @@ export function ZcodeModelSettings({
           id={id}
           disabled={disabled}
           descriptionId={descriptionId}
-          value={agent[field]}
+          value={cli[field]}
           options={options}
           onChange={(value) => onChange({ [field]: value })}
         />
@@ -120,7 +120,7 @@ export function ZcodeModelSettings({
 }
 
 export function ModelSettings({
-  agent,
+  cli,
   capabilities,
   executableFound,
   disabled,
@@ -139,7 +139,7 @@ export function ModelSettings({
   const load = useCallback(
     async (refresh: boolean) => {
       const current = ++generation.current
-      const executable = agent.executable
+      const executable = cli.executable
       setQuery((previous) => ({
         executable,
         catalog:
@@ -149,8 +149,8 @@ export function ModelSettings({
         loading: true,
       }))
       try {
-        const catalog = await api.agentModels({
-          cli_id: agent.id,
+        const catalog = await api.cliModels({
+          cli_id: cli.id,
           executable,
           refresh,
         })
@@ -178,7 +178,7 @@ export function ModelSettings({
           await onEnvironmentChanged()
       }
     },
-    [agent.id, agent.executable, notify, t, onEnvironmentChanged],
+    [cli.id, cli.executable, notify, t, onEnvironmentChanged],
   )
 
   useEffect(() => {
@@ -193,14 +193,14 @@ export function ModelSettings({
     }
   }, [load, disabled, supported, executableFound])
 
-  const current = query?.executable === agent.executable ? query : null
+  const current = query?.executable === cli.executable ? query : null
   const catalog = current?.catalog
   const modelSupported =
     catalog?.model_override ?? capabilities?.model_override ?? false
   const reasoningSupported =
     catalog?.reasoning_override ?? capabilities?.reasoning_override ?? false
   const selected = catalog?.models.find(
-    (model) => model.id === (agent.model ?? catalog.default_model),
+    (model) => model.id === (cli.model ?? catalog.default_model),
   )
   const efforts =
     selected?.reasoning_efforts ??
@@ -208,7 +208,7 @@ export function ModelSettings({
     capabilities?.reasoning_efforts ??
     []
   const effortMissing =
-    !!agent.reasoning_effort && !efforts.includes(agent.reasoning_effort)
+    !!cli.reasoning_effort && !efforts.includes(cli.reasoning_effort)
 
   const selectModel = (model: string | null) => {
     const next = catalog?.models.find(
@@ -217,9 +217,9 @@ export function ModelSettings({
     const allowed = next?.reasoning_efforts ?? catalog?.reasoning_efforts
     onChange({
       model,
-      ...(agent.reasoning_effort &&
+      ...(cli.reasoning_effort &&
       allowed &&
-      !allowed.includes(agent.reasoning_effort)
+      !allowed.includes(cli.reasoning_effort)
         ? { reasoning_effort: null }
         : {}),
     })
@@ -236,7 +236,7 @@ export function ModelSettings({
     <>
       <SettingRow
         title={t('models.override')}
-        htmlFor={`model-${agent.id}`}
+        htmlFor={`model-${cli.id}`}
         responsive
         description={
           <div className="space-y-1">
@@ -246,7 +246,7 @@ export function ModelSettings({
                   ? 'models.usesCli'
                   : catalog?.model_list_supported
                     ? 'models.catalogHint'
-                    : agent.id === 'claude'
+                    : cli.id === 'claude'
                       ? 'models.claudeHint'
                       : 'models.manualHint',
               )}
@@ -277,13 +277,13 @@ export function ModelSettings({
               preset="ghost"
               disabled={disabled || current?.loading || !executableFound}
               aria-label={t(
-                agent.id === 'claude' && !catalog?.model_list_supported
+                cli.id === 'claude' && !catalog?.model_list_supported
                   ? 'models.refreshCapabilities'
-                  : 'models.refreshForAgent',
-                { agent: cliNames[agent.id] },
+                  : 'models.refreshForCli',
+                { cli: cliNames[cli.id] },
               )}
               title={t(
-                agent.id === 'claude' && !catalog?.model_list_supported
+                cli.id === 'claude' && !catalog?.model_list_supported
                   ? 'models.refreshCapabilities'
                   : 'models.refresh',
               )}
@@ -297,14 +297,14 @@ export function ModelSettings({
             {catalog?.model_list_supported !== true || manualModel ? (
               <div className="w-48 max-w-full sm:w-64">
                 <Input
-                  id={`model-${agent.id}`}
+                  id={`model-${cli.id}`}
                   disabled={disabled || !modelSupported}
-                  value={agent.model ?? ''}
+                  value={cli.model ?? ''}
                   spellCheck={false}
                   autoComplete="off"
                   aria-describedby={descriptionId}
                   placeholder={t(
-                    agent.id === 'claude'
+                    cli.id === 'claude'
                       ? 'models.claudePlaceholder'
                       : 'models.modelPlaceholder',
                   )}
@@ -316,21 +316,21 @@ export function ModelSettings({
               </div>
             ) : (
               <ModelSelect
-                id={`model-${agent.id}`}
+                id={`model-${cli.id}`}
                 disabled={disabled || !modelSupported}
                 descriptionId={descriptionId}
-                value={agent.model}
+                value={cli.model}
                 options={catalog.models}
                 onChange={(model) => {
                   if (model === '__pivor_custom__') {
                     setManualModel(true)
                     window.requestAnimationFrame(() =>
-                      document.getElementById(`model-${agent.id}`)?.focus(),
+                      document.getElementById(`model-${cli.id}`)?.focus(),
                     )
                   } else selectModel(model)
                 }}
               >
-                {agent.id === 'claude' && (
+                {cli.id === 'claude' && (
                   <NativeSelectOption value="__pivor_custom__">
                     {t('models.custom')}
                   </NativeSelectOption>
@@ -348,7 +348,7 @@ export function ModelSettings({
                 onClick={() => {
                   setManualModel(false)
                   window.requestAnimationFrame(() =>
-                    document.getElementById(`model-${agent.id}`)?.focus(),
+                    document.getElementById(`model-${cli.id}`)?.focus(),
                   )
                 }}
               >
@@ -359,11 +359,11 @@ export function ModelSettings({
         )}
       </SettingRow>
       {(reasoningSupported ||
-        agent.reasoning_effort ||
+        cli.reasoning_effort ||
         (!capabilities && !catalog)) && (
         <SettingRow
           title={t('models.effortOverride')}
-          htmlFor={`effort-${agent.id}`}
+          htmlFor={`effort-${cli.id}`}
           description={
             <div className="space-y-1">
               <p>
@@ -378,10 +378,10 @@ export function ModelSettings({
         >
           {(descriptionId) => (
             <ModelSelect
-              id={`effort-${agent.id}`}
+              id={`effort-${cli.id}`}
               disabled={disabled || !reasoningSupported}
               descriptionId={descriptionId}
-              value={agent.reasoning_effort}
+              value={cli.reasoning_effort}
               options={efforts.map((id) => ({ id }))}
               onChange={(value) => onChange({ reasoning_effort: value })}
             />

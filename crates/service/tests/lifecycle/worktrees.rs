@@ -5,7 +5,7 @@ async fn task_diff_reads_worktree_instead_of_original_workspace() {
     let harness = Harness::new().await;
     initialize_git_repository(&harness.workspace);
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
     let mut request = harness.request("hello");
     request.worktree = Some(true);
@@ -53,7 +53,7 @@ async fn worktree_tasks_run_in_parallel_resume_in_place_and_remain_listed_by_ori
     let mut settings = harness.client.settings().await.unwrap();
     settings.max_concurrent_tasks = 2;
     settings.restrict_workspaces = false;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
 
     let mut first_request = harness.request("sleep");
@@ -128,7 +128,7 @@ async fn worktree_rejects_non_git_directories_and_history_cleanup_removes_worktr
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
     settings.restrict_workspaces = false;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
 
     let mut invalid_request = harness.request("fixture");
@@ -211,7 +211,7 @@ async fn default_worktree_is_used_for_writable_git_tasks_and_can_be_overridden()
     settings.max_concurrent_tasks = 2;
     settings.restrict_workspaces = false;
     settings.default_worktree = true;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
 
     let mut first_request = harness.request("sleep");

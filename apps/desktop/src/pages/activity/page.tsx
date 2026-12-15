@@ -10,7 +10,12 @@ import {
 } from 'react'
 import { Activity, ArrowLeft, Search, Terminal, Monitor } from 'lucide-react'
 import { api } from '@/api'
-import type { SessionSummary, TaskRecord } from '@/bindings'
+import type {
+  CliAccountAuth,
+  CliId,
+  SessionSummary,
+  TaskRecord,
+} from '@/bindings'
 import { EmptyState } from '@/ui/components/empty-state'
 import { PageHeader } from '@/components/shared/page-header'
 import { PageShell } from '@/components/shared/page-shell'
@@ -74,7 +79,8 @@ export function ActivityPage({
   cancelling,
   onCancel,
   onConfigure,
-  onOpenZcodeAccount,
+  accountAuthForCli,
+  onOpenCliAccount,
   openTask,
   onOpenTaskHandled,
   feedback,
@@ -89,7 +95,8 @@ export function ActivityPage({
   cancelling: string | null
   onCancel: (task: TaskRecord) => Promise<void>
   onConfigure: () => void
-  onOpenZcodeAccount: () => void
+  accountAuthForCli: (id: CliId) => CliAccountAuth | null
+  onOpenCliAccount: (id: CliId) => void
   openTask: (Selection & { key: number }) | null
   onOpenTaskHandled: (key: number) => void
   feedback: ReactNode
@@ -315,7 +322,7 @@ export function ActivityPage({
     return (
       <li key={id}>
         <TaskListRow
-          agent={row.cli_id}
+          cli={row.cli_id}
           handoff={row.handoff}
           title={'prompt' in row ? (session?.title ?? row.prompt) : row.title}
           state={row.state}
@@ -431,7 +438,7 @@ export function ActivityPage({
                 preset={hasReset ? 'outline' : 'default'}
                 onClick={hasReset ? reset : onConfigure}
               >
-                {hasReset ? t('filters.reset') : t('history.configureAgents')}
+                {hasReset ? t('filters.reset') : t('history.configureClis')}
               </Button>
             }
           />
@@ -560,7 +567,8 @@ export function ActivityPage({
                 offline={offline}
                 cancelling={cancelling}
                 onCancel={onCancel}
-                onOpenZcodeAccount={onOpenZcodeAccount}
+                accountAuthForCli={accountAuthForCli}
+                onOpenCliAccount={onOpenCliAccount}
                 onSession={
                   current.navigationKey !== undefined
                     ? setNavigationSession

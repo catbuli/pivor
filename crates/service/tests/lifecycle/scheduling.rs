@@ -64,7 +64,7 @@ async fn conflicting_directories_wait_while_independent_directories_use_free_slo
     let mut settings = harness.client.settings().await.unwrap();
     settings.max_concurrent_tasks = 3;
     settings.restrict_workspaces = false;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     settings = harness.client.save_settings(&settings).await.unwrap();
     let child = harness.workspace.join("child");
     let other = harness.dir.path().join("workspace-other");
@@ -76,7 +76,7 @@ async fn conflicting_directories_wait_while_independent_directories_use_free_slo
         .await
         .unwrap();
     wait_until_running(&harness.client, &first.id).await;
-    settings.agents[0].permission = PermissionMode::ReadOnly;
+    settings.clis[0].permission = PermissionMode::ReadOnly;
     harness.client.save_settings(&settings).await.unwrap();
     let mut request = harness.request("sleep");
     request.cwd = child.to_string_lossy().into_owned();
@@ -105,7 +105,7 @@ async fn saved_concurrent_directory_writes_allow_same_directory_tasks_after_rest
     let mut settings = harness.client.settings().await.unwrap();
     settings.max_concurrent_tasks = 2;
     settings.allow_concurrent_directory_writes = true;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
 
     harness.client.shutdown().await.unwrap();
@@ -136,7 +136,7 @@ async fn enabling_concurrent_directory_writes_wakes_a_queued_same_directory_task
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
     settings.max_concurrent_tasks = 2;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     settings = harness.client.save_settings(&settings).await.unwrap();
 
     let request = harness.request("sleep");

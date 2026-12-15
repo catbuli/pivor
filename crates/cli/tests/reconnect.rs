@@ -46,9 +46,9 @@ async fn existing_stdio_bridge_and_client_reconnect_after_service_restart() {
         workspaces: vec![workspace.to_string_lossy().into_owned()],
         ..Default::default()
     };
-    for agent in &mut settings.agents {
-        agent.enabled = agent.id == CliId::Codex;
-        agent.executable = env!("CARGO_BIN_EXE_pivor").into();
+    for cli in &mut settings.clis {
+        cli.enabled = cli.id == CliId::Codex;
+        cli.executable = env!("CARGO_BIN_EXE_pivor").into();
     }
     let settings = client.save_settings(&settings).await.unwrap();
     let mut bridge = Command::new(env!("CARGO_BIN_EXE_pivor"))
@@ -132,8 +132,8 @@ async fn existing_stdio_bridge_and_client_reconnect_after_service_restart() {
         serde_json::json!([])
     );
     client.save_settings(&settings).await.unwrap();
-    let (agents, health) = tokio::join!(cloned.agents(), client.health());
-    assert_eq!(agents.unwrap().len(), CliId::ALL.len());
+    let (clis, health) = tokio::join!(cloned.clis(), client.health());
+    assert_eq!(clis.unwrap().len(), CliId::ALL.len());
     assert_ne!(health.unwrap().instance_id, original_instance);
     let after = mcp
         .call_tool(CallToolRequestParams::new("cli_list"))
@@ -240,9 +240,9 @@ async fn changed_discovery_is_validated_before_sending_business_requests() {
         assert!(client.settings().await.unwrap().workspaces.is_empty());
     }
     std::fs::write(&runtime, b"{").unwrap();
-    assert_eq!(client.agents().await.unwrap_err().code, "invalid_discovery");
+    assert_eq!(client.clis().await.unwrap_err().code, "invalid_discovery");
     std::fs::write(&runtime, original).unwrap();
-    assert_eq!(client.agents().await.unwrap().len(), CliId::ALL.len());
+    assert_eq!(client.clis().await.unwrap().len(), CliId::ALL.len());
     client.shutdown().await.unwrap();
     assert!(server.wait().await.unwrap().success());
 }

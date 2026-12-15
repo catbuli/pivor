@@ -4,37 +4,28 @@ import { cn } from '@/lib/utils'
 const sizes = { sm: 'size-4.5', md: 'size-7', lg: 'size-9' }
 
 const logos: Record<CliId, string> = {
-  codex: 'codex-color.svg',
-  antigravity: 'antigravity-color.svg',
-  claude: 'claudecode-color.svg',
+  codex: 'openai.svg',
+  antigravity: 'antigravity.svg',
+  claude: 'claude.svg',
   zcode: 'zcode.png',
-  deepseek: 'deepseek-color.svg',
-  hermes: 'hermes.svg',
+  deepseek: 'deepseek.svg',
+  hermes: 'hermes.png',
 }
 
 type CliLogoProps = {
-  agent: CliId
+  cli: CliId
   size?: 'sm' | 'md' | 'lg'
 }
 
-export function CliLogo({ agent, size = 'sm' }: CliLogoProps) {
+export function CliLogo({ cli, size = 'sm' }: CliLogoProps) {
   return (
-    <span
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center',
-        sizes[size],
-      )}
+    <img
+      src={`/brands/cc-switch/${logos[cli]}`}
+      alt=""
+      className={cn('shrink-0 object-contain', sizes[size])}
       data-size={size}
       aria-hidden="true"
-    >
-      <img
-        src={`/brands/${logos[agent]}`}
-        alt=""
-        className={cn(
-          'size-full object-contain',
-          agent === 'hermes' && 'dark:invert',
-        )}
-      />
-    </span>
+      draggable={false}
+    />
   )
 }

@@ -28,6 +28,8 @@ fn only_matching_application_and_api_versions_are_reused() {
             assert!(same_version(&health));
             health.api_version = LEGACY_STOP_COMPAT_VERSION;
             assert!(!same_version(&health));
+            health.api_version = PREVIOUS_SERVICE_COMPAT_VERSION;
+            assert!(!same_version(&health));
         }
     }
 }
@@ -39,21 +41,26 @@ async fn switching_either_origin_requires_the_reviewed_instance_and_tasks() {
         http::StatusCode,
         routing::{get, post},
     };
-    for (origin, version) in [
-        (ServiceOrigin::Cli, "999.0.0"),
-        (ServiceOrigin::Desktop, "0.0.1"),
+    for (origin, version, api_version) in [
+        (ServiceOrigin::Cli, "999.0.0", SERVICE_COMPAT_VERSION),
+        (ServiceOrigin::Desktop, "0.0.1", SERVICE_COMPAT_VERSION),
+        (
+            ServiceOrigin::Desktop,
+            env!("CARGO_PKG_VERSION"),
+            PREVIOUS_SERVICE_COMPAT_VERSION,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         let _session = desktop_session(data).unwrap();
         let runtime = data.join("runtime.json");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let discovery = serde_json::json!({"api_version": SERVICE_COMPAT_VERSION,"instance_id":"previous","pid":1,"token":"fixture","endpoint": format!("http://{}", listener.local_addr().unwrap())});
+        let discovery = serde_json::json!({"api_version": api_version,"instance_id":"previous","pid":1,"token":"fixture","endpoint": format!("http://{}", listener.local_addr().unwrap())});
         tokio::fs::write(&runtime, discovery.to_string())
             .await
             .unwrap();
         let health = serde_json::json!({
-            "origin":origin,"api_version":SERVICE_COMPAT_VERSION,"version":version,
+            "origin":origin,"api_version":api_version,"version":version,
             "instance_id":"previous","active_tasks":1,"data_dir": data
         });
         let status = serde_json::json!({"health":health,"recent_tasks":[{"id":"ongoing","session_id":"session","cli_id":"codex","state":"waiting_input","updated_at":"now","prompt_preview":"preview"}]});
@@ -87,9 +94,22 @@ async fn switching_either_origin_requires_the_reviewed_instance_and_tasks() {
         assert_eq!(review.health.version, version);
         assert_eq!(
             ServiceClient::for_desktop(data).await.err().unwrap().code,
-            "service_version_mismatch"
+            if api_version == SERVICE_COMPAT_VERSION {
+                "service_version_mismatch"
+            } else {
+                "incompatible_service"
+            }
         );
-        assert!(ServiceClient::discover(data).await.is_ok());
+        assert_eq!(
+            ServiceClient::discover(data).await.is_ok(),
+            api_version == SERVICE_COMPAT_VERSION,
+        );
+        if api_version == PREVIOUS_SERVICE_COMPAT_VERSION {
+            assert_eq!(
+                stop_running_service(data, true).await.unwrap_err().code,
+                "active_tasks_running",
+            );
+        }
         stop_desktop_service_for_update(data, true).await.unwrap();
         let mut request = StopServiceRequest {
             instance_id: "unrelated".into(),

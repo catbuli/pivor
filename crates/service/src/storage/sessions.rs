@@ -187,7 +187,7 @@ impl Store {
             } else {
                 (current, current.saturating_add(1))
             };
-            let agent = request
+            let cli = request
                 .cli_id
                 .map(|id| serde_json::to_string(&id))
                 .transpose()
@@ -198,7 +198,7 @@ impl Store {
                     params![
                         snapshot,
                         None::<String>,
-                        agent,
+                        cli,
                         request.cwd,
                         request.query,
                         before,

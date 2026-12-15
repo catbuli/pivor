@@ -1,60 +1,109 @@
 use super::*;
 
 #[tokio::test]
-async fn zcode_login_uses_the_saved_cli_without_creating_tasks_or_changing_settings() {
+async fn account_operations_require_the_current_bundled_entry() {
     let harness = Harness::new().await;
-    let mut settings = harness.client.settings().await.unwrap();
-    let mut request = CliLoginRequest {
-        cli_id: CliId::Zcode,
-        provider: Some("bigmodel".into()),
-        resolved_path: "stale".into(),
-    };
-    assert_eq!(
-        harness.client.cli_login(&request).await.unwrap_err().code,
-        "config_changed"
-    );
-    request.resolved_path = env!("CARGO_BIN_EXE_pivor-test-agent").into();
-    for provider in ["bigmodel", "zai"] {
-        request.provider = Some(provider.into());
+    let settings = harness.client.settings().await.unwrap();
+    let official = env!("CARGO_BIN_EXE_pivor-test-agent");
+    for id in [CliId::Zcode, CliId::Codex] {
+        let account = CliAccountRequest {
+            cli_id: id,
+            resolved_path: official.into(),
+        };
+        let login = CliLoginRequest {
+            cli_id: id,
+            resolved_path: official.into(),
+            provider: None,
+        };
         assert_eq!(
-            harness
-                .client
-                .cli_login(&request)
-                .await
-                .unwrap()
-                .model
-                .as_deref(),
-            Some("GLM-5.4")
+            harness.client.cli_account(&account).await.unwrap_err().code,
+            "unsupported_capability"
+        );
+        assert_eq!(
+            harness.client.cli_login(&login).await.unwrap_err().code,
+            "unsupported_capability"
+        );
+        assert_eq!(
+            harness.client.cli_logout(&account).await.unwrap_err().code,
+            "unsupported_capability"
         );
     }
-    request.cli_id = CliId::Codex;
-    assert_eq!(
-        harness.client.cli_login(&request).await.unwrap_err().code,
-        "unsupported_capability"
-    );
-    request.cli_id = CliId::Zcode;
-    request.provider = Some("--help".into());
-    assert_eq!(
-        harness.client.cli_login(&request).await.unwrap_err().code,
-        "invalid_request"
-    );
-    request.provider = Some("bigmodel".into());
+    assert!(harness.client.tasks().await.unwrap().is_empty());
     assert_eq!(
         harness.client.settings().await.unwrap().revision,
         settings.revision
     );
-    assert!(harness.client.tasks().await.unwrap().is_empty());
-    settings
-        .agents
-        .iter_mut()
-        .find(|agent| agent.id == CliId::Zcode)
-        .unwrap()
-        .enabled = false;
-    harness.client.save_settings(&settings).await.unwrap();
-    assert_eq!(
-        harness.client.cli_login(&request).await.unwrap_err().code,
-        "cli_login_unavailable"
-    );
+
+    #[cfg(unix)]
+    {
+        let mut settings = settings;
+        let entry = harness
+            .dir
+            .path()
+            .join("alternate/ZCode.app/Contents/Resources/glm/zcode.cjs");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::copy(official, &entry).unwrap();
+        let launcher = harness.dir.path().join("zcode");
+        std::os::unix::fs::symlink(&entry, &launcher).unwrap();
+        settings
+            .clis
+            .iter_mut()
+            .find(|cli| cli.id == CliId::Zcode)
+            .unwrap()
+            .executable = launcher.display().to_string();
+        settings = harness.client.save_settings(&settings).await.unwrap();
+        let mut request = CliLoginRequest {
+            cli_id: CliId::Zcode,
+            provider: Some("bigmodel".into()),
+            resolved_path: official.into(),
+        };
+        assert_eq!(
+            harness.client.cli_login(&request).await.unwrap_err().code,
+            "config_changed"
+        );
+        request.resolved_path = launcher.display().to_string();
+        for provider in ["bigmodel", "zai"] {
+            request.provider = Some(provider.into());
+            assert_eq!(
+                harness
+                    .client
+                    .cli_login(&request)
+                    .await
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some("GLM-5.4")
+            );
+        }
+        request.provider = Some("--help".into());
+        assert_eq!(
+            harness.client.cli_login(&request).await.unwrap_err().code,
+            "invalid_request"
+        );
+        std::fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(official, &entry).unwrap();
+        assert_eq!(
+            harness.client.cli_login(&request).await.unwrap_err().code,
+            "unsupported_capability"
+        );
+        request.provider = Some("bigmodel".into());
+        assert_eq!(
+            harness.client.settings().await.unwrap().revision,
+            settings.revision
+        );
+        assert!(harness.client.tasks().await.unwrap().is_empty());
+        settings
+            .clis
+            .iter_mut()
+            .find(|cli| cli.id == CliId::Zcode)
+            .unwrap()
+            .enabled = false;
+        harness.client.save_settings(&settings).await.unwrap();
+        assert_eq!(
+            harness.client.cli_login(&request).await.unwrap_err().code,
+            "cli_login_unavailable"
+        );
+    }
     harness.close().await;
 }
 
@@ -149,11 +198,11 @@ async fn reasoning_effort_overrides_are_per_round_and_part_of_idempotency() {
 }
 
 #[tokio::test]
-async fn agent_model_defaults_are_frozen_and_task_parameters_take_precedence() {
+async fn cli_model_defaults_are_frozen_and_task_parameters_take_precedence() {
     let harness = Harness::new().await;
     let catalog = harness
         .client
-        .agent_models(&CliModelsRequest {
+        .cli_models(&CliModelsRequest {
             cli_id: CliId::Codex,
             refresh: false,
         })
@@ -163,8 +212,8 @@ async fn agent_model_defaults_are_frozen_and_task_parameters_take_precedence() {
     assert_eq!(catalog.models[1].reasoning_efforts, ["high", "turbo"]);
     assert_eq!(catalog.default_model.as_deref(), Some("fixture-fast"));
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].model = Some("fixture-deep".into());
-    settings.agents[0].reasoning_effort = Some("turbo".into());
+    settings.clis[0].model = Some("fixture-deep".into());
+    settings.clis[0].reasoning_effort = Some("turbo".into());
     settings = harness.client.save_settings(&settings).await.unwrap();
     let blocker = harness
         .client
@@ -176,8 +225,8 @@ async fn agent_model_defaults_are_frozen_and_task_parameters_take_precedence() {
     let queued = harness.client.start(&request).await.unwrap();
     assert_eq!(queued.model.as_deref(), Some("fixture-deep"));
     assert_eq!(queued.reasoning_effort.as_deref(), Some("turbo"));
-    settings.agents[0].model = Some("fixture-fast".into());
-    settings.agents[0].reasoning_effort = Some("low".into());
+    settings.clis[0].model = Some("fixture-fast".into());
+    settings.clis[0].reasoning_effort = Some("low".into());
     harness.client.save_settings(&settings).await.unwrap();
     assert_eq!(harness.client.start(&request).await.unwrap().id, queued.id);
     harness.client.cancel(&blocker.id).await.unwrap();
@@ -238,7 +287,7 @@ async fn model_catalogs_drive_overrides_and_reject_unsupported_dispatches() {
     for id in CliId::ALL.into_iter().filter(|id| *id != CliId::Zcode) {
         let catalog = harness
             .client
-            .agent_models(&CliModelsRequest {
+            .cli_models(&CliModelsRequest {
                 cli_id: id,
                 refresh: false,
             })
@@ -293,7 +342,7 @@ async fn zcode_accepts_fixed_settings_for_new_sessions_and_keeps_native_resume_s
     let harness = Harness::new().await;
     let catalog = harness
         .client
-        .agent_models(&CliModelsRequest {
+        .cli_models(&CliModelsRequest {
             cli_id: CliId::Zcode,
             refresh: false,
         })
@@ -322,13 +371,13 @@ async fn zcode_accepts_fixed_settings_for_new_sessions_and_keeps_native_resume_s
     assert_eq!(first.state, TaskState::Succeeded);
 
     let mut settings = harness.client.settings().await.unwrap();
-    let agent = settings
-        .agents
+    let cli = settings
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Zcode)
+        .find(|cli| cli.id == CliId::Zcode)
         .unwrap();
-    agent.model = Some("GLM-5.3".into());
-    agent.reasoning_effort = Some("high".into());
+    cli.model = Some("GLM-5.3".into());
+    cli.reasoning_effort = Some("high".into());
     harness.client.save_settings(&settings).await.unwrap();
 
     let mut resume = harness.continuation(&first.id, "recall");

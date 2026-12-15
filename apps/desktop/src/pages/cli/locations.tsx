@@ -66,7 +66,7 @@ export function ReviewTarget({
   if (!locations?.review_reason) return null
   return (
     <ContentDialog
-      title={t('locations.title', { agent: cliNames[client.id] })}
+      title={t('locations.title', { cli: cliNames[client.id] })}
       description={t(`locations.${locations.review_reason}`)}
       onOpenAutoFocus={(event) => {
         event.preventDefault()

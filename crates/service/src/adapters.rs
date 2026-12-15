@@ -6,7 +6,7 @@ mod deepseek;
 mod hermes;
 pub(crate) mod interaction;
 mod zcode;
-pub(crate) use zcode::{zcode_command, zcode_logged_settings};
+pub(crate) use zcode::zcode_logged_settings;
 
 use crate::{
     clis::{ParsedOutput, PreparedCommand, ResolvedSettings},
@@ -14,8 +14,9 @@ use crate::{
     files::RuntimeFileKind,
 };
 use pivor_core::{
-    ApiError, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep, ExecutionStepKind,
-    ExecutionStepState, McpCheckItem, McpCheckItemState, StartTaskRequest, TaskState,
+    ApiError, CliAccountAuth, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep,
+    ExecutionStepKind, ExecutionStepState, McpCheckItem, McpCheckItemState, StartTaskRequest,
+    TaskState,
 };
 use serde_json::{Value, json};
 use std::{
@@ -29,7 +30,7 @@ const MAX_STEP_TITLE_BYTES: usize = 160;
 const MAX_STEP_DETAIL_BYTES: usize = 240;
 
 pub(crate) enum CliLoginMethod {
-    Zcode(zcode::LoginProvider),
+    Zcode(zcode::bundled::LoginProvider),
 }
 
 #[derive(Debug)]
@@ -40,20 +41,21 @@ pub(crate) enum CliLoginError {
     ModelUpdateFailed,
 }
 
-pub(crate) fn login_method(id: CliId, provider: Option<&str>) -> Result<CliLoginMethod, ApiError> {
-    match id {
-        CliId::Zcode => zcode::LoginProvider::parse(provider).map(CliLoginMethod::Zcode),
-        _ => Err(ApiError::new(
-            "unsupported_capability",
-            "Pivor does not support login for this CLI",
-        )),
+pub(crate) fn login_method(
+    auth: CliAccountAuth,
+    provider: Option<&str>,
+) -> Result<CliLoginMethod, ApiError> {
+    match auth {
+        CliAccountAuth::ZcodeCodingPlan => {
+            zcode::bundled::LoginProvider::parse(provider).map(CliLoginMethod::Zcode)
+        }
     }
 }
 
 impl CliLoginMethod {
-    pub(crate) fn configure(&self, command: &mut Command, executable: &Path) {
+    pub(crate) fn configure(&self, command: &mut Command) {
         match self {
-            Self::Zcode(provider) => provider.configure_login(command, executable),
+            Self::Zcode(provider) => provider.configure_login(command),
         }
     }
 
@@ -118,18 +120,40 @@ pub(crate) fn directory_rule(id: CliId) -> DirectoryRule {
 
 pub fn executable_candidates(id: CliId, home: Option<&Path>) -> Vec<PathBuf> {
     match id {
-        CliId::Codex => codex::executable_candidates(home),
-        CliId::Zcode => zcode::executable_candidates(home),
-        CliId::Claude => claude::executable_candidates(home),
+        CliId::Codex => codex::bundled::executable_candidates(home),
+        CliId::Zcode => zcode::bundled::executable_candidates(home),
+        CliId::Claude => claude::bundled::executable_candidates(home),
         _ => Vec::new(),
     }
 }
 
 pub fn bundled_app(id: CliId, path: &Path) -> Option<&'static str> {
     match id {
-        CliId::Codex => Some(codex::bundled_app(path)),
-        CliId::Zcode => Some("ZCode"),
-        CliId::Claude => Some("Claude"),
+        CliId::Codex => codex::bundled::detect_app(path),
+        CliId::Zcode => zcode::bundled::detect_app(path),
+        CliId::Claude => claude::bundled::detect_app(path),
+        _ => None,
+    }
+}
+
+fn detect_bundled_app(
+    path: &Path,
+    detect: impl Fn(&Path) -> Option<&'static str>,
+) -> Option<&'static str> {
+    detect(path).or_else(|| detect(&path.canonicalize().ok()?))
+}
+
+pub(crate) fn build_command(id: CliId, executable: &Path) -> Command {
+    match id {
+        CliId::Zcode => zcode::bundled::build_command(executable),
+        _ => None,
+    }
+    .unwrap_or_else(|| Command::new(executable))
+}
+
+pub(crate) fn account_auth(id: CliId, path: Option<&Path>) -> Option<CliAccountAuth> {
+    match id {
+        CliId::Zcode => zcode::bundled::account_auth(path?),
         _ => None,
     }
 }
@@ -169,7 +193,7 @@ pub async fn check_output_schema(
         CliId::Claude => claude::check_output_schema(executable, environment).await,
         _ => Err(ApiError::new(
             "unsupported_capability",
-            "This Agent does not support output_schema",
+            "This CLI does not support output_schema",
         )),
     }
 }
@@ -206,28 +230,25 @@ pub(crate) fn validate_model_settings(
     Ok(())
 }
 
-pub(crate) async fn zcode_account_provider(
+pub(crate) async fn cli_account_provider(
+    auth: CliAccountAuth,
     home: Option<&Path>,
 ) -> Result<Option<&'static str>, ApiError> {
-    zcode::account_provider(home).await
-}
-
-pub(crate) fn check_cli_account(id: CliId) -> Result<(), ApiError> {
-    match id {
-        CliId::Zcode => Ok(()),
-        _ => Err(ApiError::new(
-            "unsupported_capability",
-            "Pivor does not support managing this CLI account",
-        )),
+    match auth {
+        CliAccountAuth::ZcodeCodingPlan => zcode::account_provider(home).await,
     }
 }
 
-pub(crate) fn configure_cli_logout(command: &mut Command, executable: &Path) {
-    zcode::configure_logout(command, executable);
+pub(crate) fn configure_cli_logout(auth: CliAccountAuth, command: &mut Command) {
+    match auth {
+        CliAccountAuth::ZcodeCodingPlan => zcode::bundled::configure_logout(command),
+    }
 }
 
-pub(crate) fn confirm_cli_logout(output: &Output) -> bool {
-    zcode::confirm_logout(output)
+pub(crate) fn confirm_cli_logout(auth: CliAccountAuth, output: &Output) -> bool {
+    match auth {
+        CliAccountAuth::ZcodeCodingPlan => zcode::bundled::confirm_logout(output),
+    }
 }
 
 pub async fn query_models(
@@ -337,7 +358,7 @@ pub(crate) async fn prepare_command(
             temporary_file.as_deref(),
         ),
         CliId::Zcode => {
-            zcode::configure_command(&mut command, executable, config, request, session_id);
+            zcode::configure_command(&mut command, config, request, session_id);
             if session_id.is_none() {
                 temporary_file = zcode::configure_model(
                     &mut command,

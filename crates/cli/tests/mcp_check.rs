@@ -107,11 +107,11 @@ printf '%s\n' '{"type":"turn.completed"}'
         default_worktree: true,
         ..Default::default()
     };
-    for agent in &mut settings.agents {
-        agent.enabled = agent.id == CliId::Codex;
-        agent.executable = fixture.to_str().unwrap().into();
-        if agent.id == CliId::Codex {
-            agent.permission = PermissionMode::AllowEdits;
+    for cli in &mut settings.clis {
+        cli.enabled = cli.id == CliId::Codex;
+        cli.executable = fixture.to_str().unwrap().into();
+        if cli.id == CliId::Codex {
+            cli.permission = PermissionMode::AllowEdits;
         }
     }
     client.save_settings(&settings).await.unwrap();

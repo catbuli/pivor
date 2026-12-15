@@ -28,9 +28,10 @@ const { checkExecutable, scanExecutables } = await load(
   '../src/lib/executable-scan.ts',
 )
 const {
-  agentCliState,
-  agentMcpState,
-  agentNavigationState,
+  cliAccountAuth,
+  cliState,
+  cliMcpState,
+  cliNavigationState,
   canInstallMcp,
   detectedCliIds,
   executableCheckDetail,
@@ -42,6 +43,24 @@ const {
 } = await load('../src/lib/cli-labels.ts')
 const { cliLoginError } = await load('../src/lib/cli-login-errors.ts')
 await loader.unregister()
+
+test('account settings require the current CLI entry to report authorization', () => {
+  const config = { id: 'zcode', executable: '/bin/zcode' }
+  const official = { config, bundled_app: null, capabilities: {} }
+  const bundled = {
+    config,
+    bundled_app: 'ZCode',
+    capabilities: { account_auth: 'zcode_coding_plan' },
+  }
+  assert.equal(cliAccountAuth(config, official), null)
+  assert.equal(cliAccountAuth(config, bundled), 'zcode_coding_plan')
+  assert.equal(
+    cliAccountAuth({ ...config, executable: '/another/zcode' }, bundled),
+    null,
+  )
+  assert.equal(cliAccountAuth({ ...config, id: 'claude' }, bundled), null)
+  assert.equal(cliAccountAuth(config, undefined), null)
+})
 
 const filters = { cli_id: null, cwd: null, query: null }
 const task = {
@@ -448,38 +467,35 @@ test('a newly enabled CLI is pending until the saved configuration is checked', 
     resolved_path: '/bin/hermes',
     startup_verified: false,
   }
-  assert.equal(agentCliState(enabled, status).tone, 'muted')
-  assert.equal(
-    agentCliState(enabled, { ...status, config: enabled }).tone,
-    'danger',
-  )
+  assert.equal(cliState(enabled, status).tone, 'muted')
+  assert.equal(cliState(enabled, { ...status, config: enabled }).tone, 'danger')
 })
 
 test('compact CLI labels never hide a path change or failed startup', () => {
   const config = { executable: 'codex', enabled: true }
   const status = { config, resolved_path: '/bin/codex', startup_verified: true }
-  assert.ok(agentCliState(config, status).shortLabel)
+  assert.ok(cliState(config, status).shortLabel)
   assert.equal(
-    agentCliState({ ...config, executable: '/other' }, status).shortLabel,
+    cliState({ ...config, executable: '/other' }, status).shortLabel,
     undefined,
   )
   assert.equal(
-    agentCliState(config, { ...status, startup_verified: false }).shortLabel,
+    cliState(config, { ...status, startup_verified: false }).shortLabel,
     undefined,
   )
 })
 
 test('an unchecked or broken MCP connection retains the full status', () => {
   const client = { state: 'installed', tracks_client: true, items: [] }
-  assert.ok(agentMcpState(client).shortLabel)
-  assert.equal(agentMcpState().shortLabel, undefined)
+  assert.ok(cliMcpState(client).shortLabel)
+  assert.equal(cliMcpState().shortLabel, undefined)
   assert.equal(
-    agentMcpState({ ...client, diagnostics: { protocol: { passed: false } } })
+    cliMcpState({ ...client, diagnostics: { protocol: { passed: false } } })
       .shortLabel,
     undefined,
   )
   assert.equal(
-    agentMcpState({ ...client, tracks_client: false }).shortLabel,
+    cliMcpState({ ...client, tracks_client: false }).shortLabel,
     undefined,
   )
 })
@@ -507,7 +523,7 @@ test('only scanned targets allow installation and replacement stays independent'
   const otherCommand = { ...client, state: 'different_command' }
   assert.equal(canInstallMcp(otherCommand), false)
   assert.equal(canInstallMcp(otherCommand, true), true)
-  assert.equal(agentMcpState(otherCommand).tone, 'warning')
+  assert.equal(cliMcpState(otherCommand).tone, 'warning')
   const conflict = { ...client, state: 'conflict' }
   assert.equal(canInstallMcp(conflict), false)
   assert.equal(canInstallMcp(conflict, true), true)
@@ -517,7 +533,7 @@ test('only scanned targets allow installation and replacement stays independent'
     tracks_client: true,
     items: [],
   }
-  assert.equal(agentMcpState(installed).tone, 'success')
+  assert.equal(cliMcpState(installed).tone, 'success')
   assert.equal(canInstallMcp(installed), false)
   assert.equal(canInstallMcp({ ...installed, tracks_client: false }), true)
 })
@@ -534,8 +550,8 @@ test('a configuration alone remains distinct from a runnable CLI', () => {
   const status = { config, resolved_path: null, startup_verified: false }
   assert.deepEqual(detectedCliIds([status], [client]), [])
   assert.notEqual(
-    agentNavigationState(config, status, client).label,
-    agentCliState(config, status).label,
+    cliNavigationState(config, status, client).label,
+    cliState(config, status).label,
   )
   assert.deepEqual(
     detectedCliIds([], [{ ...client, executable: '/bin/codex' }]),
@@ -785,23 +801,20 @@ test('a running version check stays neutral until the CLI exits', (context) => {
     startup_verified: false,
     startup_timeout_secs: null,
   }
-  assert.deepEqual(agentCliState(config, status), {
+  assert.deepEqual(cliState(config, status), {
     label: '正在检查版本…',
     tone: 'muted',
   })
   assert.equal(
-    agentCliState({ ...config, enabled: false }, status).shortLabel,
+    cliState({ ...config, enabled: false }, status).shortLabel,
     '未启用',
   )
   const done = { ...status, startup_checking: false }
   assert.equal(
-    agentCliState(config, { ...done, startup_verified: true }).tone,
+    cliState(config, { ...done, startup_verified: true }).tone,
     'success',
   )
-  assert.equal(
-    agentCliState(config, { ...done, available: false }).tone,
-    'danger',
-  )
+  assert.equal(cliState(config, { ...done, available: false }).tone, 'danger')
 })
 
 test('a version timeout reports the actual limit and keeps the selected path', (context) => {
@@ -840,14 +853,11 @@ test('a version timeout reports the actual limit and keeps the selected path', (
     available: true,
     resolved_path: other.path,
   }
-  assert.deepEqual(agentCliState(config, status), {
+  assert.deepEqual(cliState(config, status), {
     label: '版本检查超时（30 秒）',
     tone: 'warning',
   })
-  assert.equal(
-    agentCliState({ ...config, enabled: false }, status).tone,
-    'muted',
-  )
+  assert.equal(cliState({ ...config, enabled: false }, status).tone, 'muted')
   const recovered = {
     ...other,
     startup_verified: true,
@@ -863,10 +873,7 @@ test('a version timeout reports the actual limit and keeps the selected path', (
   assert.equal(selectedExecutable('hermes', 'hermes', rescanned), first)
   assert.equal(selectedExecutable('hermes', other.path, rescanned), recovered)
   assert.equal(executableOrigin(recovered), '0.23.6')
-  assert.equal(
-    agentCliState(config, { ...status, ...recovered }).tone,
-    'success',
-  )
+  assert.equal(cliState(config, { ...status, ...recovered }).tone, 'success')
 })
 
 test('older services keep their timeout diagnostics without advertising unsupported task execution', (context) => {

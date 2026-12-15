@@ -255,7 +255,7 @@ label[for]:not(:has(:disabled)) {
   }
 }
 
-.agent-columns {
+.cli-columns {
   position: relative;
   isolation: isolate;
 
@@ -280,7 +280,7 @@ label[for]:not(:has(:disabled)) {
 }
 
 @container (28rem <= width < 42rem) {
-  .agent-columns {
+  .cli-columns {
     grid-template-columns: minmax(0, 1fr) 5.5rem 6.25rem 3rem;
     column-gap: 0.375rem;
     padding-inline: 0.75rem 2.125rem;
@@ -288,7 +288,7 @@ label[for]:not(:has(:disabled)) {
 }
 
 @container (width >= 42rem) {
-  .agent-columns {
+  .cli-columns {
     grid-template-columns: minmax(0, 1fr) 7.5rem 8.5rem 4rem;
     column-gap: 0.75rem;
   }

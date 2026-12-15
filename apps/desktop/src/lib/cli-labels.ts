@@ -135,26 +135,34 @@ export function detectedCliIds(
   )
 }
 
-export function agentCliState(agent?: CliConfig, status?: CliStatus): CliState {
-  if (!agent || !status)
-    return { label: translate('agent.checkPending'), tone: 'muted' }
+export function cliAccountAuth(cli?: CliConfig, status?: CliStatus) {
+  return cli &&
+    status?.config.id === cli.id &&
+    status.config.executable === cli.executable
+    ? (status.capabilities.account_auth ?? null)
+    : null
+}
+
+export function cliState(cli?: CliConfig, status?: CliStatus): CliState {
+  if (!cli || !status)
+    return { label: translate('cli.checkPending'), tone: 'muted' }
   if (
-    status.config.executable !== agent.executable ||
-    (agent.enabled && !status.config.enabled)
+    status.config.executable !== cli.executable ||
+    (cli.enabled && !status.config.enabled)
   )
-    return { label: translate('agent.saveToCheckStatus'), tone: 'muted' }
-  if (!agent.enabled)
+    return { label: translate('cli.saveToCheckStatus'), tone: 'muted' }
+  if (!cli.enabled)
     return {
       label: status.resolved_path
-        ? translate('agent.cliFoundDisabled')
-        : translate('agent.cliNotFound'),
+        ? translate('cli.cliFoundDisabled')
+        : translate('cli.cliNotFound'),
       shortLabel: status.resolved_path
         ? translate('dashboard.disabled')
         : undefined,
       tone: 'muted',
     }
   if (status.startup_checking && status.resolved_path)
-    return { label: translate('agent.versionChecking'), tone: 'muted' }
+    return { label: translate('cli.versionChecking'), tone: 'muted' }
   if (status.startup_timeout_secs != null && status.resolved_path)
     return {
       label: translate('executables.versionTimeout', {
@@ -164,42 +172,42 @@ export function agentCliState(agent?: CliConfig, status?: CliStatus): CliState {
     }
   return status.startup_verified
     ? {
-        label: translate('agent.cliReady'),
+        label: translate('cli.cliReady'),
         shortLabel: translate('dashboard.ready'),
         tone: 'success',
       }
     : {
         label: status.resolved_path
-          ? translate('agent.cliStartupFailed')
-          : translate('agent.cliNotFound'),
+          ? translate('cli.cliStartupFailed')
+          : translate('cli.cliNotFound'),
         tone: 'danger',
       }
 }
 
-export function agentMcpState(client?: McpClientStatus): CliState {
-  if (!client) return { label: translate('agent.mcpUnchecked'), tone: 'muted' }
+export function cliMcpState(client?: McpClientStatus): CliState {
+  if (!client) return { label: translate('cli.mcpUnchecked'), tone: 'muted' }
   if (client.state === 'different_command')
     return { label: translate('mcp.commandChanged'), tone: 'warning' }
   if (client.state === 'conflict')
-    return { label: translate('agent.mcpConflict'), tone: 'danger' }
+    return { label: translate('cli.mcpConflict'), tone: 'danger' }
   if (client.state === 'invalid')
-    return { label: translate('agent.mcpInvalid'), tone: 'danger' }
+    return { label: translate('cli.mcpInvalid'), tone: 'danger' }
   if (client.diagnostics?.protocol?.passed === false)
-    return { label: translate('agent.mcpFailed'), tone: 'danger' }
+    return { label: translate('cli.mcpFailed'), tone: 'danger' }
   if (client.items.some((item) => item.state === 'invalid'))
-    return { label: translate('agent.mcpInvalid'), tone: 'danger' }
+    return { label: translate('cli.mcpInvalid'), tone: 'danger' }
   if (client.items.some((item) => item.state === 'conflict'))
-    return { label: translate('agent.mcpConflict'), tone: 'danger' }
+    return { label: translate('cli.mcpConflict'), tone: 'danger' }
   if (client.state !== 'installed')
     return {
-      label: translate('agent.mcpMissing'),
+      label: translate('cli.mcpMissing'),
       shortLabel: translate('dashboard.notConnected'),
       tone: 'muted',
     }
   if (mcpNeedsUpdate(client))
-    return { label: translate('agent.mcpOutdated'), tone: 'warning' }
+    return { label: translate('cli.mcpOutdated'), tone: 'warning' }
   return {
-    label: translate('agent.mcpInstalled'),
+    label: translate('cli.mcpInstalled'),
     shortLabel: translate('dashboard.connected'),
     tone: 'success',
   }
@@ -214,16 +222,16 @@ export function mcpNeedsUpdate(client?: McpClientStatus) {
   )
 }
 
-export function agentNavigationState(
-  agent?: CliConfig,
+export function cliNavigationState(
+  cli?: CliConfig,
   status?: CliStatus,
   client?: McpClientStatus,
 ): CliState {
   if (client?.detected && !client.executable && !status?.resolved_path)
     return { label: translate('mcp.configOnly'), tone: 'muted' }
-  const cli = agentCliState(agent, status)
-  const mcp = agentMcpState(client)
-  if (cli.tone === 'danger') return cli
+  const state = cliState(cli, status)
+  const mcp = cliMcpState(client)
+  if (state.tone === 'danger') return state
   if (mcp.tone === 'danger' || mcp.tone === 'warning') return mcp
-  return cli
+  return state
 }

@@ -1,4 +1,5 @@
-use super::{CliLoginError, invalid_mcp_config, merge_json_mcp_config};
+pub(super) mod bundled;
+use super::{invalid_mcp_config, merge_json_mcp_config};
 use crate::{
     clis::{ParsedOutput, ResolvedSettings},
     files::RuntimeFileKind,
@@ -6,16 +7,14 @@ use crate::{
     process::read_bounded,
 };
 use pivor_core::{
-    ApiError, CliConfig, CliId, CliLoginResult, CliModel, CliModelCatalog, ExecutionStep,
-    ExecutionStepKind, ExecutionStepState, MAX_LOG_BYTES, PermissionMode, StartTaskRequest,
-    TaskFailureCategory,
+    ApiError, CliConfig, CliId, CliModel, CliModelCatalog, ExecutionStep, ExecutionStepKind,
+    ExecutionStepState, MAX_LOG_BYTES, PermissionMode, StartTaskRequest, TaskFailureCategory,
 };
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::LazyLock;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -35,70 +34,6 @@ static PLAN_MODELS: LazyLock<PlanModels> = LazyLock::new(|| {
     serde_json::from_str(include_str!("plan-models.json")).expect("ZCode plan models must be valid")
 });
 
-pub(crate) fn zcode_command(executable: &Path) -> Command {
-    #[cfg(target_os = "macos")]
-    if let Some((runtime, entry)) = bundled_runtime(executable) {
-        let mut command = Command::new(runtime);
-        command
-            .env("ELECTRON_RUN_AS_NODE", "1")
-            .arg("--import")
-            .arg(bundled_keyring_preload())
-            .arg(entry);
-        return command;
-    }
-    Command::new(executable)
-}
-
-#[cfg(target_os = "macos")]
-fn bundled_runtime(executable: &Path) -> Option<(PathBuf, PathBuf)> {
-    let entry = executable.canonicalize().ok()?;
-    let resources = entry.parent()?.parent()?;
-    if entry.strip_prefix(resources).ok()? != Path::new("glm/zcode.cjs")
-        || resources.file_name()? != "Resources"
-    {
-        return None;
-    }
-    let contents = resources.parent()?;
-    let runtime = contents.join("MacOS/ZCode");
-    (contents.file_name()? == "Contents"
-        && contents.parent()?.extension()? == "app"
-        && runtime.is_file()
-        && resources.join("app.asar").is_file())
-    .then_some((runtime, entry))
-}
-
-#[cfg(target_os = "macos")]
-fn bundled_keyring_preload() -> String {
-    use std::fmt::Write;
-    let mut url = String::from("data:text/javascript,");
-    for byte in include_bytes!("keyring-preload.mjs") {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(byte) {
-            url.push(char::from(*byte));
-        } else {
-            write!(url, "%{byte:02X}").expect("writing to a string cannot fail");
-        }
-    }
-    url
-}
-
-pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let applications = home
-            .map(|home| home.join("Applications"))
-            .into_iter()
-            .chain(std::iter::once(PathBuf::from("/Applications")));
-        applications
-            .map(|path| path.join("ZCode.app/Contents/Resources/glm/zcode.cjs"))
-            .collect()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = home;
-        Vec::new()
-    }
-}
-
 pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
     match permission {
         PermissionMode::ReadOnly => "plan",
@@ -108,12 +43,10 @@ pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
 
 pub fn configure_command(
     command: &mut Command,
-    executable: &Path,
     config: &CliConfig,
     request: &StartTaskRequest,
     session_id: Option<&str>,
 ) {
-    configure_bundled_provider(command, executable);
     command
         .args(["--output-format", "stream-json", "--no-color", "--mode"])
         .arg(native_mode(config.permission))
@@ -211,26 +144,6 @@ fn provider_override(provider_id: &str, model: &str, effort: Option<&str>) -> Ve
     })
     .to_string()
     .into_bytes()
-}
-
-fn configure_bundled_provider(command: &mut Command, executable: &Path) {
-    if std::env::var_os("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE").is_none()
-        && let Some(provider) = bundled_provider_path(executable)
-    {
-        command.env("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", provider);
-    }
-}
-
-fn bundled_provider_path(executable: &Path) -> Option<PathBuf> {
-    let target = executable.canonicalize().ok()?;
-    if target.file_name()? != "zcode.cjs" {
-        return None;
-    }
-    let provider = target
-        .parent()?
-        .parent()?
-        .join("config/provider/zcode-builtin.json");
-    provider.is_file().then_some(provider)
 }
 
 pub(super) fn reasoning_levels() -> Vec<String> {
@@ -341,17 +254,6 @@ fn account_status_error() -> ApiError {
     )
 }
 
-pub(super) fn configure_logout(command: &mut Command, executable: &Path) {
-    configure_bundled_provider(command, executable);
-    command.args(["logout", "--json"]);
-}
-
-pub(super) fn confirm_logout(output: &Output) -> bool {
-    output.status.success()
-        && serde_json::from_slice::<Value>(&output.stdout)
-            .is_ok_and(|receipt| receipt["status"] == "logged_out")
-}
-
 async fn read_default_model(path: &Path) -> Result<Option<String>, ApiError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -408,75 +310,6 @@ fn valid_model_id(id: &str, separators: &[u8]) -> bool {
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || separators.contains(&c))
-}
-
-pub(crate) enum LoginProvider {
-    Bigmodel,
-    Zai,
-}
-
-impl LoginProvider {
-    pub(super) fn parse(provider: Option<&str>) -> Result<Self, ApiError> {
-        match provider {
-            Some("bigmodel") => Ok(Self::Bigmodel),
-            Some("zai") => Ok(Self::Zai),
-            _ => Err(ApiError::new(
-                "invalid_request",
-                "Select BigModel or Z.AI for ZCode login",
-            )),
-        }
-    }
-
-    fn family(&self) -> &'static str {
-        match self {
-            Self::Bigmodel => "bigmodel",
-            Self::Zai => "zai",
-        }
-    }
-
-    pub(super) fn configure_login(&self, command: &mut Command, executable: &Path) {
-        configure_bundled_provider(command, executable);
-        command.args(["login", self.family(), "--json"]);
-    }
-
-    pub(super) fn login_result(&self, output: &Output) -> Result<CliLoginResult, CliLoginError> {
-        if output.status.success() {
-            return parse_login_receipt(&output.stdout, self.family());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("Authorization timed out") {
-            return Err(CliLoginError::TimedOut);
-        }
-        if stderr
-            .lines()
-            .any(|line| line.trim() == "Error: Login succeeded but updating ZCode config failed.")
-        {
-            return Err(CliLoginError::ModelUpdateFailed);
-        }
-        Err(CliLoginError::Failed)
-    }
-}
-
-fn parse_login_receipt(stdout: &[u8], family: &str) -> Result<CliLoginResult, CliLoginError> {
-    #[derive(Deserialize)]
-    struct Receipt {
-        status: String,
-        provider: String,
-        model: String,
-    }
-    let receipt: Receipt =
-        serde_json::from_slice(stdout).map_err(|_| CliLoginError::InvalidResponse)?;
-    let prefix = format!("account:{family}-individual-coding-plan/");
-    let model = receipt
-        .model
-        .strip_prefix(&prefix)
-        .ok_or(CliLoginError::InvalidResponse)?;
-    if receipt.status != "ready" || receipt.provider != family || !valid_model_id(model, b"._-") {
-        return Err(CliLoginError::InvalidResponse);
-    }
-    Ok(CliLoginResult {
-        model: Some(model.into()),
-    })
 }
 
 fn observe_model_request(output: &mut ParsedOutput, payload: &Value) {

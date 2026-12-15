@@ -29,7 +29,8 @@ import { Button } from '@/ui/components/button'
 import { ScrollArea } from '@/ui/components/scroll-area'
 import { Switch } from '@/ui/components/switch'
 import {
-  agentCliState,
+  cliAccountAuth,
+  cliState,
   cliIds,
   cliNames,
   detectedCliIds,
@@ -104,7 +105,7 @@ export function App() {
     invalidInactivity,
     refresh,
     connections,
-    changeAgent,
+    changeCli,
     save,
     revert,
   } = useServiceSettings()
@@ -114,7 +115,7 @@ export function App() {
   })
   const saveBar = useAnimatedPresence<HTMLElement>(dirty)
   const taskActivity = useRef<ActivityPageHandle>(null)
-  const detectedIds = detectedCliIds(snapshot?.agents, connections.clients)
+  const detectedIds = detectedCliIds(snapshot?.clis, connections.clients)
   const navigationIds = cliIds.filter(
     (id) =>
       detectedIds.includes(id) ||
@@ -178,11 +179,11 @@ export function App() {
           navigateToSettings('service')
         } else if (navigation.page === 'dashboard') {
           setRoute({ page: 'dashboard' })
-        } else if (navigation.page === 'agents') {
+        } else if (navigation.page === 'clis') {
           const value = await refresh()
           if (!isCurrent()) return
           const id = value
-            ? detectedCliIds(value.agents, navigationClients.current)[0]
+            ? detectedCliIds(value.clis, navigationClients.current)[0]
             : firstDetected.current
           setRoute(id ? { page: 'cli', cliId: id } : { page: 'dashboard' })
         } else if (navigation.page === 'activity') {
@@ -203,7 +204,7 @@ export function App() {
             })
           }
         }
-        if (navigation.page !== 'agents') void refresh()
+        if (navigation.page !== 'clis') void refresh()
         setActivityRefreshKey((key) => key + 1)
       },
       (error) => notify({ tone: 'error', message: errorMessage(error) }),
@@ -248,20 +249,25 @@ export function App() {
       : (snapshot?.health.active_tasks ?? 0)
   const servicePage = page === 'settings' && settingsTab === 'service'
   const aboutPage = page === 'settings' && settingsTab === 'about'
-  const selectedAgent = form?.agents.find((agent) => agent.id === cliId)
-  const selectedAgentStatus = snapshot?.agents.find(
-    (item) => item.config.id === selectedAgent?.id,
+  const selectedCli = form?.clis.find((cli) => cli.id === cliId)
+  const selectedCliStatus = snapshot?.clis.find(
+    (item) => item.config.id === selectedCli?.id,
   )
-  const selectedAgentCli = selectedAgent
-    ? agentCliState(selectedAgent, selectedAgentStatus)
+  const selectedCliState = selectedCli
+    ? cliState(selectedCli, selectedCliStatus)
     : null
-  const selectAgent = (id: CliId) => {
+  const selectCli = (id: CliId) => {
     invalidateNavigation.current?.()
     setRoute({ page: 'cli', cliId: id })
     if (undetectedIds.includes(id)) setUndetectedOpen(true)
   }
-  const openZcodeAccount = () => {
-    selectAgent('zcode')
+  const accountAuthForCli = (id: CliId) =>
+    cliAccountAuth(
+      (form ?? snapshot?.settings)?.clis.find((cli) => cli.id === id),
+      snapshot?.clis.find(({ config }) => config.id === id),
+    )
+  const openCliAccount = (id: CliId) => {
+    selectCli(id)
     requestAnimationFrame(() => {
       const account = document.getElementById('zcode-account')
       account?.focus({ preventScroll: true })
@@ -435,7 +441,7 @@ export function App() {
         scanDisabled={scanDisabled}
         scanning={connections.scanning}
         rescan={rescan}
-        selectAgent={selectAgent}
+        selectCli={selectCli}
         openSettings={() => openSettings()}
         openServiceSettings={() => openSettings('service')}
         onOverview={(id) => {
@@ -456,34 +462,32 @@ export function App() {
                   ? t('nav.settings')
                   : cliNames[route.cliId]
             }
-            left={
-              selectedAgent && <CliLogo agent={selectedAgent.id} size="lg" />
-            }
+            left={selectedCli && <CliLogo cli={selectedCli.id} size="lg" />}
             badge={
-              selectedAgentCli && (
-                <StatusBadge tone={selectedAgentCli.tone}>
-                  {selectedAgentCli.label}
+              selectedCliState && (
+                <StatusBadge tone={selectedCliState.tone}>
+                  {selectedCliState.label}
                 </StatusBadge>
               )
             }
             actions={
-              selectedAgent ? (
+              selectedCli ? (
                 <label
-                  htmlFor={`enabled-${selectedAgent.id}`}
+                  htmlFor={`enabled-${selectedCli.id}`}
                   className="flex h-7 items-center gap-2 text-xs text-muted-foreground"
                 >
                   <span className="max-compact:hidden">
-                    {t('agent.allowExecution')}
+                    {t('cli.allowExecution')}
                   </span>
                   <Switch
-                    id={`enabled-${selectedAgent.id}`}
-                    aria-label={t('agent.runWithAgent', {
-                      agent: cliNames[selectedAgent.id],
+                    id={`enabled-${selectedCli.id}`}
+                    aria-label={t('cli.runWithCli', {
+                      cli: cliNames[selectedCli.id],
                     })}
-                    checked={selectedAgent.enabled}
+                    checked={selectedCli.enabled}
                     disabled={disabled}
                     onCheckedChange={(enabled) =>
-                      changeAgent(selectedAgent.id, { enabled })
+                      changeCli(selectedCli.id, { enabled })
                     }
                   />
                 </label>
@@ -502,8 +506,9 @@ export function App() {
             offline={!!connectionError}
             cancelling={cancelling}
             onCancel={cancel}
-            onConfigure={() => selectAgent(detectedIds[0] ?? 'codex')}
-            onOpenZcodeAccount={openZcodeAccount}
+            onConfigure={() => selectCli(detectedIds[0] ?? 'codex')}
+            accountAuthForCli={accountAuthForCli}
+            onOpenCliAccount={openCliAccount}
             openTask={openTask}
             onOpenTaskHandled={(key) =>
               setOpenTask((current) => (current?.key === key ? null : current))
@@ -551,21 +556,21 @@ export function App() {
                     offline={!!connectionError}
                     refreshKey={activityRefreshKey}
                     cancelling={cancelling}
-                    onAgentChange={changeAgent}
-                    onAgentSelect={selectAgent}
+                    onCliChange={changeCli}
+                    onCliSelect={selectCli}
                     onSettings={openSettings}
                     onActivity={openActivity}
                     onCancel={cancel}
                   />
-                ) : selectedAgent ? (
+                ) : selectedCli ? (
                   <CliPage
-                    key={selectedAgent.id}
-                    agent={selectedAgent}
-                    status={selectedAgentStatus}
+                    key={selectedCli.id}
+                    cli={selectedCli}
+                    status={selectedCliStatus}
                     connections={connections}
                     disabled={disabled}
                     login={cliLogin}
-                    onAgentChange={changeAgent}
+                    onCliChange={changeCli}
                   />
                 ) : (
                   placeholder

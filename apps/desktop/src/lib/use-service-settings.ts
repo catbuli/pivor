@@ -67,7 +67,7 @@ export function useServiceSettings() {
   }, [refresh, snapshots])
 
   const checkingVersions =
-    snapshot?.agents.some((agent) => agent.startup_checking) ?? false
+    snapshot?.clis.some((cli) => cli.startup_checking) ?? false
   useEffect(
     () =>
       observeTaskRefresh(
@@ -79,13 +79,13 @@ export function useServiceSettings() {
     [checkingVersions, refresh],
   )
 
-  const changeAgent = (id: CliId, patch: Partial<CliConfig>) => {
+  const changeCli = (id: CliId, patch: Partial<CliConfig>) => {
     setForm(
       (value) =>
         value && {
           ...value,
-          agents: value.agents.map((agent) =>
-            agent.id === id ? { ...agent, ...patch } : agent,
+          clis: value.clis.map((cli) =>
+            cli.id === id ? { ...cli, ...patch } : cli,
           ),
         },
     )
@@ -101,11 +101,11 @@ export function useServiceSettings() {
     try {
       const settings = await api.save({
         ...form,
-        agents: form.agents.map((agent) => ({
-          ...agent,
+        clis: form.clis.map((cli) => ({
+          ...cli,
           codex_sandbox: {
-            network_access: agent.codex_sandbox?.network_access ?? false,
-            writable_roots: (agent.codex_sandbox?.writable_roots ?? [])
+            network_access: cli.codex_sandbox?.network_access ?? false,
+            writable_roots: (cli.codex_sandbox?.writable_roots ?? [])
               .map((path) => path.trim())
               .filter(Boolean),
           },
@@ -162,7 +162,7 @@ export function useServiceSettings() {
     invalidInactivity,
     refresh,
     connections,
-    changeAgent,
+    changeCli,
     save,
     revert,
   }

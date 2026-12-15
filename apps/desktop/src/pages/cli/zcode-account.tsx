@@ -94,13 +94,17 @@ export function ZcodeAccount({
   const accountRequest: CliAccountRequest | null =
     path && !disabled ? { cli_id: 'zcode', resolved_path: path } : null
   const available = !!accountRequest && !waiting && !signingOut
+  const needsAuthorization =
+    savedAccount !== null &&
+    'provider' in savedAccount &&
+    savedAccount.provider === null
   const showDialog = (next: typeof dialog) => {
     setSignOutError(null)
     setDialogVisible('zcode', next !== null)
     setDialog(next)
   }
   const start = (selected: Provider) => {
-    if (!available || !accountRequest) return
+    if (!available || !accountRequest || !needsAuthorization) return
     showDialog('progress')
     void login.start(
       { ...accountRequest, provider: selected },
@@ -153,6 +157,7 @@ export function ZcodeAccount({
         title={t('zcode.plan')}
         description={
           <div aria-live="polite">
+            <p>{t('zcode.bundledAccountHint')}</p>
             {savedProvider && <div>{t(providers[savedProvider])}</div>}
             {waiting
               ? t('zcode.waitForAccount', { account })
@@ -205,7 +210,7 @@ export function ZcodeAccount({
                       key={option}
                       type="button"
                       preset="outline"
-                      disabled={!available}
+                      disabled={!available || !needsAuthorization}
                       onClick={() => start(option)}
                     >
                       {t('cliLogin.signInTo', {
@@ -255,7 +260,7 @@ export function ZcodeAccount({
               : undefined
         }
         closeDisabled={signingOut}
-        retryDisabled={!available}
+        retryDisabled={!available || !needsAuthorization || !current}
         onClose={() => !signingOut && showDialog(null)}
         onRetry={() => start(provider)}
         onCloseAutoFocus={(event) => {

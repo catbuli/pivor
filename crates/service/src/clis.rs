@@ -32,6 +32,11 @@ pub async fn inspect_cli_availability(
     let model_override = adapters::supports_model_override(config.id);
     let reasoning_override = adapters::supports_reasoning_override(config.id);
     let output_schema = adapters::supports_output_schema(&config);
+    let bundled_app = path
+        .as_deref()
+        .and_then(|path| adapters::bundled_app(config.id, path))
+        .map(str::to_owned);
+    let account_auth = adapters::account_auth(config.id, path.as_deref());
     CliStatus {
         detail: match check {
             Some(Ok(result)) => result.detail(),
@@ -48,7 +53,9 @@ pub async fn inspect_cli_availability(
         startup_verified,
         startup_timeout_secs,
         resolved_path: path.map(|path| path.to_string_lossy().into_owned()),
+        bundled_app,
         capabilities: CliCapabilities {
+            account_auth,
             structured_output: true,
             output_schema,
             cancellation,
@@ -98,7 +105,7 @@ pub(crate) async fn prepare_cli_command(
 ) -> Result<PreparedCommand, ApiError> {
     let path = environment
         .resolve(config.id, &config.executable)
-        .ok_or_else(|| ApiError::new("agent_unavailable", "Agent CLI not found. Check the path"))?;
+        .ok_or_else(|| ApiError::new("cli_unavailable", "CLI not found. Check the path"))?;
     let execution_request = StartTaskRequest {
         cwd: execution_cwd.to_string_lossy().into_owned(),
         ..request.clone()

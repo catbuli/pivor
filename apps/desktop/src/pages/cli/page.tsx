@@ -10,7 +10,11 @@ import {
 } from 'lucide-react'
 import { api } from '@/api'
 import type { CliConfig, CliId, CliStatus } from '@/bindings'
-import { agentCliState, executableCheckDetail } from '@/lib/cli-labels'
+import {
+  cliAccountAuth,
+  cliState,
+  executableCheckDetail,
+} from '@/lib/cli-labels'
 import type { McpConnections } from '@/lib/use-mcp-connections'
 import { McpConnection } from '@/pages/cli/mcp-connection'
 import { ExecutionLocation } from '@/pages/cli/locations'
@@ -28,19 +32,19 @@ import { Textarea } from '@/ui/components/textarea'
 import { cn } from '@/lib/utils'
 
 export function CliPage({
-  agent,
+  cli,
   status,
   connections,
   disabled,
   login,
-  onAgentChange,
+  onCliChange,
 }: {
-  agent: CliConfig
+  cli: CliConfig
   status?: CliStatus
   connections: McpConnections
   disabled: boolean
   login: ReturnType<typeof useCliLogin>
-  onAgentChange: (id: CliId, patch: Partial<CliConfig>) => void
+  onCliChange: (id: CliId, patch: Partial<CliConfig>) => void
 }) {
   const { t } = useI18n()
   const [verifiedExecutable, setVerifiedExecutable] = useState<{
@@ -48,19 +52,19 @@ export function CliPage({
     resolvedPath: string
     status?: CliStatus
   } | null>(null)
-  const cli = agentCliState(agent, status)
+  const state = cliState(cli, status)
   const locations = connections.clients.find(
-    (item) => item.id === agent.id,
+    (item) => item.id === cli.id,
   )?.locations
-  const statusMatches = status?.config.executable === agent.executable
+  const statusMatches = status?.config.executable === cli.executable
   const verifiedPath =
-    verifiedExecutable?.executable === agent.executable &&
+    verifiedExecutable?.executable === cli.executable &&
     (!statusMatches || verifiedExecutable.status === status)
       ? verifiedExecutable.resolvedPath
       : null
   const path = verifiedPath ?? (statusMatches ? status.resolved_path : null)
   const loginPath =
-    agent.enabled &&
+    cli.enabled &&
     statusMatches &&
     status.config.enabled &&
     status.startup_verified &&
@@ -68,29 +72,30 @@ export function CliPage({
       ? path
       : null
   const issue =
-    !statusMatches || (agent.enabled && !status.config.enabled)
-      ? t('agent.saveToCheck')
+    !statusMatches || (cli.enabled && !status.config.enabled)
+      ? t('cli.saveToCheck')
       : !path
         ? t('executables.notFound')
-        : !verifiedPath && cli.tone === 'danger'
+        : !verifiedPath && state.tone === 'danger'
           ? executableCheckDetail(status.detail)
           : null
   return (
     <div className="space-y-6">
-      <Section title={t('agent.executionSettings')} icon={Terminal}>
+      <Section title={t('cli.executionSettings')} icon={Terminal}>
         <SurfaceCard padding="none">
           <ExecutablePicker
-            cliId={agent.id}
-            executable={agent.executable}
+            cliId={cli.id}
+            executable={cli.executable}
             disabled={disabled || connections.scanning}
             resolvedPath={path}
+            bundledApp={statusMatches ? status.bundled_app : null}
             onEnvironmentChanged={connections.syncEnvironment}
             issue={
               issue && (
                 <p
                   className={cn(
                     'select-text',
-                    cli.tone === 'danger' ? 'text-danger' : 'text-warning',
+                    state.tone === 'danger' ? 'text-danger' : 'text-warning',
                   )}
                 >
                   {issue}
@@ -99,7 +104,7 @@ export function CliPage({
             }
             onSelect={(value, resolvedPath) => {
               setVerifiedExecutable({ executable: value, resolvedPath, status })
-              onAgentChange(agent.id, { executable: value })
+              onCliChange(cli.id, { executable: value })
             }}
           />
           {locations?.review_reason && !connections.scanError && (
@@ -108,89 +113,87 @@ export function CliPage({
             </div>
           )}
           <SettingRow
-            title={t('agent.permissions')}
+            title={t('cli.permissions')}
             description={t(
-              agent.id === 'hermes'
-                ? 'agent.hermesPermissionHint'
-                : agent.id === 'codex' && agent.permission === 'read_only'
-                  ? 'agent.codexReadOnly'
-                  : 'agent.permissionHint',
+              cli.id === 'hermes'
+                ? 'cli.hermesPermissionHint'
+                : cli.id === 'codex' && cli.permission === 'read_only'
+                  ? 'cli.codexReadOnly'
+                  : 'cli.permissionHint',
             )}
             responsive
           >
             {(descriptionId) => (
               <SegmentedControl<CliConfig['permission']>
-                label={t('agent.permissions')}
+                label={t('cli.permissions')}
                 describedBy={descriptionId}
                 disabled={disabled}
-                value={agent.permission}
-                onChange={(permission) =>
-                  onAgentChange(agent.id, { permission })
-                }
+                value={cli.permission}
+                onChange={(permission) => onCliChange(cli.id, { permission })}
                 options={[
                   {
                     id: 'read_only',
-                    label: t('agent.readOnly'),
-                    disabled: agent.id === 'hermes',
+                    label: t('cli.readOnly'),
+                    disabled: cli.id === 'hermes',
                   },
-                  { id: 'allow_edits', label: t('agent.allowEdits') },
+                  { id: 'allow_edits', label: t('cli.allowEdits') },
                 ]}
               />
             )}
           </SettingRow>
           <SettingRow
-            title={t('agent.approval')}
+            title={t('cli.approval')}
             htmlFor="interactive-approval"
             description={
               status?.capabilities.interactive_approval
                 ? [
-                    t('agent.approvalHint'),
-                    agent.id === 'antigravity' && t('agent.acpApproval'),
+                    t('cli.approvalHint'),
+                    cli.id === 'antigravity' && t('cli.acpApproval'),
                   ]
                     .filter(Boolean)
                     .join(' ')
-                : t('agent.noApproval')
+                : t('cli.noApproval')
             }
           >
             {(descriptionId) => (
               <Switch
                 id="interactive-approval"
-                checked={agent.interactive_approval}
+                checked={cli.interactive_approval}
                 disabled={
                   disabled || !status?.capabilities.interactive_approval
                 }
                 aria-describedby={descriptionId}
                 onCheckedChange={(interactive_approval) =>
-                  onAgentChange(agent.id, { interactive_approval })
+                  onCliChange(cli.id, { interactive_approval })
                 }
               />
             )}
           </SettingRow>
-          {agent.id === 'codex' && (
+          {cli.id === 'codex' && (
             <Collapsible.Root
-              open={agent.permission === 'allow_edits'}
+              open={cli.permission === 'allow_edits'}
               className="empty:hidden"
             >
               <Collapsible.Content
                 className="animate-collapse bg-accent"
-                inert={agent.permission === 'read_only'}
+                inert={cli.permission === 'read_only'}
               >
                 <SettingRow
-                  title={t('agent.codexNetworkAccess')}
+                  title={t('cli.codexNetworkAccess')}
                   htmlFor="codex-network-access"
-                  description={t('agent.codexNetworkHint')}
+                  description={t('cli.codexNetworkHint')}
                 >
                   {(descriptionId) => (
                     <Switch
                       id="codex-network-access"
-                      checked={agent.codex_sandbox?.network_access ?? false}
+                      checked={cli.codex_sandbox?.network_access ?? false}
                       disabled={disabled}
                       aria-describedby={descriptionId}
                       onCheckedChange={(network_access) =>
-                        onAgentChange(agent.id, {
+                        onCliChange(cli.id, {
                           codex_sandbox: {
                             writable_roots:
-                              agent.codex_sandbox?.writable_roots ?? [],
+                              cli.codex_sandbox?.writable_roots ?? [],
                             network_access,
                           },
                         })
@@ -201,13 +204,13 @@ export function CliPage({
                 <div className="inset-divider px-3.5 py-3">
                   <Field className="gap-2">
                     <FieldLabel htmlFor="codex-writable-roots">
-                      {t('agent.codexWritableRoots')}
+                      {t('cli.codexWritableRoots')}
                     </FieldLabel>
                     <p
                       id="codex-writable-roots-description"
                       className="text-xs text-muted-foreground"
                     >
-                      {t('agent.codexWritableRootsHint')}
+                      {t('cli.codexWritableRootsHint')}
                     </p>
                     <Textarea
                       id="codex-writable-roots"
@@ -215,19 +218,19 @@ export function CliPage({
                       spellCheck={false}
                       disabled={disabled}
                       aria-describedby="codex-writable-roots-description"
-                      value={(agent.codex_sandbox?.writable_roots ?? []).join(
+                      value={(cli.codex_sandbox?.writable_roots ?? []).join(
                         '\n',
                       )}
                       onChange={(event) =>
-                        onAgentChange(agent.id, {
+                        onCliChange(cli.id, {
                           codex_sandbox: {
                             network_access:
-                              agent.codex_sandbox?.network_access ?? false,
+                              cli.codex_sandbox?.network_access ?? false,
                             writable_roots: event.target.value.split('\n'),
                           },
                         })
                       }
-                      placeholder={t('agent.codexWritableRootsPlaceholder')}
+                      placeholder={t('cli.codexWritableRootsPlaceholder')}
                       className="resize-y font-mono text-xs leading-relaxed"
                     />
                   </Field>
@@ -236,26 +239,26 @@ export function CliPage({
             </Collapsible.Root>
           )}
         </SurfaceCard>
-        {agent.id === 'hermes' ? (
+        {cli.id === 'hermes' ? (
           <p className="mt-2 flex items-start gap-1.5 px-1 text-xs text-warning">
             <TriangleAlert
               className="mt-0.5 size-3.5 shrink-0"
               aria-hidden="true"
             />
-            {t('agent.hermesPermissions')}
+            {t('cli.hermesPermissions')}
           </p>
-        ) : agent.id === 'codex' || agent.id === 'deepseek' ? (
+        ) : cli.id === 'codex' || cli.id === 'deepseek' ? (
           <p className="mt-2 flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
             <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             {t(
-              agent.id === 'codex'
-                ? 'agent.codexApprovalHint'
-                : 'agent.harnessProfiles',
+              cli.id === 'codex'
+                ? 'cli.codexApprovalHint'
+                : 'cli.harnessProfiles',
             )}
           </p>
         ) : null}
       </Section>
-      {agent.id === 'zcode' && api.native && (
+      {cliAccountAuth(cli, status) === 'zcode_coding_plan' && api.native && (
         <Section
           id="zcode-account"
           title={t('zcode.accountLogin')}
@@ -271,32 +274,32 @@ export function CliPage({
       )}
       <Section title={t('models.title')} icon={SlidersHorizontal}>
         <SurfaceCard padding="none">
-          {agent.id === 'zcode' ? (
+          {cli.id === 'zcode' ? (
             <ZcodeModelSettings
-              agent={agent}
+              cli={cli}
               disabled={disabled}
-              onChange={(patch) => onAgentChange(agent.id, patch)}
+              onChange={(patch) => onCliChange(cli.id, patch)}
             />
           ) : (
             <ModelSettings
               key={JSON.stringify([
-                agent.id,
-                agent.executable,
+                cli.id,
+                cli.executable,
                 path,
                 connections.scanId,
               ])}
-              agent={agent}
+              cli={cli}
               capabilities={status?.capabilities}
               executableFound={!!path}
               disabled={disabled || connections.scanning}
               onEnvironmentChanged={connections.syncEnvironment}
-              onChange={(patch) => onAgentChange(agent.id, patch)}
+              onChange={(patch) => onCliChange(cli.id, patch)}
             />
           )}
         </SurfaceCard>
       </Section>
       <McpConnection
-        agent={agent.id}
+        cli={cli.id}
         connections={connections}
         disabled={disabled}
         unsaved={!statusMatches}

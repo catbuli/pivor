@@ -347,7 +347,7 @@ test('manual navigation invalidates an outstanding native detail lookup', async 
   const report = context.mock.fn()
   const listener = observeDesktopNavigation(
     async () => () => {},
-    async () => 'agent',
+    async () => 'cli',
     async (id, isCurrent) => {
       await lookup.promise
       if (isCurrent()) apply(id)

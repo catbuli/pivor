@@ -92,7 +92,7 @@ pub struct CodexSandboxConfig {
 pub struct Settings {
     #[serde(default)]
     pub revision: u32,
-    pub agents: Vec<CliConfig>,
+    pub clis: Vec<CliConfig>,
     #[serde(default = "default_concurrency")]
     pub max_concurrent_tasks: u32,
     #[serde(default = "default_task_inactivity_timeout_secs")]
@@ -116,7 +116,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             revision: 0,
-            agents: CliId::ALL
+            clis: CliId::ALL
                 .into_iter()
                 .map(|id| CliConfig {
                     id,
@@ -146,8 +146,17 @@ impl Default for Settings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CliAccountAuth {
+    ZcodeCodingPlan,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct CliCapabilities {
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub account_auth: Option<CliAccountAuth>,
     pub structured_output: bool,
     #[serde(default)]
     pub output_schema: bool,
@@ -224,6 +233,9 @@ pub struct CliStatus {
     #[ts(optional = nullable)]
     pub startup_timeout_secs: Option<u32>,
     pub resolved_path: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub bundled_app: Option<String>,
     pub detail: String,
     pub capabilities: CliCapabilities,
 }

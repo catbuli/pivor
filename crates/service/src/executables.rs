@@ -154,11 +154,16 @@ impl ExecutableEnvironment {
         } else {
             Vec::new()
         };
-        self.resolve_with_candidates(executable, &candidates)
+        self.resolve_with_candidates(id, executable, &candidates)
     }
 
-    fn resolve_with_candidates(&self, executable: &str, candidates: &[PathBuf]) -> Option<PathBuf> {
-        self.find_candidates(executable, candidates)
+    fn resolve_with_candidates(
+        &self,
+        id: CliId,
+        executable: &str,
+        candidates: &[PathBuf],
+    ) -> Option<PathBuf> {
+        self.find_candidates(id, executable, candidates)
             .into_iter()
             .next()
             .map(|(path, _)| path)
@@ -166,6 +171,7 @@ impl ExecutableEnvironment {
 
     fn find_candidates(
         &self,
+        id: CliId,
         executable: &str,
         candidates: &[PathBuf],
     ) -> Vec<(PathBuf, DiscoverySource)> {
@@ -203,6 +209,9 @@ impl ExecutableEnvironment {
         );
         let mut seen = std::collections::HashSet::new();
         paths.retain(|(path, _)| seen.insert(path.clone()));
+        if executable == id.executable() {
+            paths.sort_by_cached_key(|(path, _)| adapters::bundled_app(id, path).is_some());
+        }
         paths
     }
 
@@ -230,6 +239,7 @@ impl ExecutableEnvironment {
         platform_candidates: &[PathBuf],
     ) -> Result<ExecutableCandidates, ApiError> {
         let mut paths = self.find_candidates(
+            id,
             executable,
             if executable == id.executable() {
                 platform_candidates
@@ -246,7 +256,7 @@ impl ExecutableEnvironment {
         } else if executable == id.executable() {
             resolved_path.clone()
         } else {
-            let mut defaults = self.find_candidates(id.executable(), platform_candidates);
+            let mut defaults = self.find_candidates(id, id.executable(), platform_candidates);
             let preferred_path = defaults.first().map(|(path, _)| path.clone());
             if mode == ExecutableDiscoveryMode::List {
                 std::mem::swap(&mut paths, &mut defaults);
@@ -294,11 +304,7 @@ impl ExecutableEnvironment {
             .map(|((path, discovered_via), check)| ExecutableCandidate {
                 path: path.to_string_lossy().into_owned(),
                 discovered_via: Some(discovered_via),
-                bundled_app: platform_candidates
-                    .contains(&path)
-                    .then(|| adapters::bundled_app(id, &path))
-                    .flatten()
-                    .map(str::to_owned),
+                bundled_app: adapters::bundled_app(id, &path).map(str::to_owned),
                 startup_checking: matches!(check, Ok(StartupCheck::Checking)),
                 startup_verified: matches!(check, Ok(StartupCheck::Verified(_))),
                 startup_timeout_secs: check.as_ref().ok().and_then(StartupCheck::timeout_secs),
@@ -321,11 +327,7 @@ impl ExecutableEnvironment {
     }
 
     pub fn command(&self, id: CliId, executable: &Path, cwd: &Path) -> Command {
-        let mut command = if id == CliId::Zcode {
-            adapters::zcode_command(executable)
-        } else {
-            Command::new(executable)
-        };
+        let mut command = adapters::build_command(id, executable);
         command.current_dir(cwd);
         self.configure_command(&mut command);
         if let adapters::DirectoryRule::Managed(name, _) = adapters::directory_rule(id)

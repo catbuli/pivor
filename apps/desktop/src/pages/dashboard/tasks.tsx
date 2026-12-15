@@ -120,7 +120,7 @@ function ActiveSummary({ task }: { task: TaskRecord }) {
   const tone = taskStateTones[task.state]
   return (
     <>
-      <CliLogo agent={task.cli_id} size="md" />
+      <CliLogo cli={task.cli_id} size="md" />
       <span className="min-w-0 flex-1 space-y-1">
         <span className="block truncate font-semibold" title={task.prompt}>
           {task.prompt}
@@ -150,7 +150,7 @@ function ActiveSummary({ task }: { task: TaskRecord }) {
 }
 
 export function DashboardTasks({
-  agentsHeading,
+  clisHeading,
   activeTasks,
   loading,
   taskError,
@@ -161,7 +161,7 @@ export function DashboardTasks({
   onActivity,
   onCancel,
 }: {
-  agentsHeading: RefObject<HTMLHeadingElement | null>
+  clisHeading: RefObject<HTMLHeadingElement | null>
   activeTasks: TaskRecord[]
   loading: boolean
   taskError: string
@@ -198,7 +198,7 @@ export function DashboardTasks({
   const trigger = useRef<HTMLButtonElement>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
   const focusNextSection = () => {
-    const target = historyButton.current ?? agentsHeading.current
+    const target = historyButton.current ?? clisHeading.current
     target?.focus({ preventScroll: true })
   }
   const alerts = dashboardAlerts(recent ?? [], activeTasks, dismissed, now)

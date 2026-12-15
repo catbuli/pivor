@@ -38,7 +38,7 @@ export type CliConfig = {
 
 export type Settings = {
   revision: number
-  agents: Array<CliConfig>
+  clis: Array<CliConfig>
   max_concurrent_tasks: number
   task_inactivity_timeout_secs: number | null
   task_inactivity_warning_secs: number | null
@@ -50,7 +50,10 @@ export type Settings = {
   workspaces: Array<string>
 }
 
+export type CliAccountAuth = 'zcode_coding_plan'
+
 export type CliCapabilities = {
+  account_auth?: CliAccountAuth | null
   structured_output: boolean
   output_schema: boolean
   cancellation: boolean
@@ -68,6 +71,7 @@ export type CliStatus = {
   startup_verified: boolean
   startup_timeout_secs?: number | null
   resolved_path: string | null
+  bundled_app?: string | null
   detail: string
   capabilities: CliCapabilities
 }

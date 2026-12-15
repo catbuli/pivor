@@ -1,4 +1,6 @@
 use super::*;
+use crate::adapters::{CliLoginError, build_command};
+use bundled::parse_login_receipt;
 use pivor_core::CliId;
 
 #[test]
@@ -279,6 +281,7 @@ fn preserves_legacy_blocks_and_projection_failures() {
 #[cfg(unix)]
 #[test]
 fn finds_bundled_provider_resources_through_a_launcher_symlink() {
+    use std::ffi::OsStr;
     use std::os::unix::fs::symlink;
     let directory = tempfile::tempdir().unwrap();
     let resources = directory.path().join("ZCode.app/Contents/Resources");
@@ -290,12 +293,20 @@ fn finds_bundled_provider_resources_through_a_launcher_symlink() {
     std::fs::write(&provider, b"{}").unwrap();
     let launcher = directory.path().join("zcode");
     symlink(&target, &launcher).unwrap();
-    assert_eq!(
-        bundled_provider_path(&launcher),
-        Some(provider.canonicalize().unwrap())
-    );
+    let injected_provider = |command: &Command| {
+        command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE")
+            .and_then(|(_, value)| value.map(OsStr::to_os_string))
+    };
+    let command = build_command(CliId::Zcode, &launcher);
+    let expected = std::env::var_os("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE")
+        .is_none()
+        .then(|| provider.canonicalize().unwrap().into_os_string());
+    assert_eq!(injected_provider(&command), expected);
     std::fs::remove_file(&provider).unwrap();
-    assert!(bundled_provider_path(&launcher).is_none());
+    assert!(injected_provider(&build_command(CliId::Zcode, &launcher)).is_none());
 }
 
 #[cfg(target_os = "macos")]
@@ -315,7 +326,7 @@ fn launches_the_bundled_cli_with_the_bundled_runtime_and_preload() {
     }
     let launcher = directory.path().join("zcode");
     symlink(&entry, &launcher).unwrap();
-    let mut command = zcode_command(&launcher);
+    let mut command = build_command(CliId::Zcode, &launcher);
     command.args(["login", "bigmodel"]);
     let command = command.as_std();
     assert_eq!(command.get_program(), runtime.canonicalize().unwrap());
@@ -337,7 +348,12 @@ fn launches_the_bundled_cli_with_the_bundled_runtime_and_preload() {
     assert_eq!(&args[3..], &["login", "bigmodel"]);
 
     std::fs::remove_file(archive).unwrap();
-    assert_eq!(zcode_command(&launcher).as_std().get_program(), launcher);
+    assert_eq!(
+        build_command(CliId::Zcode, &launcher)
+            .as_std()
+            .get_program(),
+        launcher
+    );
 }
 
 #[test]

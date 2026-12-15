@@ -159,7 +159,7 @@ impl Connections {
 
     pub fn scan(&self, settings: &Settings) -> Vec<McpClientStatus> {
         settings
-            .agents
+            .clis
             .iter()
             .map(|config| self.inspect(config))
             .collect()
@@ -187,7 +187,7 @@ impl Connections {
             locations: Some(target.locations.clone()),
             revision: String::new(),
             state: "missing".into(),
-            detail: "No CLI or configuration file found. Set the CLI path in Agent settings".into(),
+            detail: "No CLI or configuration file found. Set the CLI path in CLI settings".into(),
             items: Vec::new(),
             tracks_client: false,
             config_key: None,

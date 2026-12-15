@@ -59,14 +59,14 @@ async fn check(
         );
         println!("{}", serde_json::to_string_pretty(&tools)?);
 
-        let agents = call_tool(service.peer(), "cli_list", json!({})).await?;
-        let agents: Vec<CliStatus> =
-            serde_json::from_value(agents).context("MCP cli_list returned an invalid CLI list")?;
+        let clis = call_tool(service.peer(), "cli_list", json!({})).await?;
+        let clis: Vec<CliStatus> =
+            serde_json::from_value(clis).context("MCP cli_list returned an invalid CLI list")?;
         ensure!(
-            agents.len() == CliId::ALL.len()
-                && CliId::ALL.iter().all(|id| agents
+            clis.len() == CliId::ALL.len()
+                && CliId::ALL.iter().all(|id| clis
                     .iter()
-                    .filter(|agent| agent.config.id == *id)
+                    .filter(|cli| cli.config.id == *id)
                     .count()
                     == 1),
             "MCP cli_list did not return all supported CLIs"

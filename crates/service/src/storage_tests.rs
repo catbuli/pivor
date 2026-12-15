@@ -65,7 +65,7 @@ async fn baseline_initializes_once_and_preserves_settings_and_tasks() {
     let path = directory.path().join("baseline.sqlite3");
     let store = Store::open(&path).await.unwrap();
     let mut settings = Settings::default();
-    settings.agents[0].executable = "/custom/codex".into();
+    settings.clis[0].executable = "/custom/codex".into();
     settings.workspaces = vec!["/custom/workspace".into()];
     let settings = store.save_settings(settings).await.unwrap();
     assert_eq!(settings.revision, 1);
@@ -227,13 +227,13 @@ async fn settings_versions_prevent_repairing_current_data_and_opening_future_dat
     let path = directory.path().join("settings.sqlite3");
     let store = Store::open(&path).await.unwrap();
     let mut settings = Settings::default();
-    settings.agents.pop();
+    settings.clis.pop();
     store.save_settings(settings.clone()).await.unwrap();
     drop(store);
     let store = Store::open(&path).await.unwrap();
     assert_eq!(
-        store.settings().await.unwrap().agents.len(),
-        settings.agents.len()
+        store.settings().await.unwrap().clis.len(),
+        settings.clis.len()
     );
     drop(store);
     Connection::open(&path)
@@ -1086,7 +1086,7 @@ async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart(
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tasks.sqlite3");
     let store = Store::open(&path).await.unwrap();
-    for (id, parent, agent) in [
+    for (id, parent, cli) in [
         ("first", None, CliId::Codex),
         ("second", Some("first"), CliId::Codex),
         ("third", Some("second"), CliId::Codex),
@@ -1099,7 +1099,7 @@ async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart(
             id
         };
         let mut task = session_task(id, session);
-        task.cli_id = agent;
+        task.cli_id = cli;
         task.parent_task_id = parent.map(str::to_owned);
         store
             .insert(task, Some(id.into()), "{}".into())
@@ -1154,4 +1154,33 @@ async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart(
             .len(),
         3
     );
+}
+
+#[tokio::test]
+async fn legacy_agents_settings_are_read_and_saved_with_clis_field() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("legacy-settings.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+    let clis = legacy.as_object_mut().unwrap().remove("clis").unwrap();
+    legacy["agents"] = clis.clone();
+    let raw = serde_json::to_string(&legacy).unwrap();
+    store
+        .run(move |connection| {
+            connection
+                .execute(
+                    "INSERT INTO settings(id,data,schema_version) VALUES(1,?1,1)",
+                    [raw],
+                )
+                .map_err(failure)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let loaded = store.settings().await.unwrap();
+    assert_eq!(serde_json::to_value(&loaded.clis).unwrap(), clis);
+    store.save_settings(loaded).await.unwrap();
+    let persisted: serde_json::Value = serde_json::from_str(&stored_settings(&path).0).unwrap();
+    assert_eq!(persisted["clis"], clis);
+    assert!(persisted.get("agents").is_none());
 }

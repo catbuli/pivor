@@ -160,7 +160,7 @@ fn notification_titles_use_the_selected_locale_and_optional_caller() {
             for locale in [Locale::En, Locale::ZhCn] {
                 let expected = locale
                     .text(key)
-                    .replace("{{agent}}", "DeepSeek Harness")
+                    .replace("{{cli}}", "DeepSeek Harness")
                     .replace("{{caller}}", "Codex");
                 assert_eq!(notification.title(locale, &task), expected);
             }

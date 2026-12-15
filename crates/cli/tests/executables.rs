@@ -89,10 +89,10 @@ exec /bin/sh -c "$4"
     .await
     .unwrap();
     let mut settings = Settings::default();
-    for agent in &mut settings.agents {
-        agent.enabled = false;
-        if agent.id != CliId::Codex {
-            agent.executable = root.join("missing").to_string_lossy().into_owned();
+    for cli in &mut settings.clis {
+        cli.enabled = false;
+        if cli.id != CliId::Codex {
+            cli.executable = root.join("missing").to_string_lossy().into_owned();
         }
     }
     client.save_settings(&settings).await.unwrap();
@@ -178,13 +178,13 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
         workspaces: vec![workspace.to_string_lossy().into_owned()],
         ..Default::default()
     };
-    for agent in &mut settings.agents {
-        agent.enabled = agent.id == CliId::Codex;
-        agent.executable = if agent.id == CliId::Codex {
+    for cli in &mut settings.clis {
+        cli.enabled = cli.id == CliId::Codex;
+        cli.executable = if cli.id == CliId::Codex {
             "codex".into()
         } else {
             root.join("missing")
-                .join(agent.id.executable())
+                .join(cli.id.executable())
                 .to_string_lossy()
                 .into_owned()
         };
@@ -213,12 +213,12 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
             scanned.executable.as_deref().map(Path::new),
             Some(bin.join("codex").as_path())
         );
-        let agents = client.agents().await.unwrap();
-        let agent = agents
+        let clis = client.clis().await.unwrap();
+        let cli = clis
             .iter()
-            .find(|agent| agent.config.id == CliId::Codex)
+            .find(|cli| cli.config.id == CliId::Codex)
             .unwrap();
-        assert_eq!(agent.resolved_path, scanned.executable);
+        assert_eq!(cli.resolved_path, scanned.executable);
         let started = client
             .start(&StartTaskRequest {
                 cli_id: CliId::Codex,
@@ -339,7 +339,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
             .any(|candidate| Path::new(&candidate.path) == working && candidate.startup_verified)
     );
     assert_eq!(
-        client.agents().await.unwrap()[0].resolved_path,
+        client.clis().await.unwrap()[0].resolved_path,
         discovered.resolved_path
     );
     let request = StartTaskRequest {
@@ -358,11 +358,11 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
     };
     assert_eq!(
         client.start(&request).await.unwrap_err().code,
-        "agent_startup_failed"
+        "cli_startup_failed"
     );
-    settings.agents[0].executable = working.to_string_lossy().into_owned();
+    settings.clis[0].executable = working.to_string_lossy().into_owned();
     settings = client.save_settings(&settings).await.unwrap();
-    assert!(client.agents().await.unwrap()[0].available);
+    assert!(client.clis().await.unwrap()[0].available);
     let chosen = client.start(&request).await.unwrap();
     assert_eq!(
         client
@@ -389,9 +389,9 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
     );
 
     settings
-        .agents
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Codex)
+        .find(|cli| cli.id == CliId::Codex)
         .unwrap()
         .executable = root.join("removed/codex").to_string_lossy().into_owned();
     client.save_settings(&settings).await.unwrap();
@@ -406,11 +406,11 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
     );
     assert!(
         !client
-            .agents()
+            .clis()
             .await
             .unwrap()
             .iter()
-            .find(|agent| agent.config.id == CliId::Codex)
+            .find(|cli| cli.config.id == CliId::Codex)
             .unwrap()
             .available
     );

@@ -130,9 +130,9 @@ export function TaskActivityFilters({
         <NativeSelect
           size="sm"
           className="text-ellipsis"
-          aria-label={t('filters.byAgent')}
+          aria-label={t('filters.byCli')}
           title={
-            filters.cli_id ? cliNames[filters.cli_id] : t('filters.allAgents')
+            filters.cli_id ? cliNames[filters.cli_id] : t('filters.allClis')
           }
           value={filters.cli_id ?? ''}
           onChange={(event) =>
@@ -142,7 +142,7 @@ export function TaskActivityFilters({
           }
         >
           <NativeSelectOption value="">
-            {t('filters.allAgents')}
+            {t('filters.allClis')}
           </NativeSelectOption>
           {Object.entries(cliNames).map(([id, name]) => (
             <NativeSelectOption key={id} value={id}>

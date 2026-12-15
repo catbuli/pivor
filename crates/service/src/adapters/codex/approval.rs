@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn captures_thread_settings_and_current_turn_updates() {
-        let mut config = Settings::default().agents.remove(0);
+        let mut config = Settings::default().clis.remove(0);
         config.permission = PermissionMode::ReadOnly;
         let cwd = Path::new("/workspace");
         let request: StartTaskRequest =

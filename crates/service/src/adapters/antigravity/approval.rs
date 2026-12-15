@@ -358,9 +358,9 @@ mod tests {
     #[test]
     fn captures_current_acp_configuration_throughout_the_handshake() {
         let mut config = Settings::default()
-            .agents
+            .clis
             .into_iter()
-            .find(|agent| agent.id == CliId::Antigravity)
+            .find(|cli| cli.id == CliId::Antigravity)
             .unwrap();
         config.model = Some("requested".into());
         let cwd = Path::new("/workspace");
@@ -369,7 +369,7 @@ mod tests {
         )
         .unwrap();
         for session in [None, Some("session")] {
-            let (mut agent, _) = Antigravity::start(&config, &task, cwd, session);
+            let (mut cli, _) = Antigravity::start(&config, &task, cwd, session);
             let mut output = ParsedOutput::default();
             for (id, result) in [
                 (
@@ -383,45 +383,40 @@ mod tests {
                     ]}),
                 ),
             ] {
-                agent
-                    .receive(&json!({"id":id,"result":result}), &mut output)
+                cli.receive(&json!({"id":id,"result":result}), &mut output)
                     .unwrap();
             }
             assert_eq!(output.resolved_model.as_deref(), Some("default"));
             assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("low"));
-            agent
-                .receive(&json!({"id":3,"result":{}}), &mut output)
+            cli.receive(&json!({"id":3,"result":{}}), &mut output)
                 .unwrap();
-            agent
-                .receive(
-                    &json!({"id":4,"result":{"configOptions":[
-                        {"id":"model","currentValue":"actual"}
-                    ]}}),
+            cli.receive(
+                &json!({"id":4,"result":{"configOptions":[
+                    {"id":"model","currentValue":"actual"}
+                ]}}),
+                &mut output,
+            )
+            .unwrap();
+            assert_eq!(output.resolved_model.as_deref(), Some("actual"));
+            for (session, effort) in [("other", "ignored"), ("session", "high")] {
+                cli.receive(
+                    &json!({"method":"session/update","params":{"sessionId":session,"update":{
+                        "sessionUpdate":"config_option_update",
+                        "configOptions":[{"id":"reasoning_effort","currentValue":effort}]
+                    }}}),
                     &mut output,
                 )
                 .unwrap();
-            assert_eq!(output.resolved_model.as_deref(), Some("actual"));
-            for (session, effort) in [("other", "ignored"), ("session", "high")] {
-                agent
-                    .receive(
-                        &json!({"method":"session/update","params":{"sessionId":session,"update":{
-                            "sessionUpdate":"config_option_update",
-                            "configOptions":[{"id":"reasoning_effort","currentValue":effort}]
-                        }}}),
-                        &mut output,
-                    )
-                    .unwrap();
                 assert_ne!(output.resolved_reasoning_effort.as_deref(), Some("ignored"));
             }
             assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
-            agent
-                .receive(
-                    &json!({"id":5,"result":{"configOptions":[
-                        {"id":"effort","currentValue":"max"}
-                    ]}}),
-                    &mut output,
-                )
-                .unwrap();
+            cli.receive(
+                &json!({"id":5,"result":{"configOptions":[
+                    {"id":"effort","currentValue":"max"}
+                ]}}),
+                &mut output,
+            )
+            .unwrap();
             assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("max"));
         }
     }

@@ -189,7 +189,7 @@ async fn check_files(
 
 #[tokio::test]
 #[ignore = "Runs a real Agent with an existing login and modifies an isolated temporary repository"]
-async fn real_agent_writes_resumes_and_restarts() -> Result<()> {
+async fn real_cli_writes_resumes_and_restarts() -> Result<()> {
     let cli_id: CliId = serde_json::from_value(json!(
         std::env::var("PIVOR_TEST_AGENT").unwrap_or_else(|_| "codex".into())
     ))?;
@@ -202,7 +202,7 @@ async fn real_agent_writes_resumes_and_restarts() -> Result<()> {
     );
     let node = std::env::var_os("PIVOR_TEST_NODE").unwrap_or_else(|| "node".into());
     let root = tempfile::Builder::new()
-        .prefix("pivor-agent-acceptance-")
+        .prefix("pivor-cli-acceptance-")
         .tempdir()?
         .keep()
         .canonicalize()?;
@@ -229,22 +229,22 @@ async fn real_agent_writes_resumes_and_restarts() -> Result<()> {
         workspaces: vec![workspace.to_string_lossy().into_owned()],
         ..Default::default()
     };
-    for agent in &mut settings.agents {
-        agent.enabled = agent.id == cli_id;
-        if agent.enabled {
-            agent.permission = PermissionMode::AllowEdits;
+    for cli in &mut settings.clis {
+        cli.enabled = cli.id == cli_id;
+        if cli.enabled {
+            cli.permission = PermissionMode::AllowEdits;
             if let Ok(executable) = std::env::var("PIVOR_TEST_EXECUTABLE") {
-                agent.executable = executable;
+                cli.executable = executable;
             }
-            agent.model = std::env::var("PIVOR_TEST_MODEL").ok();
+            cli.model = std::env::var("PIVOR_TEST_MODEL").ok();
         }
     }
     client.save_settings(&settings).await?;
     let status = client
-        .agents()
+        .clis()
         .await?
         .into_iter()
-        .find(|agent| agent.config.id == cli_id)
+        .find(|cli| cli.config.id == cli_id)
         .context("The selected Agent was not found")?;
     ensure!(status.available, "Agent unavailable: {}", status.detail);
     let mut bridge = Command::new(env!("CARGO_BIN_EXE_pivor"))

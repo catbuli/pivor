@@ -31,7 +31,7 @@ enum TaskNotification {
 
 impl TaskNotification {
     fn title(self, locale: Locale, task: &TaskActivitySummary) -> String {
-        let agent = task.cli_id.display_name();
+        let cli = task.cli_id.display_name();
         let caller = task
             .caller
             .as_deref()
@@ -50,7 +50,7 @@ impl TaskNotification {
             (Self::Interrupted, false) => "notification.interrupted",
             (Self::Interrupted, true) => "notification.interruptedWithCaller",
         };
-        locale.format(key, &[("agent", agent), ("caller", caller.unwrap_or(""))])
+        locale.format(key, &[("cli", cli), ("caller", caller.unwrap_or(""))])
     }
 }
 

@@ -61,12 +61,12 @@ enum Action {
     },
     #[command(about = "List the 100 most recent tasks")]
     Tasks,
-    #[command(about = "Find Agent sessions with pagination")]
+    #[command(about = "Find CLI sessions with pagination")]
     Sessions {
         #[arg(long, help = "Match the absolute working directory exactly")]
         cwd: Option<String>,
         #[arg(long, value_parser = ["codex", "antigravity", "zcode", "deepseek", "hermes", "claude"])]
-        agent: Option<String>,
+        cli: Option<String>,
         #[arg(long, help = "Search the initial prompt")]
         query: Option<String>,
         #[arg(long)]
@@ -239,7 +239,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
             let value = match action {
                 Action::Doctor => {
                     let connections = client.connections().await?;
-                    serde_json::json!({ "health":client.health().await?, "agents":client.agents().await?, "connections":connections, "connection_history":client.connection_history().await? })
+                    serde_json::json!({ "health":client.health().await?, "clis":client.clis().await?, "connections":connections, "connection_history":client.connection_history().await? })
                 }
                 Action::Settings { file } => serde_json::to_value(if let Some(file) = file {
                     client
@@ -251,7 +251,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                 Action::Tasks => serde_json::to_value(client.tasks().await?)?,
                 Action::Sessions {
                     cwd,
-                    agent,
+                    cli,
                     query,
                     cursor,
                     limit,
@@ -259,7 +259,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                     client
                         .sessions(&ListSessionsRequest {
                             cwd,
-                            cli_id: agent
+                            cli_id: cli
                                 .map(|value| {
                                     serde_json::from_value(serde_json::Value::String(value))
                                 })

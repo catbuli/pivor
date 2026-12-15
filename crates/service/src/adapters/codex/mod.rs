@@ -1,4 +1,5 @@
 mod approval;
+pub(super) mod bundled;
 mod rollout;
 use super::{invalid_mcp_config, mcp_conflict};
 use crate::clis::ParsedOutput;
@@ -15,37 +16,6 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 const SKILL_VERSION: &str = "5";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
-
-pub fn bundled_app(path: &Path) -> &'static str {
-    if path.ends_with("Codex.app/Contents/Resources/codex") {
-        "Codex"
-    } else {
-        "ChatGPT"
-    }
-}
-
-pub fn executable_candidates(home: Option<&Path>) -> Vec<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let applications = home
-            .map(|home| home.join("Applications"))
-            .into_iter()
-            .chain(std::iter::once(PathBuf::from("/Applications")));
-        applications
-            .flat_map(|path| {
-                [
-                    path.join("Codex.app/Contents/Resources/codex"),
-                    path.join("ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-                ]
-            })
-            .collect()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = home;
-        Vec::new()
-    }
-}
 
 pub async fn check_output_schema(
     executable: &Path,

@@ -144,6 +144,7 @@ pub async fn wait_for_service_start(
 }
 
 const LEGACY_STOP_COMPAT_VERSION: u32 = 2;
+const PREVIOUS_SERVICE_COMPAT_VERSION: u32 = 3;
 
 pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStart>, ApiError> {
     let found = match ServiceClient::read_local_discovery(data_dir).await {
@@ -153,7 +154,7 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
     };
     if !matches!(
         found.api_version,
-        SERVICE_COMPAT_VERSION | LEGACY_STOP_COMPAT_VERSION
+        SERVICE_COMPAT_VERSION | PREVIOUS_SERVICE_COMPAT_VERSION | LEGACY_STOP_COMPAT_VERSION
     ) {
         return Err(incompatible_service());
     }
@@ -172,8 +173,15 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
             recent_tasks: Vec::new(),
         }
     } else {
-        let status = client.service_status().await?;
-        if status.health.instance_id != found.instance_id || status.health.version != health.version
+        let status: ServiceStatus = client
+            .send(
+                client.authenticated_request(&found, reqwest::Method::GET, "/service"),
+                None,
+            )
+            .await?;
+        if status.health.instance_id != found.instance_id
+            || status.health.version != health.version
+            || status.health.api_version != health.api_version
         {
             return Err(instance_changed());
         }
@@ -215,12 +223,18 @@ pub async fn stop_for_switch(
     if discovery.api_version == LEGACY_STOP_COMPAT_VERSION {
         return stop_for_upgrade(data_dir, Some(request)).await;
     }
-    let (client, health) = ServiceClient::discover_with_health(data_dir).await?;
+    if !matches!(
+        discovery.api_version,
+        SERVICE_COMPAT_VERSION | PREVIOUS_SERVICE_COMPAT_VERSION
+    ) {
+        return Err(incompatible_service());
+    }
+    let client = ServiceClient::new(data_dir, discovery.clone())?;
+    let health = client.verify_discovery(&discovery).await?;
     if health.instance_id != request.instance_id || same_version(&health) {
         return Err(instance_changed());
     }
-    client.stop_service(request).await?;
-    wait_for_service_stop(data_dir, &request.instance_id).await
+    stop_discovered_service(&client, &discovery, request).await
 }
 
 async fn stop_for_upgrade(
@@ -228,7 +242,10 @@ async fn stop_for_upgrade(
     confirmed: Option<&StopServiceRequest>,
 ) -> Result<(), ApiError> {
     let discovery = ServiceClient::read_local_discovery(data_dir).await?;
-    if discovery.api_version != LEGACY_STOP_COMPAT_VERSION {
+    if !matches!(
+        discovery.api_version,
+        LEGACY_STOP_COMPAT_VERSION | PREVIOUS_SERVICE_COMPAT_VERSION
+    ) {
         return Err(incompatible_service());
     }
     let client = ServiceClient::new(data_dir, discovery.clone())?;
@@ -245,15 +262,23 @@ async fn stop_for_upgrade(
         instance_id: health.instance_id.clone(),
         active_task_ids: Vec::new(),
     };
+    stop_discovered_service(&client, &discovery, &request).await
+}
+
+async fn stop_discovered_service(
+    client: &ServiceClient,
+    discovery: &Discovery,
+    request: &StopServiceRequest,
+) -> Result<(), ApiError> {
     client
         .send::<serde_json::Value>(
             client
-                .authenticated_request(&discovery, reqwest::Method::POST, "/service/stop")
-                .json(&request),
+                .authenticated_request(discovery, reqwest::Method::POST, "/service/stop")
+                .json(request),
             None,
         )
         .await?;
-    wait_for_service_stop(data_dir, &health.instance_id).await
+    wait_for_service_stop(&client.data_dir, &request.instance_id).await
 }
 
 pub async fn stop_desktop_service_for_update(
@@ -584,14 +609,14 @@ impl ServiceClient {
         self.request(reqwest::Method::PUT, "/settings", Some(settings))
             .await
     }
-    pub async fn agents(&self) -> Result<Vec<CliStatus>, ApiError> {
-        self.get("/agents").await
+    pub async fn clis(&self) -> Result<Vec<CliStatus>, ApiError> {
+        self.get("/clis").await
     }
     pub async fn discover_executables(
         &self,
         request: &DiscoverExecutablesRequest,
     ) -> Result<ExecutableCandidates, ApiError> {
-        self.post_with_timeout("/agents/executables", request, Duration::from_secs(150))
+        self.post_with_timeout("/clis/executables", request, Duration::from_secs(150))
             .await
     }
     async fn post_with_timeout<T: DeserializeOwned, B: Serialize>(
@@ -622,16 +647,16 @@ impl ServiceClient {
     pub async fn current_connections(&self) -> Result<Vec<McpClientStatus>, ApiError> {
         self.get("/connections?refresh=false").await
     }
-    pub async fn discover_agent_models(
+    pub async fn discover_cli_models(
         &self,
         request: &DiscoverCliModelsRequest,
     ) -> Result<CliModelCatalog, ApiError> {
-        self.request(reqwest::Method::POST, "/agents/models", Some(request))
+        self.request(reqwest::Method::POST, "/clis/models", Some(request))
             .await
     }
     pub async fn cli_login(&self, request: &CliLoginRequest) -> Result<CliLoginResult, ApiError> {
         let request = self
-            .post_request("/agents/login", request, Duration::from_secs(360))
+            .post_request("/clis/login", request, Duration::from_secs(360))
             .await?;
         self.send(
             request,
@@ -646,10 +671,10 @@ impl ServiceClient {
         &self,
         request: &CliAccountRequest,
     ) -> Result<Option<String>, ApiError> {
-        self.cli_account_request("/agents/account", request).await
+        self.cli_account_request("/clis/account", request).await
     }
     pub async fn cli_logout(&self, request: &CliAccountRequest) -> Result<(), ApiError> {
-        self.cli_account_request("/agents/logout", request).await
+        self.cli_account_request("/clis/logout", request).await
     }
     async fn cli_account_request<T: serde::de::DeserializeOwned>(
         &self,
@@ -668,20 +693,20 @@ impl ServiceClient {
         )
         .await
     }
-    pub async fn agent_models(
+    pub async fn cli_models(
         &self,
         request: &CliModelsRequest,
     ) -> Result<CliModelCatalog, ApiError> {
-        let agent = self
+        let cli = self
             .settings()
             .await?
-            .agents
+            .clis
             .into_iter()
-            .find(|agent| agent.id == request.cli_id)
-            .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is not configured"))?;
-        self.discover_agent_models(&DiscoverCliModelsRequest {
-            cli_id: agent.id,
-            executable: agent.executable,
+            .find(|cli| cli.id == request.cli_id)
+            .ok_or_else(|| ApiError::new("cli_unavailable", "This CLI is not configured"))?;
+        self.discover_cli_models(&DiscoverCliModelsRequest {
+            cli_id: cli.id,
+            executable: cli.executable,
             refresh: request.refresh,
         })
         .await

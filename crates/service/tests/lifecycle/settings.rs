@@ -30,7 +30,7 @@ async fn stale_settings_save_preserves_newer_workspace_restrictions() {
 }
 
 #[tokio::test]
-async fn authentication_workspace_and_disabled_agent_are_enforced() {
+async fn authentication_workspace_and_disabled_cli_are_enforced() {
     let harness = Harness::new().await;
     let discovery: Discovery = serde_json::from_slice(
         &std::fs::read(harness.dir.path().join("data/runtime.json")).unwrap(),
@@ -108,7 +108,7 @@ async fn authentication_workspace_and_disabled_agent_are_enforced() {
         );
     }
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].enabled = false;
+    settings.clis[0].enabled = false;
     harness.client.save_settings(&settings).await.unwrap();
     assert_eq!(
         harness
@@ -117,7 +117,7 @@ async fn authentication_workspace_and_disabled_agent_are_enforced() {
             .await
             .unwrap_err()
             .code,
-        "agent_unavailable"
+        "cli_unavailable"
     );
     harness.close().await;
 }
@@ -204,30 +204,24 @@ async fn missing_codex_writable_roots_do_not_prevent_disabling_write_access() {
     let mut settings = harness.client.settings().await.unwrap();
     let cache = harness.dir.path().join("cache");
     std::fs::create_dir(&cache).unwrap();
-    settings.agents[0].permission = PermissionMode::AllowEdits;
-    settings.agents[0].codex_sandbox.writable_roots = vec![cache.to_str().unwrap().into()];
+    settings.clis[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].codex_sandbox.writable_roots = vec![cache.to_str().unwrap().into()];
     let mut saved = harness.client.save_settings(&settings).await.unwrap();
     std::fs::remove_dir(cache).unwrap();
 
     settings = saved.clone();
-    settings.agents[0].permission = PermissionMode::ReadOnly;
+    settings.clis[0].permission = PermissionMode::ReadOnly;
     settings.max_concurrent_tasks = 1;
     let read_only = harness.client.save_settings(&settings).await.unwrap();
-    assert_eq!(read_only.agents[0].permission, PermissionMode::ReadOnly);
+    assert_eq!(read_only.clis[0].permission, PermissionMode::ReadOnly);
     assert_eq!(read_only.max_concurrent_tasks, 1);
-    assert_eq!(
-        read_only.agents[0].codex_sandbox,
-        saved.agents[0].codex_sandbox
-    );
+    assert_eq!(read_only.clis[0].codex_sandbox, saved.clis[0].codex_sandbox);
 
     settings = read_only.clone();
-    settings.agents[0].enabled = false;
+    settings.clis[0].enabled = false;
     let disabled = harness.client.save_settings(&settings).await.unwrap();
-    assert!(!disabled.agents[0].enabled);
-    assert_eq!(
-        disabled.agents[0].codex_sandbox,
-        saved.agents[0].codex_sandbox
-    );
+    assert!(!disabled.clis[0].enabled);
+    assert_eq!(disabled.clis[0].codex_sandbox, saved.clis[0].codex_sandbox);
 
     saved.revision = disabled.revision;
     assert_eq!(
@@ -247,8 +241,8 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    settings.agents[0].permission = PermissionMode::AllowEdits;
-    settings.agents[0].codex_sandbox = CodexSandboxConfig {
+    settings.clis[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].codex_sandbox = CodexSandboxConfig {
         network_access: true,
         writable_roots: vec![
             format!(" {} ", cache.display()),
@@ -256,14 +250,14 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         ],
     };
     let mut saved = harness.client.save_settings(&settings).await.unwrap();
-    assert!(saved.agents[0].codex_sandbox.network_access);
+    assert!(saved.clis[0].codex_sandbox.network_access);
     assert_eq!(
-        saved.agents[0].codex_sandbox.writable_roots.as_slice(),
+        saved.clis[0].codex_sandbox.writable_roots.as_slice(),
         std::slice::from_ref(&canonical_cache)
     );
     assert_eq!(
-        harness.client.settings().await.unwrap().agents[0].codex_sandbox,
-        saved.agents[0].codex_sandbox
+        harness.client.settings().await.unwrap().clis[0].codex_sandbox,
+        saved.clis[0].codex_sandbox
     );
     for root in [
         "relative".to_owned(),
@@ -272,7 +266,7 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
     ] {
         std::fs::write(cache.join("file"), b"fixture").unwrap();
         let mut invalid = saved.clone();
-        invalid.agents[0].codex_sandbox.writable_roots = vec![root];
+        invalid.clis[0].codex_sandbox.writable_roots = vec![root];
         assert_eq!(
             harness
                 .client
@@ -284,7 +278,7 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         );
     }
     let mut invalid = saved.clone();
-    invalid.agents[1].codex_sandbox.network_access = true;
+    invalid.clis[1].codex_sandbox.network_access = true;
     assert_eq!(
         harness
             .client
@@ -382,7 +376,7 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         .await
         .unwrap();
     assert_eq!(queued.state, TaskState::Queued);
-    limited.agents[0].codex_sandbox = CodexSandboxConfig::default();
+    limited.clis[0].codex_sandbox = CodexSandboxConfig::default();
     assert_eq!(
         queued
             .permission_context
@@ -437,8 +431,8 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
     let server = tokio::spawn(pivor_service::serve(data.clone()));
     let client = connect(&data).await;
     assert_eq!(
-        client.settings().await.unwrap().agents[0].codex_sandbox,
-        saved.agents[0].codex_sandbox
+        client.settings().await.unwrap().clis[0].codex_sandbox,
+        saved.clis[0].codex_sandbox
     );
     let harness = Harness {
         client,
@@ -452,7 +446,7 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
 async fn single_task_permission_allows_downgrade_and_rejects_escalation() {
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].permission = PermissionMode::ReadOnly;
+    settings.clis[0].permission = PermissionMode::ReadOnly;
     settings = harness.client.save_settings(&settings).await.unwrap();
 
     let mut escalated = harness.request("hello");
@@ -460,7 +454,7 @@ async fn single_task_permission_allows_downgrade_and_rejects_escalation() {
     let error = harness.client.start(&escalated).await.unwrap_err();
     assert_eq!(error.code, "permission_escalation_denied");
 
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     settings.max_concurrent_tasks = 2;
     harness.client.save_settings(&settings).await.unwrap();
 

@@ -3,9 +3,9 @@ use super::*;
 async fn setup(cli: CliId) -> Harness {
     let h = Harness::new().await;
     let mut settings = h.client.settings().await.unwrap();
-    let agent = settings.agents.iter_mut().find(|a| a.id == cli).unwrap();
-    agent.interactive_approval = true;
-    agent.permission = PermissionMode::AllowEdits;
+    let cli = settings.clis.iter_mut().find(|a| a.id == cli).unwrap();
+    cli.interactive_approval = true;
+    cli.permission = PermissionMode::AllowEdits;
     h.client.save_settings(&settings).await.unwrap();
     h
 }
@@ -345,15 +345,15 @@ async fn codex_passes_the_output_schema_through_an_interactive_turn() {
 #[tokio::test]
 async fn antigravity_interactive_mode_rejects_output_schema_before_dispatch() {
     let h = setup(CliId::Antigravity).await;
-    let agent = h
+    let cli = h
         .client
-        .agents()
+        .clis()
         .await
         .unwrap()
         .into_iter()
         .find(|a| a.config.id == CliId::Antigravity)
         .unwrap();
-    assert!(!agent.capabilities.output_schema);
+    assert!(!cli.capabilities.output_schema);
     let error = h
         .client
         .start(&StartTaskRequest {
@@ -369,16 +369,16 @@ async fn antigravity_interactive_mode_rejects_output_schema_before_dispatch() {
 }
 
 #[tokio::test]
-async fn approval_is_opt_in_and_unsupported_agents_cannot_enable_it() {
+async fn approval_is_opt_in_and_unsupported_clis_cannot_enable_it() {
     let h = Harness::new().await;
-    for status in h.client.agents().await.unwrap() {
+    for status in h.client.clis().await.unwrap() {
         assert!(!status.config.interactive_approval);
         let supported = matches!(status.config.id, CliId::Codex | CliId::Antigravity);
         assert_eq!(status.capabilities.interactive_approval, supported);
         if !supported {
             let mut settings = h.client.settings().await.unwrap();
             settings
-                .agents
+                .clis
                 .iter_mut()
                 .find(|a| a.id == status.config.id)
                 .unwrap()

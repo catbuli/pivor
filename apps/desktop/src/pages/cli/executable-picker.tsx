@@ -36,10 +36,11 @@ import { Input } from '@/ui/components/input'
 import { SettingRow } from '@/components/shared/setting-row'
 import { StatusBadge } from '@/ui/components/status-badge'
 
-type AgentExecutablePickerProps = {
+type CliExecutablePickerProps = {
   cliId: CliId
   executable: string
   resolvedPath?: string | null
+  bundledApp?: string | null
   issue?: ReactNode
   disabled: boolean
   onEnvironmentChanged: () => Promise<void>
@@ -77,11 +78,12 @@ export function ExecutablePicker({
   cliId,
   executable,
   resolvedPath,
+  bundledApp,
   issue,
   disabled,
   onEnvironmentChanged,
   onSelect,
-}: AgentExecutablePickerProps) {
+}: CliExecutablePickerProps) {
   const { t } = useI18n()
   const notify = useToast()
   const defaultExecutable = cliDefaultExecutables[cliId]
@@ -215,13 +217,16 @@ export function ExecutablePicker({
   return (
     <Dialog.Root open={open} onOpenChange={changeOpen}>
       <SettingRow
-        title={t('agent.path')}
+        title={t('cli.path')}
         description={
           <div className="space-y-1">
             <p className="flex flex-wrap items-baseline gap-x-2 select-text">
               <span>{executableMode(cliId, executable)}</span>
               <code className="min-w-0">{resolvedPath || executable}</code>
             </p>
+            {bundledApp && (
+              <p>{t('executables.usingBundledApp', { app: bundledApp })}</p>
+            )}
             {issue}
           </div>
         }
@@ -238,7 +243,7 @@ export function ExecutablePicker({
         </Dialog.Trigger>
       </SettingRow>
       <ContentDialog
-        title={t('executables.title', { agent: cliNames[cliId] })}
+        title={t('executables.title', { cli: cliNames[cliId] })}
         description={t(
           isPinnedExecutable(executable)
             ? 'executables.pinnedHint'
@@ -296,7 +301,7 @@ export function ExecutablePicker({
             ref={options}
             value={selectedValue}
             disabled={disabled || validating || scan.loading}
-            aria-label={t('executables.title', { agent: cliNames[cliId] })}
+            aria-label={t('executables.title', { cli: cliNames[cliId] })}
             aria-busy={scan.loading || validating}
             className="space-y-2"
             onValueChange={(value) => {
@@ -354,7 +359,7 @@ export function ExecutablePicker({
                           aria-hidden="true"
                           className="size-3 spin"
                         />
-                        {t('agent.versionChecking')}
+                        {t('cli.versionChecking')}
                       </span>
                     )}
                     {candidate.startup_timeout_secs != null && (
@@ -541,7 +546,7 @@ export function ExecutablePicker({
             onClick={() => void confirm()}
           >
             {validating && <LoaderCircle aria-hidden="true" className="spin" />}
-            {t(validating ? 'agent.versionChecking' : 'executables.confirm')}
+            {t(validating ? 'cli.versionChecking' : 'executables.confirm')}
           </Button>
         </div>
       </ContentDialog>

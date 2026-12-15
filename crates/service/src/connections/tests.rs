@@ -9,8 +9,8 @@ fn setup() -> (tempfile::TempDir, Connections, Settings) {
     let connections =
         Connections::new(dir.path().join("data with spaces"), Arc::new(environment)).unwrap();
     let mut settings = Settings::default();
-    for agent in &mut settings.agents {
-        agent.executable = connections.executable.to_string_lossy().into_owned();
+    for cli in &mut settings.clis {
+        cli.executable = connections.executable.to_string_lossy().into_owned();
     }
     (dir, connections, settings)
 }
@@ -60,7 +60,7 @@ fn changing_service_executable_preserves_mcp_files_until_explicit_replacement() 
     let (_dir, mut connections, settings) = setup();
     let original = connections.executable.clone();
     let other = connections.home.join("other path").join("pivor");
-    for config in &settings.agents {
+    for config in &settings.clis {
         let id = config.id;
         connections.executable = original.clone();
         let installed = connections
@@ -103,7 +103,7 @@ fn changing_service_executable_preserves_mcp_files_until_explicit_replacement() 
 #[test]
 fn reports_mcp_check_states_for_every_platform() {
     let (_dir, connections, settings) = setup();
-    for config in &settings.agents {
+    for config in &settings.clis {
         let id = config.id;
         let path = connections.path(id);
         let missing = connections.inspect(config);
@@ -154,7 +154,7 @@ fn reports_mcp_check_states_for_every_platform() {
 #[test]
 fn keeps_checklist_serialization_compatible_with_existing_statuses() {
     let (_dir, connections, settings) = setup();
-    let status = connections.inspect(&settings.agents[0]);
+    let status = connections.inspect(&settings.clis[0]);
     let mut serialized = serde_json::to_value(status).unwrap();
     assert_eq!(serialized["items"][0]["state"], "missing");
     serialized.as_object_mut().unwrap().remove("items");
@@ -175,7 +175,7 @@ fn keeps_checklist_serialization_compatible_with_existing_statuses() {
 fn claude_code_installation_preserves_settings_and_leaves_chat_configuration_untouched() {
     let (_dir, connections, settings) = setup();
     let id = CliId::Claude;
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let code_path = connections.home.join(".claude.json");
     let chat_path = connections
         .home
@@ -263,7 +263,7 @@ fn claude_code_installation_preserves_settings_and_leaves_chat_configuration_unt
 fn reports_shared_zcode_pivor_as_pending_native_installation() {
     let (_dir, connections, settings) = setup();
     let id = CliId::Zcode;
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let shared = connections.home.join(".agents/mcp.json");
     let original = json!({
         "mcpServers": {
@@ -302,7 +302,7 @@ fn reports_shared_zcode_pivor_as_pending_native_installation() {
 fn reports_each_antigravity_asset_independently() {
     let (_dir, connections, settings) = setup();
     let config = settings
-        .agents
+        .clis
         .iter()
         .find(|config| config.id == CliId::Antigravity)
         .unwrap();
@@ -345,7 +345,7 @@ fn reports_each_antigravity_asset_independently() {
 fn reports_invalid_plugin_files_without_hiding_other_checks() {
     let (_dir, connections, settings) = setup();
     let config = settings
-        .agents
+        .clis
         .iter()
         .find(|config| config.id == CliId::Antigravity)
         .unwrap();
@@ -393,7 +393,7 @@ fn reports_invalid_plugin_files_without_hiding_other_checks() {
 fn installs_the_deepseek_skill_with_the_web_profile_patch() {
     let (_dir, connections, settings) = setup();
     let id = CliId::Deepseek;
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let skill = connections.home.join(".dsh/skills/pivor/SKILL.md");
     let missing = connections.inspect(config);
     assert_eq!(missing.items.len(), 2);
@@ -441,7 +441,7 @@ fn installs_the_deepseek_skill_with_the_web_profile_patch() {
 fn installs_and_updates_the_zcode_skill_alongside_the_shared_config() {
     let (_dir, connections, settings) = setup();
     let id = CliId::Zcode;
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let path = connections.path(id);
     let original = r#"{"theme":"dark"}"#;
     put(&path, original);
@@ -529,7 +529,7 @@ fn installs_and_verifies_hermes_config_and_skill() {
     let id = CliId::Hermes;
     let path = connections.path(id);
     let skill = connections.home.join(".hermes/skills/pivor/SKILL.md");
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let missing = connections.inspect(config);
     assert_eq!(path, connections.home.join(".hermes/config.yaml"));
     let item = check_item(&missing, "plugin_skill");
@@ -598,7 +598,7 @@ fn repairs_hermes_skill_with_revision_check_and_backup() {
             .unwrap()
             .0;
     std::fs::write(&path, &original).unwrap();
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let missing = connections.inspect(config);
     assert_eq!(missing.state, "installed");
     assert!(!missing.tracks_client);
@@ -671,7 +671,7 @@ fn repairs_hermes_skill_with_revision_check_and_backup() {
 fn installs_and_updates_the_codex_skill_without_rewriting_matching_mcp() {
     let (_dir, connections, settings) = setup();
     let id = CliId::Codex;
-    let config = settings.agents.iter().find(|agent| agent.id == id).unwrap();
+    let config = settings.clis.iter().find(|cli| cli.id == id).unwrap();
     let path = connections.path(id);
     let original = adapters::merge_mcp_config(
         id,
@@ -749,18 +749,18 @@ async fn scan_and_execution_agree_when_an_explicit_path_is_missing() {
     connections.environment = Arc::new(ExecutableEnvironment::from_paths([connections
         .home
         .clone()]));
-    let agent = settings
-        .agents
+    let cli = settings
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Codex)
+        .find(|cli| cli.id == CliId::Codex)
         .unwrap();
-    agent.executable = connections
+    cli.executable = connections
         .home
         .join("removed/codex")
         .to_string_lossy()
         .into_owned();
     let availability = crate::clis::inspect_cli_availability(
-        agent.clone(),
+        cli.clone(),
         &connections.environment,
         Default::default(),
     )
@@ -966,9 +966,9 @@ fn carries_zcode_shared_servers_forward_without_modifying_the_shared_file() {
     let original = r#"{"mcpServers":{"shared":{"command":"keep"}}}"#;
     put(&shared, original);
     let zcode = settings
-        .agents
+        .clis
         .iter()
-        .find(|agent| agent.id == CliId::Zcode)
+        .find(|cli| cli.id == CliId::Zcode)
         .unwrap();
     let status = connections.inspect(zcode);
     let item = check_item(&status, "mcp_config");
@@ -1156,11 +1156,11 @@ fn antigravity_installs_plugin_bundle_syncs_assets_and_cleans_legacy_globals() {
     assert!(skill.contains("permission"));
     assert!(!skill.contains("{{SKILL_VERSION}}"));
 
-    let legacy_agent = plugin_dir.join("agents/pivor.md");
-    put(&legacy_agent, "legacy subagent");
+    let legacy_subagent = plugin_dir.join("agents/pivor.md");
+    put(&legacy_subagent, "legacy subagent");
     let with_obsolete = connections.inspect(
         settings
-            .agents
+            .clis
             .iter()
             .find(|item| item.id == CliId::Antigravity)
             .unwrap(),
@@ -1178,7 +1178,7 @@ fn antigravity_installs_plugin_bundle_syncs_assets_and_cleans_legacy_globals() {
         )
         .unwrap();
     assert!(cleaned.changed);
-    assert!(!legacy_agent.exists());
+    assert!(!legacy_subagent.exists());
     assert!(!plugin_dir.join("agents").exists());
     assert_eq!(cleaned.client.items.len(), 4);
     assert!(cleaned.client.tracks_client);

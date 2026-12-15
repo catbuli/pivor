@@ -147,7 +147,7 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
         .unwrap()
         .execute(
             "INSERT INTO settings (id,data) VALUES (1,?1)",
-            [serde_json::json!({ "agents": storage_secret }).to_string()],
+            [serde_json::json!({ "clis": storage_secret }).to_string()],
         )
         .unwrap();
     let response = call(router, request("/api/v1/settings", true, false)).await;
@@ -233,9 +233,9 @@ exit 1
     );
     let mut settings = Settings::default();
     settings
-        .agents
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Codex)
+        .find(|cli| cli.id == CliId::Codex)
         .unwrap()
         .executable = executable.to_string_lossy().into();
     manager

@@ -314,8 +314,8 @@ impl PivorMcp {
     )]
     async fn cli_list(&self) -> Result<CallToolResult, McpError> {
         result(match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.agents()).await,
-            Backend::Remote(client) => client.agents().await,
+            Backend::Local(manager) => manager.with_service_log(manager.clis()).await,
+            Backend::Remote(client) => client.clis().await,
         })
     }
 
@@ -332,12 +332,8 @@ impl PivorMcp {
         Parameters(request): Parameters<CliModelsRequest>,
     ) -> Result<CallToolResult, McpError> {
         result(match &self.backend {
-            Backend::Local(manager) => {
-                manager
-                    .with_service_log(manager.agent_models(request))
-                    .await
-            }
-            Backend::Remote(client) => client.agent_models(&request).await,
+            Backend::Local(manager) => manager.with_service_log(manager.cli_models(request)).await,
+            Backend::Remote(client) => client.cli_models(&request).await,
         })
     }
 

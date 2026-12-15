@@ -140,11 +140,11 @@ async fn probe(server: &Value, timeout: Duration) -> Result<(), String> {
                 .call_tool(CallToolRequestParams::new("cli_list"))
                 .await
                 .map_err(|error| format!("cli_list query failed: {error}"))?;
-            let agents = queried
+            let clis = queried
                 .structured_content
                 .clone()
                 .and_then(|value| serde_json::from_value::<Vec<CliStatus>>(value).ok());
-            let agents = agents.or_else(|| {
+            let clis = clis.or_else(|| {
                 queried.content.iter().find_map(|content| {
                     content
                         .as_text()
@@ -152,10 +152,10 @@ async fn probe(server: &Value, timeout: Duration) -> Result<(), String> {
                 })
             });
             if queried.is_error == Some(true)
-                || agents.as_ref().is_none_or(|agents| {
-                    agents.len() != CliId::ALL.len()
+                || clis.as_ref().is_none_or(|clis| {
+                    clis.len() != CliId::ALL.len()
                         || CliId::ALL.iter().any(|id| {
-                            agents.iter().filter(|agent| agent.config.id == *id).count() != 1
+                            clis.iter().filter(|cli| cli.config.id == *id).count() != 1
                         })
                 })
             {

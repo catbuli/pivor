@@ -159,14 +159,14 @@ async fn http_mcp_lists_tools_and_dispatches_into_same_store() {
             .len(),
         2
     );
-    let agents = service
+    let clis = service
         .call_tool(CallToolRequestParams::new("cli_list"))
         .await
         .unwrap();
-    let agents: Vec<CliStatus> =
-        serde_json::from_str(&agents.content[0].as_text().unwrap().text).unwrap();
+    let clis: Vec<CliStatus> =
+        serde_json::from_str(&clis.content[0].as_text().unwrap().text).unwrap();
     assert!(
-        agents[0]
+        clis[0]
             .capabilities
             .reasoning_efforts
             .contains(&"high".to_owned())

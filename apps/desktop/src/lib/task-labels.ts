@@ -26,7 +26,7 @@ export function taskStateName(state: TaskState) {
 export function taskPermission(permission?: PermissionMode) {
   if (!permission) return translate('round.notRecorded')
   return translate(
-    permission === 'read_only' ? 'agent.readOnly' : 'agent.allowEdits',
+    permission === 'read_only' ? 'cli.readOnly' : 'cli.allowEdits',
   )
 }
 

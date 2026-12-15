@@ -117,8 +117,8 @@ async fn inline_stdio_records_the_installed_source_once_and_refreshes_on_reconne
     let mut server = start_service(&data).await;
     let client = ServiceClient::discover(&data).await.unwrap();
     let mut settings = Settings::default();
-    for agent in &mut settings.agents {
-        agent.executable = env!("CARGO_BIN_EXE_pivor").into();
+    for cli in &mut settings.clis {
+        cli.executable = env!("CARGO_BIN_EXE_pivor").into();
     }
     client.save_settings(&settings).await.unwrap();
     let codex = client
@@ -316,10 +316,10 @@ async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
         .await
         .unwrap();
     assert_ne!(result.is_error, Some(true));
-    let agents: Vec<pivor_core::CliStatus> =
+    let clis: Vec<pivor_core::CliStatus> =
         serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
-    assert!(agents[0].capabilities.reasoning_override);
-    assert!(agents[0].capabilities.reasoning_efforts.is_empty());
+    assert!(clis[0].capabilities.reasoning_override);
+    assert!(clis[0].capabilities.reasoning_efforts.is_empty());
     let sessions = service
         .call_tool(CallToolRequestParams::new("session_list").with_arguments(Default::default()))
         .await
@@ -367,7 +367,7 @@ async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
     let listed: pivor_core::SessionList = serde_json::from_slice(&listed.stdout).unwrap();
     assert!(listed.sessions.is_empty());
     assert_eq!(
-        client.agents().await.unwrap().len(),
+        client.clis().await.unwrap().len(),
         pivor_core::CliId::ALL.len()
     );
     client.shutdown().await.unwrap();
@@ -500,7 +500,7 @@ printf '%s\n' '{"type":"turn.completed"}'
 
     let client = ServiceClient::discover(&data).await.unwrap();
     let mut settings = client.settings().await.unwrap();
-    settings.agents[0].executable = fixture.to_string_lossy().into_owned();
+    settings.clis[0].executable = fixture.to_string_lossy().into_owned();
     client.save_settings(&settings).await.unwrap();
     let request: StartTaskRequest = serde_json::from_value(json!({
         "cli_id": CliId::Codex, "cwd": workspace, "prompt":"stdio progress"

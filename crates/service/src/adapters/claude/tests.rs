@@ -1,11 +1,12 @@
 use super::*;
+use bundled::bundled_executable_candidates;
 
 #[test]
 fn configures_permissions_overrides_schema_and_exact_resume() {
     let mut config = pivor_core::Settings::default()
-        .agents
+        .clis
         .into_iter()
-        .find(|agent| agent.id == CliId::Claude)
+        .find(|cli| cli.id == CliId::Claude)
         .unwrap();
     assert!(config.enabled);
     assert_eq!(config.executable, "claude");

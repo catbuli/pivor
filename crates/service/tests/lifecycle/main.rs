@@ -39,9 +39,9 @@ impl Harness {
             workspaces: vec![workspace.to_string_lossy().into_owned()],
             ..Default::default()
         };
-        for agent in &mut settings.agents {
-            agent.executable = env!("CARGO_BIN_EXE_pivor-test-agent").into();
-            agent.enabled = true;
+        for cli in &mut settings.clis {
+            cli.executable = env!("CARGO_BIN_EXE_pivor-test-agent").into();
+            cli.enabled = true;
         }
         client.save_settings(&settings).await.unwrap();
         Self {

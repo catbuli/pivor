@@ -21,14 +21,14 @@ async fn file_references_reach_all_adapters_and_are_persisted_per_turn() {
     std::fs::create_dir(harness.workspace.join("notes")).unwrap();
     let fixture = harness.workspace.join(&reference);
     std::fs::write(&fixture, "file contents").unwrap();
-    for agent in CliId::ALL {
+    for cli in CliId::ALL {
         let mut request = harness.request("Summarize the notes");
-        request.cli_id = agent;
+        request.cli_id = cli;
         request.files = Some(vec![
             fixture.to_string_lossy().into_owned(),
             "./notes/notes with spaces.txt".into(),
         ]);
-        request.idempotency_key = Some(format!("start-files-{agent:?}"));
+        request.idempotency_key = Some(format!("start-files-{cli:?}"));
         let started = harness.client.start(&request).await.unwrap();
         let task = harness.finished(&started.id).await;
         assert_eq!(task.state, TaskState::Succeeded, "{:?}", task.error);
@@ -56,7 +56,7 @@ async fn file_references_reach_all_adapters_and_are_persisted_per_turn() {
 
         let mut resume = harness.continuation(&task.id, "Read the same file");
         resume.files = Some(vec![reference.clone()]);
-        resume.idempotency_key = Some(format!("resume-files-{agent:?}"));
+        resume.idempotency_key = Some(format!("resume-files-{cli:?}"));
         let next = harness.client.resume(&resume).await.unwrap();
         let finished = harness.finished(&next.id).await;
         assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
@@ -290,11 +290,11 @@ async fn claude_passes_inline_schema_overrides_and_resumes_without_temporary_fil
     let harness = Harness::new().await;
     let status = harness
         .client
-        .agents()
+        .clis()
         .await
         .unwrap()
         .into_iter()
-        .find(|agent| agent.config.id == CliId::Claude)
+        .find(|cli| cli.config.id == CliId::Claude)
         .unwrap();
     assert!(status.available);
     assert!(status.capabilities.output_schema);
@@ -303,7 +303,7 @@ async fn claude_passes_inline_schema_overrides_and_resumes_without_temporary_fil
     assert!(status.capabilities.reasoning_override);
     let catalog = harness
         .client
-        .agent_models(&CliModelsRequest {
+        .cli_models(&CliModelsRequest {
             cli_id: CliId::Claude,
             refresh: true,
         })
@@ -316,9 +316,9 @@ async fn claude_passes_inline_schema_overrides_and_resumes_without_temporary_fil
     );
     let mut settings = harness.client.settings().await.unwrap();
     let config = settings
-        .agents
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Claude)
+        .find(|cli| cli.id == CliId::Claude)
         .unwrap();
     config.permission = PermissionMode::AllowEdits;
     config.model = Some("opus".into());
@@ -497,25 +497,25 @@ async fn antigravity_uses_the_native_schema_for_each_requested_turn() {
 async fn cli_without_json_schema_rejects_schema_before_start_and_resume() {
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
-    let agents = [
+    let clis = [
         (CliId::Claude, "claude-no-schema"),
         (CliId::Antigravity, "agy-no-schema"),
     ];
-    for (id, name) in agents {
+    for (id, name) in clis {
         let fixture = harness
             .dir
             .path()
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         std::fs::copy(env!("CARGO_BIN_EXE_pivor-test-agent"), &fixture).unwrap();
         settings
-            .agents
+            .clis
             .iter_mut()
-            .find(|agent| agent.id == id)
+            .find(|cli| cli.id == id)
             .unwrap()
             .executable = fixture.to_string_lossy().into_owned();
     }
     harness.client.save_settings(&settings).await.unwrap();
-    for (index, (id, _)) in agents.into_iter().enumerate() {
+    for (index, (id, _)) in clis.into_iter().enumerate() {
         let mut request = harness.request("ready");
         request.cli_id = id;
         request.output_schema = Some(json!({"type":"object"}));
@@ -545,7 +545,7 @@ async fn cli_without_json_schema_rejects_schema_before_start_and_resume() {
 async fn output_schema_rejects_unsupported_adapters_and_codex_subcommands_before_enqueue() {
     let harness = Harness::new().await;
     let schema = json!({"type":"object"});
-    for status in harness.client.agents().await.unwrap() {
+    for status in harness.client.clis().await.unwrap() {
         let id = status.config.id;
         let supported = matches!(id, CliId::Codex | CliId::Antigravity | CliId::Claude);
         assert_eq!(status.capabilities.output_schema, supported);
@@ -593,7 +593,7 @@ async fn output_schema_rejects_unsupported_adapters_and_codex_subcommands_before
             .path()
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         std::fs::copy(env!("CARGO_BIN_EXE_pivor-test-agent"), &fixture).unwrap();
-        settings.agents[0].executable = fixture.to_string_lossy().into_owned();
+        settings.clis[0].executable = fixture.to_string_lossy().into_owned();
         settings = harness.client.save_settings(&settings).await.unwrap();
         request.output_schema = Some(schema.clone());
         if name == "codex-no-schema" {

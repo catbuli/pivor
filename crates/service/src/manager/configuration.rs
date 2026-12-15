@@ -34,10 +34,10 @@ impl TaskManager {
         Ok(settings)
     }
 
-    pub async fn agents(&self) -> Result<Vec<CliStatus>, ApiError> {
+    pub async fn clis(&self) -> Result<Vec<CliStatus>, ApiError> {
         let environment = self.executable_environment(false).await;
         let mut checks = tokio::task::JoinSet::new();
-        for (index, config) in self.settings().await?.agents.into_iter().enumerate() {
+        for (index, config) in self.settings().await?.clis.into_iter().enumerate() {
             let environment = environment.clone();
             let stopping = self.0.stopping.clone();
             checks.spawn(async move {
@@ -82,7 +82,7 @@ impl TaskManager {
         }
     }
 
-    pub async fn discover_agent_models(
+    pub async fn discover_cli_models(
         &self,
         request: DiscoverCliModelsRequest,
     ) -> Result<CliModelCatalog, ApiError> {
@@ -99,20 +99,17 @@ impl TaskManager {
             .await
     }
 
-    pub async fn agent_models(
-        &self,
-        request: CliModelsRequest,
-    ) -> Result<CliModelCatalog, ApiError> {
-        let agent = self
+    pub async fn cli_models(&self, request: CliModelsRequest) -> Result<CliModelCatalog, ApiError> {
+        let cli = self
             .settings()
             .await?
-            .agents
+            .clis
             .into_iter()
-            .find(|agent| agent.id == request.cli_id)
-            .ok_or_else(|| ApiError::new("agent_unavailable", "This Agent is not configured"))?;
-        self.discover_agent_models(DiscoverCliModelsRequest {
+            .find(|cli| cli.id == request.cli_id)
+            .ok_or_else(|| ApiError::new("cli_unavailable", "This CLI is not configured"))?;
+        self.discover_cli_models(DiscoverCliModelsRequest {
             cli_id: request.cli_id,
-            executable: agent.executable,
+            executable: cli.executable,
             refresh: request.refresh,
         })
         .await
@@ -173,38 +170,33 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
             "Concurrent tasks must be set to 1 to 8 and history retention to 1 to 3650 days",
         ));
     }
-    if settings.agents.len() != CliId::ALL.len()
-        || CliId::ALL.iter().any(|id| {
-            settings
-                .agents
-                .iter()
-                .filter(|agent| agent.id == *id)
-                .count()
-                != 1
-        })
+    if settings.clis.len() != CliId::ALL.len()
+        || CliId::ALL
+            .iter()
+            .any(|id| settings.clis.iter().filter(|cli| cli.id == *id).count() != 1)
     {
         return Err(ApiError::new(
             "invalid_settings",
             "Configure Codex, Antigravity, ZCode, DeepSeek Harness, Hermes, and Claude Code exactly once each",
         ));
     }
-    for agent in &mut settings.agents {
-        if agent.interactive_approval && !crate::adapters::supports_approval(agent.id) {
+    for cli in &mut settings.clis {
+        if cli.interactive_approval && !crate::adapters::supports_approval(cli.id) {
             return Err(ApiError::new(
                 "unsupported_capability",
                 "This CLI does not support interactive approval",
             ));
         }
-        agent.model = trim_override(agent.model.take());
-        agent.reasoning_effort = trim_override(agent.reasoning_effort.take());
-        if agent.id != CliId::Codex && agent.codex_sandbox != CodexSandboxConfig::default() {
+        cli.model = trim_override(cli.model.take());
+        cli.reasoning_effort = trim_override(cli.reasoning_effort.take());
+        if cli.id != CliId::Codex && cli.codex_sandbox != CodexSandboxConfig::default() {
             return Err(ApiError::new(
                 "unsupported_permission",
                 "Sandbox network access and additional writable directories are only supported for Codex",
             ));
         }
-        let writable_roots_active = agent.enabled && agent.permission == PermissionMode::AllowEdits;
-        let roots = &mut agent.codex_sandbox.writable_roots;
+        let writable_roots_active = cli.enabled && cli.permission == PermissionMode::AllowEdits;
+        let roots = &mut cli.codex_sandbox.writable_roots;
         if roots.len() > 32 {
             return Err(ApiError::new(
                 "invalid_settings",
@@ -243,13 +235,13 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
         roots.sort();
         roots.dedup();
     }
-    if settings.agents.iter().any(|agent| {
-        !valid_executable(&agent.executable)
-            || agent
+    if settings.clis.iter().any(|cli| {
+        !valid_executable(&cli.executable)
+            || cli
                 .model
                 .as_deref()
                 .is_some_and(|model| !crate::models::valid_override(model))
-            || agent
+            || cli
                 .reasoning_effort
                 .as_deref()
                 .is_some_and(|effort| !crate::models::valid_override(effort))
@@ -260,15 +252,15 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
         ));
     }
     if let Some(restriction) = settings
-        .agents
+        .clis
         .iter()
-        .filter(|agent| agent.enabled && agent.permission == PermissionMode::ReadOnly)
-        .find_map(|agent| crate::adapters::read_only_restriction(agent.id))
+        .filter(|cli| cli.enabled && cli.permission == PermissionMode::ReadOnly)
+        .find_map(|cli| crate::adapters::read_only_restriction(cli.id))
     {
         return Err(ApiError::new(
             "unsupported_permission",
             format!(
-                "{restriction}. Disable the Agent or allow edits. Tasks use the Agent's native permissions"
+                "{restriction}. Disable the CLI or allow edits. Tasks use the CLI's native permissions"
             ),
         ));
     }
@@ -297,32 +289,32 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
     }
     settings.workspaces.sort();
     settings.workspaces.dedup();
-    if let Some(agent) = settings
-        .agents
+    if let Some(cli) = settings
+        .clis
         .iter()
-        .find(|agent| !crate::adapters::supports_model_override(agent.id) && agent.model.is_some())
+        .find(|cli| !crate::adapters::supports_model_override(cli.id) && cli.model.is_some())
     {
         return Err(ApiError::new(
             "unsupported_model_override",
             format!(
                 "{} CLI does not support --model. Select the model in that CLI first",
-                agent.id.executable()
+                cli.id.executable()
             ),
         ));
     }
-    if settings.agents.iter().any(|agent| {
-        agent.reasoning_effort.is_some() && !crate::adapters::supports_reasoning_override(agent.id)
+    if settings.clis.iter().any(|cli| {
+        cli.reasoning_effort.is_some() && !crate::adapters::supports_reasoning_override(cli.id)
     }) {
         return Err(ApiError::new(
             "unsupported_capability",
             "This CLI entry point does not support reasoning effort overrides",
         ));
     }
-    for agent in &settings.agents {
+    for cli in &settings.clis {
         crate::adapters::validate_model_settings(
-            agent.id,
-            agent.model.as_deref(),
-            agent.reasoning_effort.as_deref(),
+            cli.id,
+            cli.model.as_deref(),
+            cli.reasoning_effort.as_deref(),
         )?;
     }
     Ok(())

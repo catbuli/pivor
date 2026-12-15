@@ -102,12 +102,12 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/history", get(history_usage))
         .route("/api/v1/history/preview", post(preview_history_cleanup))
         .route("/api/v1/history/cleanup", post(cleanup_history))
-        .route("/api/v1/agents", get(agents_list))
-        .route("/api/v1/agents/executables", post(discover_executables))
-        .route("/api/v1/agents/models", post(discover_agent_models))
-        .route("/api/v1/agents/login", post(cli_login))
-        .route("/api/v1/agents/account", post(cli_account))
-        .route("/api/v1/agents/logout", post(cli_logout))
+        .route("/api/v1/clis", get(clis_list))
+        .route("/api/v1/clis/executables", post(discover_executables))
+        .route("/api/v1/clis/models", post(discover_cli_models))
+        .route("/api/v1/clis/login", post(cli_login))
+        .route("/api/v1/clis/account", post(cli_account))
+        .route("/api/v1/clis/logout", post(cli_logout))
         .route("/api/v1/connections", get(connections_scan))
         .route("/api/v1/connections/install", post(connections_install))
         .route("/api/v1/connections/check", post(connections_check))
@@ -311,8 +311,8 @@ async fn cleanup_history(
 ) -> ApiResult<HistoryCleanupResult> {
     Ok(Json(state.manager.cleanup_history(body(payload)?).await?))
 }
-async fn agents_list(State(state): State<AppState>) -> ApiResult<Vec<CliStatus>> {
-    Ok(Json(state.manager.agents().await?))
+async fn clis_list(State(state): State<AppState>) -> ApiResult<Vec<CliStatus>> {
+    Ok(Json(state.manager.clis().await?))
 }
 async fn cli_login(
     State(state): State<AppState>,
@@ -342,11 +342,11 @@ async fn discover_executables(
         state.manager.discover_executables(body(payload)?).await?,
     ))
 }
-async fn discover_agent_models(
+async fn discover_cli_models(
     State(state): State<AppState>,
     payload: Result<Json<DiscoverCliModelsRequest>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<CliModelCatalog> {
     Ok(Json(
-        state.manager.discover_agent_models(body(payload)?).await?,
+        state.manager.discover_cli_models(body(payload)?).await?,
     ))
 }

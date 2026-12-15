@@ -143,7 +143,7 @@ impl Connections {
         request: InstallMcpRequest,
     ) -> Result<InstallMcpResult, ApiError> {
         let config = settings
-            .agents
+            .clis
             .iter()
             .find(|config| config.id == request.target_cli_id)
             .ok_or_else(|| ApiError::new("unknown_client", "This client is not supported"))?;
@@ -239,7 +239,7 @@ impl Connections {
         request: &DiagnoseMcpRequest,
     ) -> Result<(McpClientStatus, Value), ApiError> {
         let config = settings
-            .agents
+            .clis
             .iter()
             .find(|config| config.id == request.target_cli_id)
             .ok_or_else(|| ApiError::new("unknown_client", "This client is not supported"))?;

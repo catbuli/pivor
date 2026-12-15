@@ -14,10 +14,10 @@ async fn slow_version_finishes_in_the_background_and_is_shared_by_submissions() 
     std::fs::write(&launcher, script).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].executable = launcher.to_string_lossy().into_owned();
+    settings.clis[0].executable = launcher.to_string_lossy().into_owned();
     harness.client.save_settings(&settings).await.unwrap();
     for _ in 0..2 {
-        let statuses = tokio::time::timeout(Duration::from_secs(3), harness.client.agents())
+        let statuses = tokio::time::timeout(Duration::from_secs(3), harness.client.clis())
             .await
             .unwrap()
             .unwrap();
@@ -33,7 +33,7 @@ async fn slow_version_finishes_in_the_background_and_is_shared_by_submissions() 
         .start(&harness.request("ready"))
         .await
         .unwrap();
-    let status = &harness.client.agents().await.unwrap()[0];
+    let status = &harness.client.clis().await.unwrap()[0];
     assert!(status.startup_verified);
     assert!(!status.startup_checking);
     assert_eq!(status.startup_timeout_secs, None);
@@ -62,13 +62,13 @@ async fn version_timeout_keeps_the_selected_launcher_available_for_tasks() {
     std::fs::write(&launcher, script).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].executable = launcher.to_string_lossy().into_owned();
+    settings.clis[0].executable = launcher.to_string_lossy().into_owned();
     harness.client.save_settings(&settings).await.unwrap();
     let scan = harness
         .client
         .discover_executables(&DiscoverExecutablesRequest {
             cli_id: CliId::Codex,
-            executable: settings.agents[0].executable.clone(),
+            executable: settings.clis[0].executable.clone(),
             mode: ExecutableDiscoveryMode::Check,
         })
         .await
@@ -82,7 +82,7 @@ async fn version_timeout_keeps_the_selected_launcher_available_for_tasks() {
         "CLI version check timed out after 30 seconds"
     );
     assert!(candidate.version.is_none());
-    let status = &harness.client.agents().await.unwrap()[0];
+    let status = &harness.client.clis().await.unwrap()[0];
     assert!(status.available);
     assert!(!status.startup_verified);
     assert!(!status.startup_checking);
@@ -113,9 +113,9 @@ async fn rejects_broken_launchers_before_queueing_and_explains_runtime_failures(
     .unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut settings = harness.client.settings().await.unwrap();
-    settings.agents[0].executable = launcher.to_string_lossy().into_owned();
+    settings.clis[0].executable = launcher.to_string_lossy().into_owned();
     settings = harness.client.save_settings(&settings).await.unwrap();
-    let statuses = harness.client.agents().await.unwrap();
+    let statuses = harness.client.clis().await.unwrap();
     assert!(!statuses[0].available);
     assert!(!statuses[0].startup_verified);
     assert_eq!(statuses[0].startup_timeout_secs, None);
@@ -125,14 +125,14 @@ async fn rejects_broken_launchers_before_queueing_and_explains_runtime_failures(
         .start(&harness.request("ready"))
         .await
         .unwrap_err();
-    assert_eq!(error.code, "agent_startup_failed");
+    assert_eq!(error.code, "cli_startup_failed");
     assert!(error.message.contains("codex not found in PATH"));
     assert!(error.message.contains(launcher.to_str().unwrap()));
     assert!(harness.client.tasks().await.unwrap().is_empty());
 
-    settings.agents[0].executable = env!("CARGO_BIN_EXE_pivor-test-agent").into();
+    settings.clis[0].executable = env!("CARGO_BIN_EXE_pivor-test-agent").into();
     settings = harness.client.save_settings(&settings).await.unwrap();
-    assert!(harness.client.agents().await.unwrap()[0].startup_verified);
+    assert!(harness.client.clis().await.unwrap()[0].startup_verified);
     let started = harness
         .client
         .start(&harness.request("remember:startup-fixed"))
@@ -151,9 +151,9 @@ async fn rejects_broken_launchers_before_queueing_and_explains_runtime_failures(
     assert_eq!(second.output, "startup-fixed");
 
     std::fs::write(&launcher, b"#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'codex-cli 1.0.0\\n'; exit 0; fi\nprintf 'Error: runtime helper not found\\n' >&2\nexit 127\n").unwrap();
-    settings.agents[0].executable = launcher.to_string_lossy().into_owned();
+    settings.clis[0].executable = launcher.to_string_lossy().into_owned();
     harness.client.save_settings(&settings).await.unwrap();
-    assert!(harness.client.agents().await.unwrap()[0].available);
+    assert!(harness.client.clis().await.unwrap()[0].available);
     let started = harness
         .client
         .start(&harness.request("ready"))
@@ -193,7 +193,7 @@ async fn queued_turns_keep_their_entry_and_switching_entries_preserves_native_se
     }
     let mut settings = harness.client.settings().await.unwrap();
     settings.max_concurrent_tasks = 1;
-    settings.agents[0].executable = entries[0].to_string_lossy().into_owned();
+    settings.clis[0].executable = entries[0].to_string_lossy().into_owned();
     settings = harness.client.save_settings(&settings).await.unwrap();
     let first = harness
         .client
@@ -226,13 +226,13 @@ async fn queued_turns_keep_their_entry_and_switching_entries_preserves_native_se
         .await
         .unwrap();
     assert_eq!(queued.state, TaskState::Queued);
-    settings.agents[0].executable = entries[1].to_string_lossy().into_owned();
+    settings.clis[0].executable = entries[1].to_string_lossy().into_owned();
     harness.client.save_settings(&settings).await.unwrap();
     let discovered = harness
         .client
         .discover_executables(&DiscoverExecutablesRequest {
             cli_id: CliId::Codex,
-            executable: settings.agents[0].executable.clone(),
+            executable: settings.clis[0].executable.clone(),
             mode: ExecutableDiscoveryMode::Full,
         })
         .await
@@ -265,7 +265,7 @@ async fn queued_turns_keep_their_entry_and_switching_entries_preserves_native_se
         .client
         .discover_executables(&DiscoverExecutablesRequest {
             cli_id: CliId::Codex,
-            executable: settings.agents[0].executable.clone(),
+            executable: settings.clis[0].executable.clone(),
             mode: ExecutableDiscoveryMode::Full,
         })
         .await
@@ -278,7 +278,7 @@ async fn queued_turns_keep_their_entry_and_switching_entries_preserves_native_se
             .await
             .unwrap_err()
             .code,
-        "agent_unavailable"
+        "cli_unavailable"
     );
     harness.close().await;
 }
@@ -390,12 +390,12 @@ async fn adapters_resume_the_exact_native_session_and_keep_history() {
 async fn deepseek_enforces_permissions_model_and_terminal_outcomes() {
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
-    let agent = settings
-        .agents
+    let cli = settings
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Deepseek)
+        .find(|cli| cli.id == CliId::Deepseek)
         .unwrap();
-    agent.model = Some("unsupported-model".into());
+    cli.model = Some("unsupported-model".into());
     assert_eq!(
         harness
             .client
@@ -405,13 +405,13 @@ async fn deepseek_enforces_permissions_model_and_terminal_outcomes() {
             .code,
         "unsupported_model_override"
     );
-    let agent = settings
-        .agents
+    let cli = settings
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Deepseek)
+        .find(|cli| cli.id == CliId::Deepseek)
         .unwrap();
-    agent.model = None;
-    agent.permission = PermissionMode::AllowEdits;
+    cli.model = None;
+    cli.permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
     let mut request = harness.request("--permission-mode danger-full-access");
     request.cli_id = CliId::Deepseek;
@@ -554,21 +554,21 @@ async fn hermes_exposes_native_permissions_and_distinguishes_detached_work() {
     let harness = Harness::new().await;
     let status = harness
         .client
-        .agents()
+        .clis()
         .await
         .unwrap()
         .into_iter()
-        .find(|agent| agent.config.id == CliId::Hermes)
+        .find(|cli| cli.config.id == CliId::Hermes)
         .unwrap();
     assert!(!status.capabilities.cancellation);
     assert!(status.capabilities.resume);
     let mut settings = harness.client.settings().await.unwrap();
     let index = settings
-        .agents
+        .clis
         .iter()
-        .position(|agent| agent.id == CliId::Hermes)
+        .position(|cli| cli.id == CliId::Hermes)
         .unwrap();
-    settings.agents[index].permission = PermissionMode::ReadOnly;
+    settings.clis[index].permission = PermissionMode::ReadOnly;
     assert_eq!(
         harness
             .client
@@ -578,8 +578,8 @@ async fn hermes_exposes_native_permissions_and_distinguishes_detached_work() {
             .code,
         "unsupported_permission"
     );
-    settings.agents[index].permission = PermissionMode::AllowEdits;
-    settings.agents[index].model = Some("custom/model".into());
+    settings.clis[index].permission = PermissionMode::AllowEdits;
+    settings.clis[index].model = Some("custom/model".into());
     harness.client.save_settings(&settings).await.unwrap();
     let mut request = harness.request("--yolo --resume=other\nKeep the original text");
     request.cli_id = CliId::Hermes;

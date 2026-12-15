@@ -102,7 +102,7 @@ function TaskListTime({
 }
 
 export function TaskListRow({
-  agent,
+  cli,
   handoff,
   title,
   state,
@@ -114,7 +114,7 @@ export function TaskListRow({
   selected,
   onOpen,
 }: {
-  agent: CliId
+  cli: CliId
   handoff?: TaskHandoff
   title: string
   state: TaskState
@@ -128,7 +128,7 @@ export function TaskListRow({
 }) {
   const { t } = useI18n()
   const source =
-    handoff && t('handoff.from', { agent: cliNames[handoff.source_cli_id] })
+    handoff && t('handoff.from', { cli: cliNames[handoff.source_cli_id] })
   return (
     <div
       className={cn(
@@ -153,7 +153,7 @@ export function TaskListRow({
           >
             {handoff && (
               <>
-                <CliLogo agent={handoff.source_cli_id} />
+                <CliLogo cli={handoff.source_cli_id} />
                 <ArrowRight
                   className="size-3 text-muted-foreground"
                   aria-hidden="true"
@@ -161,9 +161,9 @@ export function TaskListRow({
                 <span className="sr-only">{source} </span>
               </>
             )}
-            <CliLogo agent={agent} size="sm" />
+            <CliLogo cli={cli} size="sm" />
           </span>
-          <span className="sr-only">{cliNames[agent]}: </span>
+          <span className="sr-only">{cliNames[cli]}: </span>
           <span
             className="relative line-clamp-2 min-w-0 flex-1 font-medium wrap-anywhere select-text"
             title={title}

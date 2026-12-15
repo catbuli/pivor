@@ -94,7 +94,7 @@ fn captures_model_and_effort_from_exec_events() {
 
 #[test]
 fn configures_network_and_writable_roots_without_granting_them_to_read_only_tasks() {
-    let mut config = pivor_core::Settings::default().agents.remove(0);
+    let mut config = pivor_core::Settings::default().clis.remove(0);
     config.codex_sandbox.network_access = true;
     config.codex_sandbox.writable_roots = vec![
         "/extra/cache with spaces".into(),

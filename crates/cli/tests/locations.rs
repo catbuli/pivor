@@ -78,12 +78,12 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
         .await
         .unwrap();
         let mut settings = Settings::default();
-        for agent in &mut settings.agents {
-            agent.enabled = agent.id == CliId::Codex;
-            if !agent.enabled {
-                agent.executable = root
+        for cli in &mut settings.clis {
+            cli.enabled = cli.id == CliId::Codex;
+            if !cli.enabled {
+                cli.executable = root
                     .join("bin")
-                    .join(agent.id.executable())
+                    .join(cli.id.executable())
                     .to_str()
                     .unwrap()
                     .to_owned();
@@ -169,9 +169,9 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id
     );
     let mut settings = fixture.client.settings().await.unwrap();
     let target = settings
-        .agents
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Claude)
+        .find(|cli| cli.id == CliId::Claude)
         .unwrap();
     target.enabled = true;
     target.permission = PermissionMode::AllowEdits;
@@ -394,7 +394,7 @@ async fn confirmation_is_bound_to_the_scan_and_independent_of_conflict_replaceme
     );
     assert!(status.diagnostics.protocol.unwrap().passed);
     assert!(
-        !serde_json::to_string(&f.client.agents().await.unwrap())
+        !serde_json::to_string(&f.client.clis().await.unwrap())
             .unwrap()
             .contains("execution_root")
     );
@@ -609,7 +609,7 @@ echo '{"type":"final","sessionId":"dsh1","text":"ok","reason":{"kind":"completed
         fs::create_dir_all(headless.parent().unwrap()).unwrap();
         fs::write(&headless, "control").unwrap();
         let clients = f.client.connections().await.unwrap();
-        f.client.agents().await.unwrap();
+        f.client.clis().await.unwrap();
         assert!(!home.join("hermes-roots").exists());
         let hermes = clients.iter().find(|s| s.id == CliId::Hermes).unwrap();
         let expected = home.join(if named { "profiles/work" } else { ".hermes" });
@@ -628,13 +628,13 @@ echo '{"type":"final","sessionId":"dsh1","text":"ok","reason":{"kind":"completed
             home.join(".dsh/profiles/web/cordis.patch.yml")
         );
         let mut settings = f.client.settings().await.unwrap();
-        for agent in &mut settings.agents {
-            agent.enabled = matches!(agent.id, CliId::Hermes | CliId::Deepseek);
+        for cli in &mut settings.clis {
+            cli.enabled = matches!(cli.id, CliId::Hermes | CliId::Deepseek);
         }
         f.client.save_settings(&settings).await.unwrap();
-        f.client.agents().await.unwrap();
+        f.client.clis().await.unwrap();
         f.client
-            .discover_agent_models(&DiscoverCliModelsRequest {
+            .discover_cli_models(&DiscoverCliModelsRequest {
                 cli_id: CliId::Hermes,
                 executable: hermes.executable.clone().unwrap(),
                 refresh: false,
@@ -729,7 +729,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
         cli_id: CliId::Codex,
         refresh: false,
     };
-    let old = tokio::spawn(async move { client.agent_models(&query).await.unwrap() });
+    let old = tokio::spawn(async move { client.cli_models(&query).await.unwrap() });
     wait_for_file(&root.join("pending")).await;
     fs::write(root.join("shell"), "export CODEX_HOME=$HOME/high").unwrap();
     f.scan(CliId::Codex).await;
@@ -737,7 +737,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
         cli_id: CliId::Codex,
         refresh: false,
     };
-    let new = tokio::time::timeout(Duration::from_secs(4), f.client.agent_models(&query))
+    let new = tokio::time::timeout(Duration::from_secs(4), f.client.cli_models(&query))
         .await
         .unwrap()
         .unwrap();
@@ -745,12 +745,12 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
     fs::write(root.join("release"), "").unwrap();
     assert_eq!(old.await.unwrap().models[0].id, "low");
     assert_eq!(
-        f.client.agent_models(&query).await.unwrap().models[0].id,
+        f.client.cli_models(&query).await.unwrap().models[0].id,
         "high"
     );
     let status = f
         .client
-        .agents()
+        .clis()
         .await
         .unwrap()
         .into_iter()

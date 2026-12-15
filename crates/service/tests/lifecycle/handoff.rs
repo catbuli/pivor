@@ -33,8 +33,8 @@ async fn rejected(client: &ServiceClient, request: &HandoffTaskRequest, code: &s
 async fn handoff_starts_one_independent_session_and_both_sessions_resume_after_restart() {
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
-    for agent in &mut settings.agents {
-        agent.permission = PermissionMode::AllowEdits;
+    for cli in &mut settings.clis {
+        cli.permission = PermissionMode::AllowEdits;
     }
     harness.client.save_settings(&settings).await.unwrap();
     let source = start(&harness, "remember:private").await;
@@ -171,7 +171,7 @@ async fn handoff_requires_a_finished_turn_and_current_permissions_but_no_native_
     rejected(client, &request, "permission_escalation_denied").await;
     let mut settings = client.settings().await.unwrap();
     settings
-        .agents
+        .clis
         .iter_mut()
         .find(|a| a.id == CliId::Claude)
         .unwrap()
@@ -220,7 +220,7 @@ async fn handoff_rejects_unknown_gateway_outcomes_and_unsupported_read_only_mode
 }
 
 #[tokio::test]
-async fn queued_handoff_rechecks_the_shared_branch_before_starting_the_agent() {
+async fn queued_handoff_rechecks_the_shared_branch_before_starting_the_cli() {
     let harness = Harness::new().await;
     initialize_git_repository(&harness.workspace);
     let client = &harness.client;
@@ -375,7 +375,7 @@ async fn shared_worktree_keeps_its_owner_and_cannot_be_cleaned_during_a_borrowed
     let client = &harness.client;
     let mut settings = client.settings().await.unwrap();
     settings.default_worktree = true;
-    settings.agents[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
     client.save_settings(&settings).await.unwrap();
     let owner = start(&harness, "private goal").await;
     let path = std::path::Path::new(owner.worktree_path.as_deref().unwrap());

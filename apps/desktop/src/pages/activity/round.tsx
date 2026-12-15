@@ -9,7 +9,13 @@ import {
 } from 'lucide-react'
 import { Tabs } from 'radix-ui'
 import { api, errorMessage } from '@/api'
-import type { ApprovalDecision, TaskApproval, TaskRecord } from '@/bindings'
+import type {
+  ApprovalDecision,
+  CliAccountAuth,
+  CliId,
+  TaskApproval,
+  TaskRecord,
+} from '@/bindings'
 import { CopyButton } from '@/components/shared/copy-button'
 import { KeyValueList } from '@/components/shared/key-value-list'
 import { Section } from '@/components/shared/section'
@@ -18,6 +24,7 @@ import { TaskProgress, TaskActivityLink } from './progress'
 import { TaskDiffPanel } from '@/pages/activity/diff-panel'
 import { Alert, AlertDescription, AlertTitle } from '@/ui/components/alert'
 import { Button } from '@/ui/components/button'
+import { cliNames } from '@/lib/cli-labels'
 import {
   dismissAlert,
   readDismissedAlerts,
@@ -247,7 +254,7 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
           items={[
             { label: t('round.caller'), value: task.caller ?? '—' },
             {
-              label: t('agent.permissions'),
+              label: t('cli.permissions'),
               value: taskPermission(task.permission),
             },
             {
@@ -373,7 +380,8 @@ export const TaskRound = memo(function TaskRound({
   offline,
   sessionActive,
   onProgress,
-  onOpenZcodeAccount,
+  accountAuth,
+  onOpenCliAccount,
   onOpenOwner,
 }: {
   task: TaskRecord
@@ -381,7 +389,8 @@ export const TaskRound = memo(function TaskRound({
   offline: boolean
   sessionActive: boolean
   onProgress: () => void
-  onOpenZcodeAccount: () => void
+  accountAuth: CliAccountAuth | null
+  onOpenCliAccount: (id: CliId) => void
   onOpenOwner?: () => void
 }) {
   const { t } = useI18n()
@@ -503,21 +512,25 @@ export const TaskRound = memo(function TaskRound({
                 !task.error.includes(failure.message) && (
                   <p>{failure.message}</p>
                 )}
-              {api.native &&
-                task.cli_id === 'zcode' &&
-                failure?.category === 'authentication' && (
-                  <div className="mt-2 space-y-2">
-                    <p>{t('zcode.taskAuthHint')}</p>
+              {failure?.category === 'authentication' && (
+                <div className="mt-2 space-y-2">
+                  <p>
+                    {accountAuth === 'zcode_coding_plan'
+                      ? t('zcode.taskAuthHint')
+                      : t('cli.taskAuthHint', { cli: cliNames[task.cli_id] })}
+                  </p>
+                  {accountAuth === 'zcode_coding_plan' && api.native && (
                     <Button
                       type="button"
                       preset="outline"
                       size="xs"
-                      onClick={onOpenZcodeAccount}
+                      onClick={() => onOpenCliAccount(task.cli_id)}
                     >
                       {t('zcode.authorizationSettings')}
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
+              )}
               {alert && !dismissed && (
                 <Button
                   type="button"

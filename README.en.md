@@ -18,7 +18,7 @@ Pivor is not another AI chat window. It is a local-first dispatcher for coding A
 - **Unified MCP Entry Point**: Supports stdio and Streamable HTTP transports, 11 tools, 3 collaboration prompt templates, compact responses, and structured `output_schema` validation.
 - **Cross-Agent Handoff**: Hand a completed turn to another CLI to review or continue in the same workspace or worktree. Starts read-only, preserves provenance, and optionally shares the prior prompt, output, or changed paths.
 - **Detached Rust Background Service**: Closing the desktop window or disconnecting a client does not interrupt running tasks. Includes concurrent scheduling, same-directory write protection, inactivity warnings and automatic stops, paginated output reading, and orphaned process cleanup.
-- **Native Session Resume & Cross-Chat Search**: Continues conversations using each CLI's native session ID. Search past sessions by directory, agent, or keyword even after switching chats.
+- **Native Session Resume & Cross-Chat Search**: Continues conversations using each CLI's native session ID. Search past sessions by directory, CLI, or keyword even after switching chats.
 - **Git Worktree Isolation & Human Approval**: Automatically or manually isolate write tasks in a dedicated Git worktree and `pivor/*` branch with desktop diff inspection and cleanup. Optional per-CLI approval lets you review edit operations in your conversation or the desktop app.
 - **One-Click Client Setup**: Scans, backs up, and writes MCP configs and delegation skills (`SKILL.md`) for supported clients, with built-in protocol self-checks and connection diagnostics.
 - **Lightweight Desktop App**: Built with Tauri 2 + React in a macOS System Settings-inspired layout, with English / Simplified Chinese UI, light/dark themes, system tray status, notifications, and update checks.
@@ -108,6 +108,8 @@ pivor connect --client codex      # Install for a specific client (codex / antig
 
 Reload MCP or start a new chat in the target client to activate the tools. For manual stdio setup, point `command` to the absolute path of `pivor` with `args` set to `["mcp"]`.
 
+Authenticate the standalone `zcode` CLI in your terminal. When using the CLI bundled with `ZCode.app`, open **Local CLIs → ZCode → ZCode bundled CLI authorization**. Pivor checks for and reuses saved authorization first. When authorization is needed, choose BigModel (China) or Z.AI (Global) and continue in your browser. The sign-out confirmation explains that signing out clears local Coding Plan authorization and keys shared by the ZCode desktop app and standalone CLI. If the bundled entry reports an authentication failure, you can open account settings from the task details.
+
 ### 3. Delegate Tasks from Your Primary Client
 
 Agents run read-only by default. To allow file edits, select the target CLI under **Local CLIs** in Pivor and enable **Allow edits**.
@@ -125,9 +127,9 @@ Agents run read-only by default. To allow file edits, select the target CLI unde
 
 | Tool | Purpose |
 | --- | --- |
-| `cli_list` | List enabled agents, availability, and capability flags |
-| `cli_models` | Query available models and reasoning efforts for an agent |
-| `session_list` | Search sessions by working directory, agent, and prompt keywords (cursor-paginated) |
+| `cli_list` | List CLI configurations, availability, and capabilities |
+| `cli_models` | Query available models and reasoning efforts for a CLI |
+| `session_list` | Search sessions by working directory, CLI, and prompt keywords (cursor-paginated) |
 | `session_get` | Inspect session metadata, latest task ID, and paginated turn summaries |
 | `task_start` | Start a task with optional read-only downgrade, model or effort overrides, file references, a worktree, an output schema, and an idempotency key |
 | `task_resume` | Continue a native session from its latest finished turn, with optional file references and an output schema where supported |
@@ -146,7 +148,7 @@ pivor serve                                           # Run the service in this 
 pivor paths                                           # Show data directory, executable, and API compatibility version
 pivor doctor                                          # Check service health and detected CLIs
 pivor mcp-check                                       # Check the stdio MCP protocol and CLI list
-pivor sessions --cwd /abs/path --agent codex          # Search past sessions
+pivor sessions --cwd /abs/path --cli codex            # Search past sessions
 pivor session <session-id> --limit 20                 # Show session turn summaries
 pivor update                                          # Check for updates from GitHub Releases
 pivor stop                                            # Stop the service when idle (add --cancel-active to cancel active tasks)
@@ -174,6 +176,8 @@ For browser-only UI preview, run `pnpm run service` and `pnpm run web` in separa
 `pnpm test:desktop` checks desktop state logic with simulated timers and events. `pnpm build` type-checks and builds the frontend. Both commands can run offline.
 
 The desktop app keeps reusable controls in [ui/components](apps/desktop/src/ui/components), their slot styles and appearance presets in [ui/presenters](apps/desktop/src/ui/presenters), and shared app components in [components](apps/desktop/src/components).
+
+The local HTTP API uses compatibility version `4`. `GET /api/v1/clis` reports entry points and capabilities. POST requests to `/api/v1/clis/login`, `/api/v1/clis/account`, and `/api/v1/clis/logout` manage accounts for the `ZCode.app` bundled entry. Requests for a CLI without this capability return `unsupported_capability`. Task preflight reports `cli_unavailable` for an unavailable entry point and `cli_startup_failed` for a startup failure.
 
 ### Bundle & Install Locally (macOS)
 

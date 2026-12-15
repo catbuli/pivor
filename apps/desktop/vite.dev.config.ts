@@ -35,8 +35,8 @@ const routes: Route[] = [
   { method: 'GET', path: '/sessions/:id/worktree', query: true },
   { method: 'POST', path: '/connections/install' },
   { method: 'POST', path: '/connections/check' },
-  { method: 'POST', path: '/agents/executables' },
-  { method: 'POST', path: '/agents/models' },
+  { method: 'POST', path: '/clis/executables' },
+  { method: 'POST', path: '/clis/models' },
   { method: 'POST', path: '/history/preview' },
   { method: 'POST', path: '/history/cleanup' },
   { method: 'POST', path: '/sessions/:id/worktree/cleanup' },
@@ -273,14 +273,14 @@ async function proxyPreviewApi(
       return value
     }
     if (snapshot) {
-      const [health, settings, agents] = await Promise.all(
-        ['/health', '/settings', '/agents'].map((path) => call(path)),
+      const [health, settings, clis] = await Promise.all(
+        ['/health', '/settings', '/clis'].map((path) => call(path)),
       )
       response.end(
         JSON.stringify({
           health,
           settings,
-          agents,
+          clis,
           cli_path: health.mcp_command ?? paths.cli_path,
         }),
       )

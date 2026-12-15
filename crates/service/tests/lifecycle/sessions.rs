@@ -98,11 +98,11 @@ async fn resume_checks_session_state_and_current_workspace_authorization() {
         "workspace_denied"
     );
     settings.workspaces = workspaces;
-    settings.agents[0].enabled = false;
+    settings.clis[0].enabled = false;
     harness.client.save_settings(&settings).await.unwrap();
     assert_eq!(
         harness.client.resume(&request).await.unwrap_err().code,
-        "agent_unavailable"
+        "cli_unavailable"
     );
     harness.close().await;
 }

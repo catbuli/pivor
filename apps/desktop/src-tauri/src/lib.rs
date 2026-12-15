@@ -16,7 +16,7 @@ use tauri::Manager;
 struct Snapshot {
     health: Health,
     settings: Settings,
-    agents: Vec<CliStatus>,
+    clis: Vec<CliStatus>,
     cli_path: String,
 }
 
@@ -134,7 +134,7 @@ async fn snapshot() -> Result<Snapshot, ApiError> {
     Ok(Snapshot {
         health,
         settings: client.settings().await?,
-        agents: client.agents().await?,
+        clis: client.clis().await?,
         cli_path,
     })
 }
@@ -237,13 +237,10 @@ async fn discover_executables(
 }
 
 #[tauri::command]
-async fn discover_agent_models(
+async fn discover_cli_models(
     request: DiscoverCliModelsRequest,
 ) -> Result<CliModelCatalog, ApiError> {
-    service_client()
-        .await?
-        .discover_agent_models(&request)
-        .await
+    service_client().await?.discover_cli_models(&request).await
 }
 
 #[tauri::command]
@@ -329,7 +326,7 @@ pub fn run() {
             cleanup_history,
             scan_mcp_clients,
             discover_executables,
-            discover_agent_models,
+            discover_cli_models,
             cli_login,
             cli_account,
             cli_logout,

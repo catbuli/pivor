@@ -14,7 +14,7 @@ import { CliLogo } from '@/components/cli-logo'
 import { StatusDot } from '@/ui/components/status-badge'
 import { Button } from '@/ui/components/button'
 import { ScrollArea } from '@/ui/components/scroll-area'
-import { agentNavigationState, cliNames } from '@/lib/cli-labels'
+import { cliNavigationState, cliNames } from '@/lib/cli-labels'
 import { cn } from '@/lib/utils'
 import type { Route } from '@/navigation'
 
@@ -40,7 +40,7 @@ export function AppSidebar({
   scanDisabled,
   scanning,
   rescan,
-  selectAgent,
+  selectCli,
   openSettings,
   openServiceSettings,
   onOverview,
@@ -61,7 +61,7 @@ export function AppSidebar({
   scanDisabled: boolean
   scanning: boolean
   rescan: () => void
-  selectAgent: (id: CliId) => void
+  selectCli: (id: CliId) => void
   openSettings: () => void
   openServiceSettings: () => void
   onOverview: (id: (typeof overviewPages)[number]['id']) => void
@@ -117,10 +117,10 @@ export function AppSidebar({
       ? t('nav.connectingService')
       : t('nav.manageService')
   const serviceTitle = `${serviceLabel} · ${serviceDescription}`
-  const renderAgent = (id: CliId) => {
-    const status = snapshot?.agents.find((item) => item.config.id === id)
-    const config = form?.agents.find((item) => item.id === id) ?? status?.config
-    const cli = agentNavigationState(
+  const renderCli = (id: CliId) => {
+    const status = snapshot?.clis.find((item) => item.config.id === id)
+    const config = form?.clis.find((item) => item.id === id) ?? status?.config
+    const cli = cliNavigationState(
       config,
       status,
       clients.find((item) => item.id === id),
@@ -136,9 +136,9 @@ export function AppSidebar({
         aria-current={selectedCliId === id ? 'page' : undefined}
         aria-label={`${cliNames[id]}, ${cli.label}`}
         title={`${cliNames[id]} - ${cli.label}`}
-        onClick={() => selectAgent(id)}
+        onClick={() => selectCli(id)}
       >
-        <CliLogo agent={id} size="sm" />
+        <CliLogo cli={id} size="sm" />
         <span className={cn(navLabel, 'max-compact:text-xs')}>
           {cliNames[id]}
         </span>
@@ -208,9 +208,9 @@ export function AppSidebar({
               </button>
             ))}
           </nav>
-          <nav aria-label={t('nav.localAgents')} className="grid gap-0.5">
+          <nav aria-label={t('nav.localClis')} className="grid gap-0.5">
             <div className={navHeading}>
-              <span className="max-rail:hidden">{t('nav.localAgents')}</span>
+              <span className="max-rail:hidden">{t('nav.localClis')}</span>
               <Button
                 type="button"
                 preset="ghost"
@@ -218,8 +218,8 @@ export function AppSidebar({
                 className="-mr-2 max-rail:mr-0"
                 disabled={scanDisabled}
                 onClick={rescan}
-                aria-label={t('nav.rescanAgents')}
-                title={t('nav.rescanAgents')}
+                aria-label={t('nav.rescanClis')}
+                title={t('nav.rescanClis')}
               >
                 <RefreshCw
                   className={scanning ? 'spin' : ''}
@@ -227,7 +227,7 @@ export function AppSidebar({
                 />
               </Button>
             </div>
-            {detectedIds.map(renderAgent)}
+            {detectedIds.map(renderCli)}
             {undetectedIds.length > 0 && (
               <Collapsible.Root
                 open={undetectedOpen}
@@ -254,7 +254,7 @@ export function AppSidebar({
                 </Collapsible.Trigger>
                 <Collapsible.Content className="animate-collapse">
                   <div className="grid gap-0.5">
-                    {undetectedIds.map(renderAgent)}
+                    {undetectedIds.map(renderCli)}
                   </div>
                 </Collapsible.Content>
               </Collapsible.Root>

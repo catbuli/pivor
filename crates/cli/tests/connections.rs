@@ -44,8 +44,8 @@ async fn cli_and_http_share_scanning_installation_and_revision_checks() {
     .await
     .unwrap();
     let mut settings = Settings::default();
-    for agent in &mut settings.agents {
-        agent.executable = env!("CARGO_BIN_EXE_pivor").into();
+    for cli in &mut settings.clis {
+        cli.executable = env!("CARGO_BIN_EXE_pivor").into();
     }
     client.save_settings(&settings).await.unwrap();
     let scan = cli(&data)
@@ -204,7 +204,7 @@ async fn cli_and_http_share_scanning_installation_and_revision_checks() {
             .any(|args| args == ["--client", "claude"])
     );
     let sessions = cli(&data)
-        .args(["sessions", "--agent", "claude"])
+        .args(["sessions", "--cli", "claude"])
         .output()
         .await
         .unwrap();
@@ -291,6 +291,7 @@ async fn cli_and_http_share_scanning_installation_and_revision_checks() {
     .unwrap();
     let pivor = &saved["mcpServers"]["mcp"];
     let mut bridge = Command::new(pivor["command"].as_str().unwrap())
+        .env_remove("PIVOR_PARENT_TASK_ID")
         .args(
             pivor["args"]
                 .as_array()

@@ -49,7 +49,7 @@ impl TrayTaskItem {
         locale.format(
             key,
             &[
-                ("agent", self.cli_id.display_name()),
+                ("cli", self.cli_id.display_name()),
                 ("prompt", &prompt_preview(locale, &self.prompt_preview, 28)),
             ],
         )

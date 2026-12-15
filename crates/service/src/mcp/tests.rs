@@ -92,7 +92,7 @@ printf '%s\n' '{"type":"turn.completed"}'
         pivor_core::ServiceOrigin::Cli,
     );
     let mut settings = Settings::default();
-    settings.agents[0].executable = fake_codex.to_string_lossy().into_owned();
+    settings.clis[0].executable = fake_codex.to_string_lossy().into_owned();
     manager.save_settings(settings).await.unwrap();
     let stop = CancellationToken::new();
     let state = crate::AppState {
@@ -346,9 +346,9 @@ printf '%s\n' '{"type":"turn.completed"}'
     manager.cancel(&running.id).await.unwrap();
     let mut settings = manager.settings().await.unwrap();
     settings
-        .agents
+        .clis
         .iter_mut()
-        .find(|agent| agent.id == CliId::Claude)
+        .find(|cli| cli.id == CliId::Claude)
         .unwrap()
         .executable = fake_codex.to_string_lossy().into_owned();
     manager.save_settings(settings).await.unwrap();
