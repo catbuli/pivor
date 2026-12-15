@@ -19,6 +19,7 @@ import { StatusBadge } from '@/ui/components/status-badge'
 import { ToastViewport } from '@/components/shared/toast-viewport'
 import { UpdateDialog } from '@/components/update-dialog'
 import { CliPage } from '@/pages/cli/page'
+import { useCliLogin } from '@/pages/cli/use-cli-login'
 import { DashboardPage } from '@/pages/dashboard/page'
 import { useServiceStartup } from '@/components/service-startup'
 import { SettingsPage } from '@/pages/settings/page'
@@ -71,6 +72,7 @@ export function App() {
   }, [page, cliId, settingsTab])
   const [undetectedOpen, setUndetectedOpen] = useState(false)
   const notify = useToast()
+  const cliLogin = useCliLogin()
   const [mountedAt] = useState(Date.now)
   const [activityRefreshKey, setActivityRefreshKey] = useState(0)
   const tasks = useTaskQuery(api.tasks, activityRefreshKey, 'active')
@@ -257,6 +259,14 @@ export function App() {
     invalidateNavigation.current?.()
     setRoute({ page: 'cli', cliId: id })
     if (undetectedIds.includes(id)) setUndetectedOpen(true)
+  }
+  const openZcodeAccount = () => {
+    selectAgent('zcode')
+    requestAnimationFrame(() => {
+      const account = document.getElementById('zcode-account')
+      account?.focus({ preventScroll: true })
+      account?.scrollIntoView({ block: 'start' })
+    })
   }
   const openSettings = (tab?: SettingsTab) => {
     invalidateNavigation.current?.()
@@ -493,6 +503,7 @@ export function App() {
             cancelling={cancelling}
             onCancel={cancel}
             onConfigure={() => selectAgent(detectedIds[0] ?? 'codex')}
+            onOpenZcodeAccount={openZcodeAccount}
             openTask={openTask}
             onOpenTaskHandled={(key) =>
               setOpenTask((current) => (current?.key === key ? null : current))
@@ -553,6 +564,7 @@ export function App() {
                     status={selectedAgentStatus}
                     connections={connections}
                     disabled={disabled}
+                    login={cliLogin}
                     onAgentChange={changeAgent}
                   />
                 ) : (

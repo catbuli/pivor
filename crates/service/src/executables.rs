@@ -321,7 +321,11 @@ impl ExecutableEnvironment {
     }
 
     pub fn command(&self, id: CliId, executable: &Path, cwd: &Path) -> Command {
-        let mut command = Command::new(executable);
+        let mut command = if id == CliId::Zcode {
+            adapters::zcode_command(executable)
+        } else {
+            Command::new(executable)
+        };
         command.current_dir(cwd);
         self.configure_command(&mut command);
         if let adapters::DirectoryRule::Managed(name, _) = adapters::directory_rule(id)

@@ -80,6 +80,16 @@ export type DiscoverCliModelsRequest = {
   refresh: boolean
 }
 
+export type CliLoginRequest = {
+  cli_id: CliId
+  resolved_path: string
+  provider: string | null
+}
+
+export type CliLoginResult = { model: string | null }
+
+export type CliAccountRequest = { cli_id: CliId; resolved_path: string }
+
 export type CliModel = {
   id: string
   name: string

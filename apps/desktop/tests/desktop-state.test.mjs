@@ -40,6 +40,7 @@ const {
   selectableExecutable,
   selectedExecutable,
 } = await load('../src/lib/cli-labels.ts')
+const { cliLoginError } = await load('../src/lib/cli-login-errors.ts')
 await loader.unregister()
 
 const filters = { cli_id: null, cwd: null, query: null }
@@ -114,6 +115,76 @@ test('timeline preserves descriptive titles and merges reported step fields', ()
   assert.equal(retained.timeline[0].detail, 'Completed in workspace')
   assert.equal(retained.timeline[0].exit_code, 0)
   assert.deepEqual(taskTimeline([]), { timeline: [], omittedCount: 0 })
+})
+
+test('ZCode timeline hides historical streaming fragments and keeps tools and failures', () => {
+  const event = (sequence, kind, steps = []) => ({
+    sequence,
+    kind,
+    steps,
+    text: '',
+    occurred_at: null,
+  })
+  const events = [
+    event(1, 'turn.started'),
+    event(2, 'session.updated'),
+    event(3, 'model.streaming'),
+    event(4, 'model.streaming', [{ title: 'Response text', kind: 'message' }]),
+    event(5, 'message.upserted', [
+      { title: 'Message updated', kind: 'message' },
+    ]),
+    event(6, 'tool.updated', [
+      { title: 'Call tool: Read', state: 'completed' },
+    ]),
+    event(7, 'model.streaming', [
+      { title: 'Model stream error', state: 'failed' },
+    ]),
+    event(8, 'turn.failed'),
+    event(9, 'result'),
+  ]
+  const { timeline, omittedCount } = taskTimeline(events, 'zcode')
+  assert.deepEqual(
+    timeline.map((step) => step.events[0].sequence),
+    [1, 6, 7, 8],
+  )
+  assert.equal(omittedCount, 0)
+  assert.equal(taskTimeline([events.at(-1)], 'zcode').timeline.length, 1)
+})
+
+test('CLI sign-in distinguishes service failures from authorization', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  assert.match(
+    cliLoginError({ code: 'cli_login_route_unavailable' }),
+    /Pivor 后台.*任务结束.*服务与连接.*重启服务/,
+  )
+  assert.match(cliLoginError({ code: 'service_unavailable' }), /无法连接 Pivor/)
+  assert.match(
+    cliLoginError({ code: 'service_version_mismatch' }),
+    /服务版本不同/,
+  )
+  assert.match(cliLoginError({ code: 'cli_login_failed' }), /检查授权/)
+  assert.match(
+    cliLoginError({ code: 'cli_login_model_update_failed' }),
+    /已保存新账号授权.*更新默认模型未完成/,
+  )
+  assert.match(cliLoginError({ code: 'service_error' }), /应用日志/)
+  assert.match(cliLoginError(new Error('Unexpected error')), /应用日志/)
+  assert.match(cliLoginError({ code: 'config_changed' }), /可执行文件已变更/)
+  assert.match(cliLoginError({ code: 'unsupported_capability' }), /此 CLI/)
+  const invalid = { code: 'cli_login_invalid_response' }
+  assert.match(cliLoginError(invalid), /账号状态/)
+  assert.match(
+    cliLoginError(invalid, 'zcode.loginInvalid'),
+    /未确认所选个人套餐/,
+  )
+  setLocale('en')
+  assert.match(
+    cliLoginError({ code: 'cli_login_route_unavailable' }),
+    /restart the service/,
+  )
+  assert.match(cliLoginError({ code: 'cli_login_timeout' }), /timed out/)
 })
 
 test('inactivity labels preserve exact intervals in both languages', (context) => {

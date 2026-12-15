@@ -1,6 +1,6 @@
 import { translate } from '@/i18n/locale'
 import { isTaskActive } from '@/lib/task-labels'
-import type { ExecutionStep, TaskEvent, TaskRecord } from '@/bindings'
+import type { CliId, ExecutionStep, TaskEvent, TaskRecord } from '@/bindings'
 
 export function inactivityDuration(seconds: number) {
   if (seconds % 3600 === 0)
@@ -72,9 +72,33 @@ const placeholderTitles = new Set([
   'MCP / Unnamed tool',
 ])
 
-export function taskTimeline(events: TaskEvent[]) {
+export function isProgressEvent(event: TaskEvent, cliId?: CliId) {
+  if (cliId !== 'zcode') return true
+  switch (event.kind) {
+    case 'model.streaming':
+    case 'session.updated':
+      return event.steps?.some((step) => step.kind !== 'message') ?? false
+    case 'message.upserted':
+    case 'session.titleUpdated':
+      return false
+    default:
+      return true
+  }
+}
+
+export function taskTimeline(events: TaskEvent[], cliId?: CliId) {
   const timeline = new Map<string, TimelineStep>()
+  const hasTurnEnd =
+    cliId === 'zcode' &&
+    events.some(
+      ({ kind }) => kind === 'turn.completed' || kind === 'turn.failed',
+    )
   for (const event of events) {
+    if (
+      !isProgressEvent(event, cliId) ||
+      (hasTurnEnd && event.kind === 'result')
+    )
+      continue
     const steps: ExecutionStep[] = event.steps?.length
       ? event.steps
       : [

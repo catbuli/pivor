@@ -1,5 +1,5 @@
 import { useI18n } from '@/i18n'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { List, RefreshCw } from 'lucide-react'
 import { api, errorMessage } from '@/api'
 import type { CliCapabilities, CliConfig, CliModelCatalog } from '@/bindings'
@@ -9,6 +9,7 @@ import { Button } from '@/ui/components/button'
 import { SettingRow } from '@/components/shared/setting-row'
 import { Input } from '@/ui/components/input'
 import { NativeSelect, NativeSelectOption } from '@/ui/components/native-select'
+import zcodePlanModels from '../../../../../crates/service/src/adapters/zcode/plan-models.json'
 
 type Props = {
   agent: CliConfig
@@ -26,6 +27,98 @@ type Query = {
   error?: string
 }
 
+const zcodeSelections = [
+  {
+    field: 'model',
+    id: 'model-zcode',
+    title: 'models.override',
+    description: 'zcode.fixedModelHint',
+    options: zcodePlanModels.models.map((id) => ({ id })),
+  },
+  {
+    field: 'reasoning_effort',
+    id: 'effort-zcode',
+    title: 'models.effortOverride',
+    description: 'zcode.fixedEffortHint',
+    options: zcodePlanModels.reasoningLevels.map((id) => ({ id })),
+  },
+] as const
+
+function ModelSelect({
+  id,
+  disabled,
+  descriptionId,
+  value,
+  options,
+  onChange,
+  children,
+}: {
+  id: string
+  disabled: boolean
+  descriptionId?: string
+  value?: string | null
+  options: readonly { id: string; name?: string }[]
+  onChange: (value: string | null) => void
+  children?: ReactNode
+}) {
+  const { t } = useI18n()
+  return (
+    <div className="w-48 max-w-full sm:w-64">
+      <NativeSelect
+        id={id}
+        disabled={disabled}
+        value={value ?? ''}
+        aria-describedby={descriptionId}
+        onChange={(event) => onChange(event.target.value || null)}
+      >
+        <NativeSelectOption value="">
+          {t('common.useCliDefault')}
+        </NativeSelectOption>
+        {value && !options.some((option) => option.id === value) && (
+          <NativeSelectOption value={value}>
+            {value} {t('models.unlisted')}
+          </NativeSelectOption>
+        )}
+        {options.map(({ id, name }) => (
+          <NativeSelectOption key={id} value={id}>
+            {name ?? id}
+          </NativeSelectOption>
+        ))}
+        {children}
+      </NativeSelect>
+    </div>
+  )
+}
+
+export function ZcodeModelSettings({
+  agent,
+  disabled,
+  onChange,
+}: Pick<Props, 'agent' | 'disabled' | 'onChange'>) {
+  const { t } = useI18n()
+
+  return zcodeSelections.map(({ field, id, title, description, options }) => (
+    <SettingRow
+      key={field}
+      title={t(title)}
+      htmlFor={id}
+      description={t(description)}
+      responsive
+    >
+      {(descriptionId) => (
+        <ModelSelect
+          id={id}
+          disabled={disabled}
+          descriptionId={descriptionId}
+          value={agent[field]}
+          options={options}
+          onChange={(value) => onChange({ [field]: value })}
+        />
+      )}
+    </SettingRow>
+  ))
+}
+
 export function ModelSettings({
   agent,
   capabilities,
@@ -39,9 +132,10 @@ export function ModelSettings({
   const [manualModel, setManualModel] = useState(false)
   const generation = useRef(0)
   const notify = useToast()
-  const supported = capabilities
-    ? capabilities.model_override || capabilities.reasoning_override
-    : true
+  const supported =
+    !capabilities ||
+    capabilities.model_override ||
+    capabilities.reasoning_override
   const load = useCallback(
     async (refresh: boolean) => {
       const current = ++generation.current
@@ -113,18 +207,16 @@ export function ModelSettings({
     catalog?.reasoning_efforts ??
     capabilities?.reasoning_efforts ??
     []
-  const modelMissing =
-    !!agent.model && !catalog?.models.some((model) => model.id === agent.model)
   const effortMissing =
     !!agent.reasoning_effort && !efforts.includes(agent.reasoning_effort)
 
-  const selectModel = (model: string) => {
+  const selectModel = (model: string | null) => {
     const next = catalog?.models.find(
-      (item) => item.id === (model || catalog.default_model),
+      (item) => item.id === (model ?? catalog.default_model),
     )
     const allowed = next?.reasoning_efforts ?? catalog?.reasoning_efforts
     onChange({
-      model: model || null,
+      model,
       ...(agent.reasoning_effort &&
       allowed &&
       !allowed.includes(agent.reasoning_effort)
@@ -202,8 +294,8 @@ export function ModelSettings({
                 className={current?.loading ? 'size-3.5 spin' : 'size-3.5'}
               />
             </Button>
-            <div className="w-48 max-w-full sm:w-64">
-              {catalog?.model_list_supported !== true || manualModel ? (
+            {catalog?.model_list_supported !== true || manualModel ? (
+              <div className="w-48 max-w-full sm:w-64">
                 <Input
                   id={`model-${agent.id}`}
                   disabled={disabled || !modelSupported}
@@ -221,42 +313,30 @@ export function ModelSettings({
                     onChange({ model: event.target.value || null })
                   }}
                 />
-              ) : (
-                <NativeSelect
-                  id={`model-${agent.id}`}
-                  disabled={disabled || !modelSupported}
-                  value={agent.model ?? ''}
-                  aria-describedby={descriptionId}
-                  onChange={(event) => {
-                    if (event.target.value === '__pivor_custom__') {
-                      setManualModel(true)
-                      window.requestAnimationFrame(() =>
-                        document.getElementById(`model-${agent.id}`)?.focus(),
-                      )
-                    } else selectModel(event.target.value)
-                  }}
-                >
-                  <NativeSelectOption value="">
-                    {t('common.useCliDefault')}
+              </div>
+            ) : (
+              <ModelSelect
+                id={`model-${agent.id}`}
+                disabled={disabled || !modelSupported}
+                descriptionId={descriptionId}
+                value={agent.model}
+                options={catalog.models}
+                onChange={(model) => {
+                  if (model === '__pivor_custom__') {
+                    setManualModel(true)
+                    window.requestAnimationFrame(() =>
+                      document.getElementById(`model-${agent.id}`)?.focus(),
+                    )
+                  } else selectModel(model)
+                }}
+              >
+                {agent.id === 'claude' && (
+                  <NativeSelectOption value="__pivor_custom__">
+                    {t('models.custom')}
                   </NativeSelectOption>
-                  {modelMissing && (
-                    <NativeSelectOption value={agent.model!}>
-                      {agent.model} {t('models.unlisted')}
-                    </NativeSelectOption>
-                  )}
-                  {catalog?.models.map((model) => (
-                    <NativeSelectOption key={model.id} value={model.id}>
-                      {model.name}
-                    </NativeSelectOption>
-                  ))}
-                  {agent.id === 'claude' && (
-                    <NativeSelectOption value="__pivor_custom__">
-                      {t('models.custom')}
-                    </NativeSelectOption>
-                  )}
-                </NativeSelect>
-              )}
-            </div>
+                )}
+              </ModelSelect>
+            )}
             {manualModel && catalog?.model_list_supported && (
               <Button
                 type="button"
@@ -297,31 +377,14 @@ export function ModelSettings({
           responsive
         >
           {(descriptionId) => (
-            <div className="w-48 max-w-full sm:w-64">
-              <NativeSelect
-                id={`effort-${agent.id}`}
-                disabled={disabled || !reasoningSupported}
-                value={agent.reasoning_effort ?? ''}
-                aria-describedby={descriptionId}
-                onChange={(event) =>
-                  onChange({ reasoning_effort: event.target.value || null })
-                }
-              >
-                <NativeSelectOption value="">
-                  {t('common.useCliDefault')}
-                </NativeSelectOption>
-                {effortMissing && (
-                  <NativeSelectOption value={agent.reasoning_effort!}>
-                    {agent.reasoning_effort} {t('models.unlisted')}
-                  </NativeSelectOption>
-                )}
-                {efforts.map((effort) => (
-                  <NativeSelectOption key={effort} value={effort}>
-                    {effort}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
+            <ModelSelect
+              id={`effort-${agent.id}`}
+              disabled={disabled || !reasoningSupported}
+              descriptionId={descriptionId}
+              value={agent.reasoning_effort}
+              options={efforts.map((id) => ({ id }))}
+              onChange={(value) => onChange({ reasoning_effort: value })}
+            />
           )}
         </SettingRow>
       )}

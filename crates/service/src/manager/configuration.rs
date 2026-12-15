@@ -318,5 +318,12 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
             "This CLI entry point does not support reasoning effort overrides",
         ));
     }
+    for agent in &settings.agents {
+        crate::adapters::validate_model_settings(
+            agent.id,
+            agent.model.as_deref(),
+            agent.reasoning_effort.as_deref(),
+        )?;
+    }
     Ok(())
 }

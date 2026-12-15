@@ -6,6 +6,7 @@ mod deepseek;
 mod hermes;
 pub(crate) mod interaction;
 mod zcode;
+pub(crate) use zcode::{zcode_command, zcode_logged_settings};
 
 use crate::{
     clis::{ParsedOutput, PreparedCommand, ResolvedSettings},
@@ -13,15 +14,55 @@ use crate::{
     files::RuntimeFileKind,
 };
 use pivor_core::{
-    ApiError, CliConfig, CliId, CliModelCatalog, ExecutionStep, ExecutionStepKind,
+    ApiError, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep, ExecutionStepKind,
     ExecutionStepState, McpCheckItem, McpCheckItemState, StartTaskRequest, TaskState,
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, path::{Path, PathBuf}};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    process::Output,
+};
 use tokio::process::Command;
 
 const MAX_STEP_TITLE_BYTES: usize = 160;
 const MAX_STEP_DETAIL_BYTES: usize = 240;
+
+pub(crate) enum CliLoginMethod {
+    Zcode(zcode::LoginProvider),
+}
+
+#[derive(Debug)]
+pub(crate) enum CliLoginError {
+    Failed,
+    TimedOut,
+    InvalidResponse,
+    ModelUpdateFailed,
+}
+
+pub(crate) fn login_method(id: CliId, provider: Option<&str>) -> Result<CliLoginMethod, ApiError> {
+    match id {
+        CliId::Zcode => zcode::LoginProvider::parse(provider).map(CliLoginMethod::Zcode),
+        _ => Err(ApiError::new(
+            "unsupported_capability",
+            "Pivor does not support login for this CLI",
+        )),
+    }
+}
+
+impl CliLoginMethod {
+    pub(crate) fn configure(&self, command: &mut Command, executable: &Path) {
+        match self {
+            Self::Zcode(provider) => provider.configure_login(command, executable),
+        }
+    }
+
+    pub(crate) fn result(&self, output: &Output) -> Result<CliLoginResult, CliLoginError> {
+        match self {
+            Self::Zcode(provider) => provider.login_result(output),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct PluginFile {
@@ -94,13 +135,13 @@ pub fn bundled_app(id: CliId, path: &Path) -> Option<&'static str> {
 }
 
 pub fn supports_model_override(id: CliId) -> bool {
-    !matches!(id, CliId::Zcode | CliId::Deepseek)
+    id != CliId::Deepseek
 }
 
 pub fn supports_reasoning_override(id: CliId) -> bool {
     matches!(
         id,
-        CliId::Codex | CliId::Antigravity | CliId::Hermes | CliId::Claude
+        CliId::Codex | CliId::Antigravity | CliId::Zcode | CliId::Hermes | CliId::Claude
     )
 }
 
@@ -144,6 +185,49 @@ pub fn unavailable_model_catalog(id: CliId) -> CliModelCatalog {
         model_list_supported: false,
         detail: "This CLI entry point does not support model or reasoning effort overrides. Configure them in the CLI".into(),
     }
+}
+
+pub(crate) async fn zcode_model_catalog(home: Option<&Path>) -> CliModelCatalog {
+    zcode::model_catalog(home).await
+}
+
+pub(crate) fn zcode_reasoning_levels() -> Vec<String> {
+    zcode::reasoning_levels()
+}
+
+pub(crate) fn validate_model_settings(
+    id: CliId,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), ApiError> {
+    if id == CliId::Zcode {
+        zcode::validate_model_settings(model, effort)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn zcode_account_provider(
+    home: Option<&Path>,
+) -> Result<Option<&'static str>, ApiError> {
+    zcode::account_provider(home).await
+}
+
+pub(crate) fn check_cli_account(id: CliId) -> Result<(), ApiError> {
+    match id {
+        CliId::Zcode => Ok(()),
+        _ => Err(ApiError::new(
+            "unsupported_capability",
+            "Pivor does not support managing this CLI account",
+        )),
+    }
+}
+
+pub(crate) fn configure_cli_logout(command: &mut Command, executable: &Path) {
+    zcode::configure_logout(command, executable);
+}
+
+pub(crate) fn confirm_cli_logout(output: &Output) -> bool {
+    zcode::confirm_logout(output)
 }
 
 pub async fn query_models(
@@ -253,7 +337,18 @@ pub(crate) async fn prepare_command(
             temporary_file.as_deref(),
         ),
         CliId::Zcode => {
-            zcode::configure_command(&mut command, executable, config, request, session_id)
+            zcode::configure_command(&mut command, executable, config, request, session_id);
+            if session_id.is_none() {
+                temporary_file = zcode::configure_model(
+                    &mut command,
+                    environment.home.as_deref(),
+                    data_dir,
+                    config.model.as_deref(),
+                    request.reasoning_effort.as_deref(),
+                )
+                .await?;
+            }
+            Ok(())
         }
         CliId::Deepseek => {
             let (patch, settings) =
@@ -307,6 +402,10 @@ pub fn execution_steps(id: CliId, kind: &str, value: &Value) -> Vec<ExecutionSte
         CliId::Hermes => hermes::execution_steps(kind, value),
         CliId::Claude => claude::execution_steps(kind, value),
     }
+}
+
+pub(crate) fn retains_event(id: CliId, kind: &str, steps: &[ExecutionStep]) -> bool {
+    id != CliId::Zcode || zcode::retains_event(kind, steps)
 }
 
 fn execution_step(

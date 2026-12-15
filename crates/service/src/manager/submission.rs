@@ -440,10 +440,27 @@ impl TaskManager {
         } else {
             (cwd.clone(), None)
         };
-        config.model = request.model.clone().or(config.model);
-        request.reasoning_effort = request.reasoning_effort.or(config.reasoning_effort.clone());
+        if config.id == CliId::Zcode && origin.previous_turn().is_some() {
+            if request.model.is_some() || request.reasoning_effort.is_some() {
+                return Err(ApiError::new(
+                    "unsupported_capability",
+                    "ZCode resumes with the session's model and reasoning level. Start a new session to override them",
+                ));
+            }
+            config.model = None;
+        } else {
+            config.model = request.model.clone().or(config.model);
+            request.reasoning_effort = request.reasoning_effort.or(config.reasoning_effort.clone());
+        }
+        crate::adapters::validate_model_settings(
+            config.id,
+            config.model.as_deref(),
+            request.reasoning_effort.as_deref(),
+        )?;
         let environment = self.executable_environment(false).await;
-        if let Some(effort) = &request.reasoning_effort {
+        if let Some(effort) = &request.reasoning_effort
+            && config.id != CliId::Zcode
+        {
             let catalog = self
                 .0
                 .models

@@ -1,6 +1,9 @@
 use super::{Active, TaskManager, inputs, validation};
 use crate::{
-    adapters::RolloutLookup, clis, executables::ExecutableEnvironment, process::ManagedChild,
+    adapters::{self, RolloutLookup},
+    clis,
+    executables::ExecutableEnvironment,
+    process::ManagedChild,
     service_log,
 };
 use pivor_core::*;
@@ -12,6 +15,7 @@ use tokio::{
 
 const MAX_STDOUT_LINE_BYTES: usize = 2 * MAX_LOG_BYTES;
 const MAX_EVENT_TEXT_BYTES: usize = 512;
+const STREAM_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
 type OutputEvent = Result<(bool, String, bool), ApiError>;
 
 fn event_text_bytes(event: &TaskEvent) -> usize {
@@ -150,6 +154,13 @@ impl TaskManager {
             Ok(()) => true,
             Err(error) if !task.state.is_terminal() => {
                 task.state = TaskState::Failed;
+                if error.code == "zcode_login_required" {
+                    task.failure = Some(crate::task_failure::from_message(
+                        &error.message,
+                        TaskFailureSource::Service,
+                        TaskFailureCategory::Authentication,
+                    ));
+                }
                 task.error = Some(error.message);
                 task.updated_at = crate::now();
                 task.finished_at = Some(task.updated_at.clone());
@@ -402,10 +413,9 @@ impl TaskManager {
             let mut rollout_settings = clis::ResolvedSettings::default();
             sync_resolved_settings(&mut *active.record.lock().await, &parsed, &rollout_settings);
             self.transition(active, TaskState::Running).await?;
-            let mut log =
-                tokio::fs::File::create(self.0.data_dir.join("logs").join(format!("{id}.jsonl")))
-                    .await
-                    .map_err(crate::internal)?;
+            let mut log = tokio::fs::File::create(self.log_path(&id))
+                .await
+                .map_err(crate::internal)?;
             let mut log_bytes = 0usize;
             let mut rollout_updates = None;
             let mut rollout_started = false;
@@ -421,6 +431,7 @@ impl TaskManager {
             let mut sequence = 0u32;
             let mut output_bytes = 0usize;
             let mut last_save = Instant::now();
+            let mut stream_update_at = None;
             let mut last_output = Instant::now();
             let mut warning_since = last_output;
             let mut pending_warning = warning_secs;
@@ -459,6 +470,11 @@ impl TaskManager {
                             }
                         }
                     }
+                    _ = tokio::time::sleep_until(stream_update_at.unwrap_or_else(Instant::now)), if stream_update_at.is_some() => {
+                        stream_update_at = None;
+                        self.publish(&*active.record.lock().await, None);
+                        active.changed.notify_waiters();
+                    }
                     event = receiver.recv(), if output_open => {
                         let Some(event) = event else {
                             output_open = false;
@@ -491,7 +507,6 @@ impl TaskManager {
                             if entry.len() < remaining { log.write_all(&entry).await.map_err(crate::internal)?; log.write_all(b"\n").await.map_err(crate::internal)?; log_bytes += entry.len() + 1; }
                             else { log_bytes = MAX_LOG_BYTES; }
                         }
-                        sequence = sequence.saturating_add(1);
                         if stderr && stderr_summary.len() < 2048 {
                             let mut text = line.clone();
                             cap(&mut text, 512);
@@ -514,27 +529,37 @@ impl TaskManager {
                         let bounded_len = parsed.answer.floor_char_boundary(MAX_OUTPUT_BYTES);
                         record.output = parsed.answer[..bounded_len].to_owned();
                         record.output_truncated |= truncated || parsed.truncated || parsed.answer.len() > bounded_len;
-                        let mut text = line;
-                        cap(&mut text, MAX_EVENT_TEXT_BYTES);
                         let occurred_at = crate::now();
                         let steps = if stderr { Vec::new() } else { std::mem::take(&mut parsed.steps) };
-                        let event = TaskEvent { sequence, kind, text, occurred_at: Some(occurred_at.clone()), steps };
-                        output_bytes += event_text_bytes(&event);
-                        record.events.push(event);
-                        while record.events.len() > MAX_EVENTS || output_bytes > MAX_OUTPUT_BYTES {
-                            if record.events.is_empty() { break; }
-                            let removed = record.events.remove(0);
-                            output_bytes -= event_text_bytes(&removed);
-                            record.output_truncated = true;
-                        }
+                        let event_sequence = if adapters::retains_event(request.cli_id, &kind, &steps) {
+                            sequence = sequence.saturating_add(1);
+                            let mut text = line;
+                            cap(&mut text, MAX_EVENT_TEXT_BYTES);
+                            let event = TaskEvent { sequence, kind, text, occurred_at: Some(occurred_at.clone()), steps };
+                            output_bytes += event_text_bytes(&event);
+                            record.events.push(event);
+                            while record.events.len() > MAX_EVENTS || output_bytes > MAX_OUTPUT_BYTES {
+                                let removed = record.events.remove(0);
+                                output_bytes -= event_text_bytes(&removed);
+                                record.output_truncated = true;
+                            }
+                            Some(sequence)
+                        } else {
+                            None
+                        };
                         record.updated_at = occurred_at.clone();
                         record.last_activity_at = Some(occurred_at);
                         if settings_changed || last_save.elapsed() > Duration::from_millis(500) {
                             self.0.store.save_task(record.clone()).await?;
                             last_save = Instant::now();
                         }
-                        self.publish(&record, Some(sequence));
-                        active.changed.notify_waiters();
+                        if event_sequence.is_some() || settings_changed {
+                            stream_update_at = None;
+                            self.publish(&record, event_sequence);
+                            active.changed.notify_waiters();
+                        } else {
+                            stream_update_at.get_or_insert_with(|| Instant::now() + STREAM_UPDATE_INTERVAL);
+                        }
                     }
                     settings = rollout_observation(&mut rollout_updates) => {
                         if let Some(settings) = settings {

@@ -250,6 +250,7 @@ async fn stop_for_upgrade(
             client
                 .authenticated_request(&discovery, reqwest::Method::POST, "/service/stop")
                 .json(&request),
+            None,
         )
         .await?;
     wait_for_service_stop(data_dir, &health.instance_id).await
@@ -453,7 +454,10 @@ impl ServiceClient {
 
     async fn verify_discovery(&self, discovery: &Discovery) -> Result<Health, ApiError> {
         let health: Health = self
-            .send(self.authenticated_request(discovery, reqwest::Method::GET, "/health"))
+            .send(
+                self.authenticated_request(discovery, reqwest::Method::GET, "/health"),
+                None,
+            )
             .await?;
         if health.instance_id != discovery.instance_id
             || health.api_version != discovery.api_version
@@ -512,12 +516,13 @@ impl ServiceClient {
         if let Some(body) = body {
             request = request.json(body);
         }
-        self.send(request).await
+        self.send(request, None).await
     }
 
     async fn send<T: DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
+        missing_route_error: Option<ApiError>,
     ) -> Result<T, ApiError> {
         let response = request.send().await.map_err(|_| {
             ApiError::new(
@@ -526,7 +531,11 @@ impl ServiceClient {
             )
         })?;
         if !response.status().is_success() {
+            let not_found = response.status() == reqwest::StatusCode::NOT_FOUND;
             return Err(response.json::<ApiError>().await.unwrap_or_else(|_| {
+                if not_found && let Some(error) = missing_route_error {
+                    return error;
+                }
                 ApiError::new(
                     "service_error",
                     "The service returned an invalid error response",
@@ -591,12 +600,21 @@ impl ServiceClient {
         body: &B,
         timeout: Duration,
     ) -> Result<T, ApiError> {
+        self.send(self.post_request(route, body, timeout).await?, None)
+            .await
+    }
+
+    async fn post_request<B: Serialize>(
+        &self,
+        route: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<reqwest::RequestBuilder, ApiError> {
         let discovery = self.current_discovery().await?;
-        let request = self
+        Ok(self
             .authenticated_request(&discovery, reqwest::Method::POST, route)
             .timeout(timeout)
-            .json(body);
-        self.send(request).await
+            .json(body))
     }
     pub async fn connections(&self) -> Result<Vec<McpClientStatus>, ApiError> {
         self.get("/connections").await
@@ -610,6 +628,45 @@ impl ServiceClient {
     ) -> Result<CliModelCatalog, ApiError> {
         self.request(reqwest::Method::POST, "/agents/models", Some(request))
             .await
+    }
+    pub async fn cli_login(&self, request: &CliLoginRequest) -> Result<CliLoginResult, ApiError> {
+        let request = self
+            .post_request("/agents/login", request, Duration::from_secs(360))
+            .await?;
+        self.send(
+            request,
+            Some(ApiError::new(
+                "cli_login_route_unavailable",
+                "The running Pivor service does not support CLI sign-in. Restart the service after active tasks finish",
+            )),
+        )
+        .await
+    }
+    pub async fn cli_account(
+        &self,
+        request: &CliAccountRequest,
+    ) -> Result<Option<String>, ApiError> {
+        self.cli_account_request("/agents/account", request).await
+    }
+    pub async fn cli_logout(&self, request: &CliAccountRequest) -> Result<(), ApiError> {
+        self.cli_account_request("/agents/logout", request).await
+    }
+    async fn cli_account_request<T: serde::de::DeserializeOwned>(
+        &self,
+        route: &str,
+        request: &CliAccountRequest,
+    ) -> Result<T, ApiError> {
+        let request = self
+            .post_request(route, request, Duration::from_secs(25))
+            .await?;
+        self.send(
+            request,
+            Some(ApiError::new(
+                "cli_account_route_unavailable",
+                "The running Pivor service does not support CLI account management",
+            )),
+        )
+        .await
     }
     pub async fn agent_models(
         &self,
@@ -791,6 +848,7 @@ impl ServiceClient {
         self.send(
             self.authenticated_request(&discovery, reqwest::Method::GET, route)
                 .query(query),
+            None,
         )
         .await
     }
@@ -809,6 +867,6 @@ fn valid_id(id: &str) -> Result<&str, ApiError> {
 }
 
 #[cfg(test)]
-mod service_stop_tests;
+mod request_tests;
 #[cfg(test)]
-mod wait_tests;
+mod service_stop_tests;

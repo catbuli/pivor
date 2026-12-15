@@ -9,7 +9,7 @@ export function SettingRow({
   className,
   responsive = false,
 }: {
-  title: string
+  title: ReactNode
   htmlFor?: string
   description?: ReactNode
   children: ReactNode | ((descriptionId: string | undefined) => ReactNode)

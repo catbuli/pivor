@@ -1,6 +1,77 @@
 use super::*;
 
 #[tokio::test]
+async fn zcode_retains_tools_and_observed_settings_while_streaming_answer_text() {
+    let harness = Harness::new().await;
+    let client = harness.client.clone();
+    let (connected, ready) = tokio::sync::oneshot::channel();
+    let (updates, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::spawn(async move {
+        client
+            .watch_task_events(
+                || connected.send(()).unwrap(),
+                |event| updates.send(event).unwrap(),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = harness.request("zcode-streaming");
+    request.cli_id = CliId::Zcode;
+    let started = harness.client.start(&request).await.unwrap();
+    let streaming = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            if event.task_id == started.id && event.state == TaskState::Running {
+                let task = harness.client.task(&started.id).await.unwrap();
+                if task.output == "ZCODE" {
+                    return task;
+                }
+            }
+        }
+        panic!("task stream closed before reporting the partial response");
+    })
+    .await
+    .unwrap();
+    assert_eq!(streaming.state, TaskState::Running);
+    assert!(streaming.last_activity_at.is_some());
+    assert_eq!(streaming.resolved_model.as_deref(), Some("GLM-5.4"));
+    assert_eq!(streaming.resolved_reasoning_effort.as_deref(), Some("max"));
+    std::fs::write(harness.workspace.join("fixture-finish-zcode-streaming"), []).unwrap();
+
+    let finished = harness.finished(&started.id).await;
+    assert_eq!(finished.state, TaskState::Succeeded);
+    assert_eq!(finished.output, "ZCODE_OK");
+    assert_eq!(finished.resolved_model, streaming.resolved_model);
+    assert_eq!(
+        finished.resolved_reasoning_effort,
+        streaming.resolved_reasoning_effort
+    );
+    assert_eq!(finished.events.len(), 5);
+    for (index, event) in finished.events.iter().enumerate() {
+        assert_eq!(event.sequence, index as u32 + 1);
+        assert_ne!(event.kind, "model.streaming");
+    }
+    assert_eq!(finished.events[1].steps[0].title, "Call tool: Read");
+    assert_eq!(
+        finished.events[2].steps[0].state,
+        ExecutionStepState::Completed
+    );
+    let log = std::fs::read_to_string(
+        harness
+            .dir
+            .path()
+            .join("data/logs")
+            .join(format!("{}.jsonl", started.id)),
+    )
+    .unwrap();
+    assert_eq!(log.matches("reasoning_delta").count(), 250);
+    harness.close().await;
+    listener.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn observed_settings_are_published_live_and_survive_service_restart() {
     let harness = Harness::new().await;
     let client = harness.client.clone();

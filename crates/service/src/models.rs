@@ -48,6 +48,9 @@ impl ModelDiscovery {
         environment: &ExecutableEnvironment,
         refresh: bool,
     ) -> Result<CliModelCatalog, ApiError> {
+        if id == CliId::Zcode {
+            return Ok(adapters::zcode_model_catalog(environment.home.as_deref()).await);
+        }
         let requested_at = Instant::now();
         let key = cache_key(id, executable, environment);
         let gate = {
@@ -96,6 +99,9 @@ impl ModelDiscovery {
         executable: &str,
         environment: &ExecutableEnvironment,
     ) -> Vec<String> {
+        if id == CliId::Zcode {
+            return adapters::zcode_reasoning_levels();
+        }
         let key = cache_key(id, executable, environment);
         self.cache
             .lock()

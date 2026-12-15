@@ -19,6 +19,7 @@ import {
   commandExitCode,
   elapsed,
   hasLiveElapsed,
+  isProgressEvent,
   taskTimeline,
 } from '@/lib/task-progress'
 import { useElapsedNow } from '@/lib/use-now'
@@ -66,10 +67,12 @@ export function TaskActivityLink({
   const timing = elapsed(task, now)
   const latest = useMemo(() => {
     for (let i = task.events.length - 1; i >= 0; i--) {
-      const step = task.events[i].steps?.at(-1)
+      const event = task.events[i]
+      if (!isProgressEvent(event, task.cli_id)) continue
+      const step = event.steps?.at(-1)
       if (step) return step
     }
-  }, [task.events])
+  }, [task.cli_id, task.events])
   return (
     <button
       type="button"
@@ -101,8 +104,8 @@ function TaskElapsed({ task }: { task: TaskRecord }) {
 export function TaskProgress({ task }: { task: TaskRecord }) {
   const { locale, t } = useI18n()
   const { timeline, omittedCount } = useMemo(
-    () => taskTimeline(task.events),
-    [task.events, locale],
+    () => taskTimeline(task.events, task.cli_id),
+    [task.cli_id, task.events, locale],
   )
   const active = isTaskActive(task.state)
 
@@ -134,10 +137,12 @@ export function TaskProgress({ task }: { task: TaskRecord }) {
       )}
       {omittedCount > 0 && (
         <p className="pb-2 text-xs text-muted-foreground">
-          {t('progress.eventsOmitted', {
-            kept: task.events.length,
-            omitted: omittedCount,
-          })}
+          {task.cli_id === 'zcode'
+            ? t('progress.earlierEventsOmitted')
+            : t('progress.eventsOmitted', {
+                kept: task.events.length,
+                omitted: omittedCount,
+              })}
         </p>
       )}
       {timeline.length ? (

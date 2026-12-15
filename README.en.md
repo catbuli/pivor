@@ -37,12 +37,12 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
 | Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
 | CLI runtime verification | Verified | Verified | Pending | Partial | Verified | Partial |
-| Native account authentication | ✅ | ✅ | ❔ | ❌ | ✅ | ❔ |
+| Native account authentication | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
 | Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Browse models in Pivor | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Per-task model override | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
-| Per-task reasoning effort | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Browse models in Pivor | ✅ | ✅ | ✅ | ✅ Fixed plan catalog | ❌ | ❌ |
+| Per-task model override | ✅ | ✅ | ✅ | ✅ New sessions | ❌ | ✅ |
+| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅ New sessions | ❌ | ✅ |
 | Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |

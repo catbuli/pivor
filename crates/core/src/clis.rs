@@ -174,6 +174,24 @@ pub struct DiscoverCliModelsRequest {
     pub refresh: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CliLoginRequest {
+    pub cli_id: CliId,
+    pub resolved_path: String,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CliLoginResult {
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CliAccountRequest {
+    pub cli_id: CliId,
+    pub resolved_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct CliModel {
     pub id: String,

@@ -1,11 +1,24 @@
 use super::TaskManager;
-use pivor_core::{ApiError, MAX_LOG_BYTES, MAX_OUTPUT_BYTES, TaskQuery, TaskRecord};
+use pivor_core::{ApiError, CliId, MAX_LOG_BYTES, MAX_OUTPUT_BYTES, TaskQuery, TaskRecord};
 use std::{io::ErrorKind, path::PathBuf};
 use tokio::io::AsyncReadExt;
 
 impl TaskManager {
     pub async fn task_view(&self, id: &str, query: TaskQuery) -> Result<TaskRecord, ApiError> {
         let mut record = self.task(id).await?;
+        if record.cli_id == CliId::Zcode
+            && record.state.is_terminal()
+            && (record.resolved_model.is_none() || record.resolved_reasoning_effort.is_none())
+            && uuid::Uuid::parse_str(&record.id).is_ok()
+            && let Some(settings) =
+                crate::adapters::zcode_logged_settings(&self.log_path(&record.id)).await
+            && (record.resolved_model.is_none() || record.resolved_model == settings.model)
+        {
+            record.resolved_model = record.resolved_model.or(settings.model);
+            record.resolved_reasoning_effort = record
+                .resolved_reasoning_effort
+                .or(settings.reasoning_effort);
+        }
         if let Some(sequence) = query.after_sequence {
             record.events.retain(|event| event.sequence > sequence);
         }
@@ -43,6 +56,10 @@ impl TaskManager {
         record.output_next_offset = (end < total).then_some(end as u64);
         record.output_truncated = record.output_next_offset.is_some();
         Ok(record)
+    }
+
+    pub(super) fn log_path(&self, id: &str) -> PathBuf {
+        self.0.data_dir.join("logs").join(format!("{id}.jsonl"))
     }
 
     fn output_path(&self, id: &str) -> PathBuf {

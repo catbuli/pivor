@@ -22,6 +22,9 @@ import type {
   CleanupWorktreeRequest,
   DiscoverExecutablesRequest,
   DiscoverCliModelsRequest,
+  CliAccountRequest,
+  CliLoginRequest,
+  CliLoginResult,
   CliModelCatalog,
   ExecutableCandidates,
   ServiceStart,
@@ -166,6 +169,12 @@ export const api = {
     isTauri()
       ? invoke<CliModelCatalog>('discover_agent_models', { request })
       : preview<CliModelCatalog>('/agents/models', 'POST', request),
+  cliLogin: (request: CliLoginRequest) =>
+    invoke<CliLoginResult>('cli_login', { request }),
+  cliAccount: (request: CliAccountRequest) =>
+    invoke<string | null>('cli_account', { request }),
+  cliLogout: (request: CliAccountRequest) =>
+    invoke<void>('cli_logout', { request }),
   connections: (refresh = true) =>
     isTauri()
       ? invoke<McpClientStatus[]>('scan_mcp_clients', { refresh })

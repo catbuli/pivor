@@ -1,14 +1,23 @@
 import { useI18n } from '@/i18n'
 import { useState } from 'react'
 import { Collapsible } from 'radix-ui'
-import { Info, SlidersHorizontal, Terminal, TriangleAlert } from 'lucide-react'
+import {
+  Info,
+  SlidersHorizontal,
+  Terminal,
+  TriangleAlert,
+  UserRound,
+} from 'lucide-react'
+import { api } from '@/api'
 import type { CliConfig, CliId, CliStatus } from '@/bindings'
 import { agentCliState, executableCheckDetail } from '@/lib/cli-labels'
 import type { McpConnections } from '@/lib/use-mcp-connections'
 import { McpConnection } from '@/pages/cli/mcp-connection'
 import { ExecutionLocation } from '@/pages/cli/locations'
-import { ModelSettings } from '@/pages/cli/model-settings'
+import { ModelSettings, ZcodeModelSettings } from '@/pages/cli/model-settings'
 import { ExecutablePicker } from '@/pages/cli/executable-picker'
+import { ZcodeAccount } from '@/pages/cli/zcode-account'
+import type { useCliLogin } from './use-cli-login'
 import { Section } from '@/components/shared/section'
 import { SurfaceCard } from '@/ui/components/surface-card'
 import { SettingRow } from '@/components/shared/setting-row'
@@ -23,12 +32,14 @@ export function CliPage({
   status,
   connections,
   disabled,
+  login,
   onAgentChange,
 }: {
   agent: CliConfig
   status?: CliStatus
   connections: McpConnections
   disabled: boolean
+  login: ReturnType<typeof useCliLogin>
   onAgentChange: (id: CliId, patch: Partial<CliConfig>) => void
 }) {
   const { t } = useI18n()
@@ -48,6 +59,14 @@ export function CliPage({
       ? verifiedExecutable.resolvedPath
       : null
   const path = verifiedPath ?? (statusMatches ? status.resolved_path : null)
+  const loginPath =
+    agent.enabled &&
+    statusMatches &&
+    status.config.enabled &&
+    status.startup_verified &&
+    status.resolved_path === path
+      ? path
+      : null
   const issue =
     !statusMatches || (agent.enabled && !status.config.enabled)
       ? t('agent.saveToCheck')
@@ -236,22 +255,44 @@ export function CliPage({
           </p>
         ) : null}
       </Section>
+      {agent.id === 'zcode' && api.native && (
+        <Section
+          id="zcode-account"
+          title={t('zcode.accountLogin')}
+          icon={UserRound}
+          tabIndex={-1}
+        >
+          <ZcodeAccount
+            path={loginPath}
+            disabled={disabled || connections.scanning}
+            login={login}
+          />
+        </Section>
+      )}
       <Section title={t('models.title')} icon={SlidersHorizontal}>
         <SurfaceCard padding="none">
-          <ModelSettings
-            key={JSON.stringify([
-              agent.id,
-              agent.executable,
-              path,
-              connections.scanId,
-            ])}
-            agent={agent}
-            capabilities={status?.capabilities}
-            executableFound={!!path}
-            disabled={disabled || connections.scanning}
-            onEnvironmentChanged={connections.syncEnvironment}
-            onChange={(patch) => onAgentChange(agent.id, patch)}
-          />
+          {agent.id === 'zcode' ? (
+            <ZcodeModelSettings
+              agent={agent}
+              disabled={disabled}
+              onChange={(patch) => onAgentChange(agent.id, patch)}
+            />
+          ) : (
+            <ModelSettings
+              key={JSON.stringify([
+                agent.id,
+                agent.executable,
+                path,
+                connections.scanId,
+              ])}
+              agent={agent}
+              capabilities={status?.capabilities}
+              executableFound={!!path}
+              disabled={disabled || connections.scanning}
+              onEnvironmentChanged={connections.syncEnvironment}
+              onChange={(patch) => onAgentChange(agent.id, patch)}
+            />
+          )}
         </SurfaceCard>
       </Section>
       <McpConnection

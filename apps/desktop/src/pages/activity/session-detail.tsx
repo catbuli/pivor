@@ -44,6 +44,7 @@ export function TaskSessionDetail({
   offline,
   cancelling,
   onCancel,
+  onOpenZcodeAccount,
   focusDetail,
   focusNavigation,
   onSession,
@@ -56,6 +57,7 @@ export function TaskSessionDetail({
   refreshKey: number
   focusDetail: boolean
   focusNavigation: boolean
+  onOpenZcodeAccount: () => void
   onSession?: (session: SessionSummary) => void
   onOpenRelated: (task: TaskRecord, sessionId: string, taskId?: string) => void
   onReturn?: () => void
@@ -388,6 +390,7 @@ export function TaskSessionDetail({
             task={task}
             offline={offline}
             onProgress={openProgress}
+            onOpenZcodeAccount={onOpenZcodeAccount}
             onOpenOwner={
               ownerId ? () => onOpenRelated(task, ownerId) : undefined
             }

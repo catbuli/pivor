@@ -2,6 +2,160 @@ use super::*;
 use pivor_core::CliId;
 
 #[test]
+fn writes_complete_personal_provider_config_with_only_the_plan_model_selection() {
+    let config: Value = serde_json::from_slice(&provider_override(
+        "account:zai-individual-coding-plan",
+        "GLM-5.3",
+        Some("high"),
+    ))
+    .unwrap();
+    assert_eq!(
+        config,
+        json!({
+            "schemaVersion": 1,
+            "config": {
+                "providerConfigRules": { "providerRules": [] },
+                "modelConfigRules": { "providerModelRules": [], "manualProviderModelRules": [] },
+                "defaultModelSelection": {
+                    "providerId": "account:zai-individual-coding-plan",
+                    "modelId": "GLM-5.3",
+                    "options": { "reasoningLevel": "high" }
+                }
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn account_provider_comes_from_oauth_records_independently_of_the_default_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("credentials.json");
+    assert_eq!(read_account_provider(&path).await.unwrap(), None);
+    for (records, provider) in [
+        (json!({"other-key": "opaque"}), None),
+        (
+            json!({"oauth:bigmodel:access_token": "opaque"}),
+            Some("bigmodel"),
+        ),
+        (json!({"oauth:zai:access_token": "opaque"}), Some("zai")),
+    ] {
+        std::fs::write(&path, records.to_string()).unwrap();
+        assert_eq!(read_account_provider(&path).await.unwrap(), provider);
+    }
+    std::fs::write(
+        &path,
+        r#"{"oauth:zai:access_token":"opaque","oauth:bigmodel:access_token":"opaque"}"#,
+    )
+    .unwrap();
+    assert!(read_account_provider(&path).await.is_err());
+}
+
+#[tokio::test]
+async fn reads_only_the_configured_model_from_zcode_provider_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("provider_config.json");
+    assert_eq!(read_default_model(&path).await.unwrap(), None);
+    let write = |value: Value| std::fs::write(&path, value.to_string()).unwrap();
+    write(json!({"schemaVersion": 1, "config": {}}));
+    assert_eq!(read_default_model(&path).await.unwrap(), None);
+    write(json!({
+        "schemaVersion": 1,
+        "config": {
+            "defaultModelSelection": {
+                "providerId": "account:bigmodel-individual-coding-plan",
+                "modelId": "GLM-5.4"
+            },
+            "providerConfigRules": {"secret": "unused"}
+        }
+    }));
+    assert_eq!(
+        read_default_model(&path).await.unwrap().as_deref(),
+        Some("account:bigmodel-individual-coding-plan/GLM-5.4")
+    );
+    write(json!({"schemaVersion": 2, "config": {}}));
+    assert!(read_default_model(&path).await.is_err());
+    write(json!({
+        "schemaVersion": 1,
+        "config": {
+            "defaultModelSelection": {"providerId": "private/url", "modelId": "GLM-5.4"}
+        }
+    }));
+    assert!(read_default_model(&path).await.is_err());
+}
+
+#[test]
+fn login_requires_the_selected_personal_plan_and_only_returns_the_model() {
+    let mut receipt = json!({
+        "status":"ready",
+        "provider":"bigmodel",
+        "model":"account:bigmodel-individual-coding-plan/GLM-5.4",
+        "user":{"name":"private"},
+        "credentialsPath":"private",
+        "configPath":"private"
+    });
+    let result = parse_login_receipt(receipt.to_string().as_bytes(), "bigmodel").unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({"model":"GLM-5.4"})
+    );
+    for (key, value) in [
+        ("status", "pending"),
+        ("provider", "zai"),
+        ("model", "account:bigmodel-team-coding-plan/GLM-5.4"),
+        ("model", "account:zai-individual-coding-plan/GLM-5.4"),
+        ("model", "account:bigmodel-individual-coding-plan/"),
+        (
+            "model",
+            "account:bigmodel-individual-coding-plan/https://private",
+        ),
+        ("model", "personal/GLM-5.4"),
+    ] {
+        let original = receipt[key].take();
+        receipt[key] = json!(value);
+        assert!(matches!(
+            parse_login_receipt(receipt.to_string().as_bytes(), "bigmodel"),
+            Err(CliLoginError::InvalidResponse)
+        ));
+        receipt[key] = original;
+    }
+    assert!(parse_login_receipt(b"not JSON", "zai").is_err());
+}
+
+#[test]
+fn classifies_zcode_turn_authentication_errors_without_treating_other_failures_as_expiry() {
+    for error in [
+        json!({"code":"project_token_login_required","message":"Login required"}),
+        json!({"message":"Model creation failed","underlyingErrorMessage":"Standalone Account Provider 凭据已经失效: account:bigmodel-individual-coding-plan"}),
+        json!({"message":"Provider rejected the credential","attribution":{"statusCode":401}}),
+        json!({"message":"Z.AI rejected the login credential. Run zcode login zai to sign in again."}),
+    ] {
+        for result in [
+            r#"{"type":"result","projection":{"status":"error"}}"#,
+            r#"{"type":"result","is_error":true,"error":"Turn failed"}"#,
+            r#"{"type":"result","result":{"success":false,"error":"Turn failed"}}"#,
+        ] {
+            let mut output = ParsedOutput::default();
+            output.ingest(
+                CliId::Zcode,
+                &json!({"type":"turn.failed","payload":{"error":error}}).to_string(),
+            );
+            output.ingest(CliId::Zcode, result);
+            let failure = output.failure_detail.unwrap();
+            assert_eq!(failure.category, TaskFailureCategory::Authentication);
+            assert_eq!(failure.message, error["message"].as_str().unwrap());
+            assert!(output.completed);
+        }
+    }
+
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        CliId::Zcode,
+        r#"{"type":"turn.failed","payload":{"error":{"message":"Network error","attribution":{"statusCode":503}}}}"#,
+    );
+    assert!(output.failure_detail.is_none());
+}
+
+#[test]
 fn tracks_tool_updates_by_call_id_without_failing_the_turn() {
     let mut output = ParsedOutput::default();
     for (kind, success, state) in [
@@ -53,9 +207,7 @@ fn streams_only_response_text_and_prefers_the_final_result() {
         CliId::Zcode,
         r#"{"type":"message.upserted","payload":{"content":"user prompt"}}"#,
     );
-    assert_eq!(output.steps[0].state, ExecutionStepState::Information);
-    assert_eq!(output.steps[0].kind, Some(ExecutionStepKind::Message));
-    assert_eq!(output.steps[0].detail.as_deref(), Some("user prompt"));
+    assert!(output.steps.is_empty());
     for kind in ["reasoning_delta", "tool_input_delta", "unknown"] {
         output.ingest(
             CliId::Zcode,
@@ -66,10 +218,7 @@ fn streams_only_response_text_and_prefers_the_final_result() {
     }
     for delta in ["正在", "检查"] {
         output.ingest(CliId::Zcode, &json!({"type":"model.streaming","payload":{"assistantMessageId":"msg-1","kind":"text_delta","delta":delta}}).to_string());
-        assert_eq!(output.steps[0].id.as_deref(), Some("msg-1"));
-        assert_eq!(output.steps[0].title, "Response text");
-        assert_eq!(output.steps[0].kind, Some(ExecutionStepKind::Message));
-        assert_eq!(output.steps[0].detail.as_deref(), Some(delta));
+        assert!(output.steps.is_empty());
     }
     output.ingest(
         CliId::Zcode,
@@ -148,6 +297,49 @@ fn finds_bundled_provider_resources_through_a_launcher_symlink() {
     std::fs::remove_file(&provider).unwrap();
     assert!(bundled_provider_path(&launcher).is_none());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launches_the_bundled_cli_with_the_bundled_runtime_and_preload() {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let contents = directory.path().join("ZCode.app/Contents");
+    let runtime = contents.join("MacOS/ZCode");
+    let archive = contents.join("Resources/app.asar");
+    let entry = contents.join("Resources/glm/zcode.cjs");
+    for file in [&runtime, &archive, &entry] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, []).unwrap();
+    }
+    let launcher = directory.path().join("zcode");
+    symlink(&entry, &launcher).unwrap();
+    let mut command = zcode_command(&launcher);
+    command.args(["login", "bigmodel"]);
+    let command = command.as_std();
+    assert_eq!(command.get_program(), runtime.canonicalize().unwrap());
+    assert_eq!(
+        command
+            .get_envs()
+            .find(|(name, _)| *name == "ELECTRON_RUN_AS_NODE"),
+        Some((OsStr::new("ELECTRON_RUN_AS_NODE"), Some(OsStr::new("1")))),
+    );
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args[0], "--import");
+    assert!(
+        args[1]
+            .to_str()
+            .unwrap()
+            .starts_with("data:text/javascript,")
+    );
+    assert_eq!(args[2], entry.canonicalize().unwrap());
+    assert_eq!(&args[3..], &["login", "bigmodel"]);
+
+    std::fs::remove_file(archive).unwrap();
+    assert_eq!(zcode_command(&launcher).as_std().get_program(), launcher);
+}
+
 #[test]
 fn captures_execution_settings_across_session_turn_and_result_events() {
     let mut output = crate::clis::ParsedOutput::default();

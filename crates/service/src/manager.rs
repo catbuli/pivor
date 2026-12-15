@@ -27,6 +27,7 @@ mod execution;
 mod handoff;
 mod history;
 mod inputs;
+mod login;
 mod output;
 mod submission;
 #[cfg(all(test, unix))]
@@ -54,6 +55,7 @@ struct Inner {
     schedule_changed: Notify,
     task_updates: broadcast::Sender<TaskStreamEvent>,
     starts: Arc<Mutex<()>>,
+    cli_logins: HashMap<CliId, Mutex<()>>,
     submissions: TaskTracker,
     worktree_revision: AtomicU64,
     stopping: CancellationToken,
@@ -81,6 +83,10 @@ impl TaskManager {
             schedule_changed: Notify::new(),
             task_updates: broadcast::channel(256).0,
             starts: Arc::new(Mutex::new(())),
+            cli_logins: CliId::ALL
+                .into_iter()
+                .map(|id| (id, Mutex::new(())))
+                .collect(),
             submissions: TaskTracker::new(),
             worktree_revision: AtomicU64::new(0),
             stopping: CancellationToken::new(),

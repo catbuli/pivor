@@ -1,9 +1,8 @@
 use super::*;
-use axum::{Json, Router, routing::post};
-use tokio::{net::TcpListener, sync::Notify, time};
+use axum::{Json, Router, http::StatusCode, routing::post};
+use tokio::{net::TcpListener, sync::Notify, task::JoinHandle, time};
 
-#[tokio::test]
-async fn task_wait_uses_a_seventy_second_http_timeout() {
+async fn serve(app: Router) -> (tempfile::TempDir, ServiceClient, JoinHandle<()>) {
     let data = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let discovery = Discovery {
@@ -21,6 +20,44 @@ async fn task_wait_uses_a_seventy_second_http_timeout() {
     .await
     .unwrap();
     let client = ServiceClient::new(data.path(), discovery).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (data, client, server)
+}
+
+#[tokio::test]
+async fn missing_cli_login_route_is_distinct_from_other_service_errors() {
+    let request = CliLoginRequest {
+        cli_id: CliId::Zcode,
+        provider: Some("bigmodel".into()),
+        resolved_path: "fixture".into(),
+    };
+    let (_data, client, server) = serve(Router::new()).await;
+    assert_eq!(
+        client.cli_login(&request).await.unwrap_err().code,
+        "cli_login_route_unavailable"
+    );
+    assert_eq!(client.agents().await.unwrap_err().code, "service_error");
+    server.abort();
+
+    let app = Router::new().route(
+        "/api/v1/agents/login",
+        post(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                Json(ApiError::new("cli_login_unavailable", "CLI unavailable")),
+            )
+        }),
+    );
+    let (_data, client, server) = serve(app).await;
+    assert_eq!(
+        client.cli_login(&request).await.unwrap_err().code,
+        "cli_login_unavailable"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn task_wait_uses_a_seventy_second_http_timeout() {
     let received = Arc::new(Notify::new());
     let app = Router::new().route(
         "/api/v1/tasks/fixture/wait",
@@ -34,7 +71,7 @@ async fn task_wait_uses_a_seventy_second_http_timeout() {
             }
         }),
     );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_data, client, server) = serve(app).await;
     let request = WaitTaskRequest {
         task_id: "fixture".into(),
         timeout_secs: Some(50),

@@ -47,6 +47,7 @@ impl IntoResponse for HttpError {
             | "worktree_changed"
             | "mcp_conflict"
             | "session_busy"
+            | "cli_login_busy"
             | "session_advanced"
             | "instance_mismatch"
             | "service_tasks_changed"
@@ -104,6 +105,9 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/agents", get(agents_list))
         .route("/api/v1/agents/executables", post(discover_executables))
         .route("/api/v1/agents/models", post(discover_agent_models))
+        .route("/api/v1/agents/login", post(cli_login))
+        .route("/api/v1/agents/account", post(cli_account))
+        .route("/api/v1/agents/logout", post(cli_logout))
         .route("/api/v1/connections", get(connections_scan))
         .route("/api/v1/connections/install", post(connections_install))
         .route("/api/v1/connections/check", post(connections_check))
@@ -309,6 +313,26 @@ async fn cleanup_history(
 }
 async fn agents_list(State(state): State<AppState>) -> ApiResult<Vec<CliStatus>> {
     Ok(Json(state.manager.agents().await?))
+}
+async fn cli_login(
+    State(state): State<AppState>,
+    payload: Result<Json<CliLoginRequest>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<CliLoginResult> {
+    Ok(Json(state.manager.cli_login(body(payload)?).await?))
+}
+
+async fn cli_account(
+    State(state): State<AppState>,
+    payload: Result<Json<CliAccountRequest>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<Option<&'static str>> {
+    Ok(Json(state.manager.cli_account(body(payload)?).await?))
+}
+
+async fn cli_logout(
+    State(state): State<AppState>,
+    payload: Result<Json<CliAccountRequest>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<()> {
+    Ok(Json(state.manager.cli_logout(body(payload)?).await?))
 }
 async fn discover_executables(
     State(state): State<AppState>,

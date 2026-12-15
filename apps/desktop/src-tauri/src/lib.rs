@@ -247,6 +247,21 @@ async fn discover_agent_models(
 }
 
 #[tauri::command]
+async fn cli_login(request: CliLoginRequest) -> Result<CliLoginResult, ApiError> {
+    service_client().await?.cli_login(&request).await
+}
+
+#[tauri::command]
+async fn cli_account(request: CliAccountRequest) -> Result<Option<String>, ApiError> {
+    service_client().await?.cli_account(&request).await
+}
+
+#[tauri::command]
+async fn cli_logout(request: CliAccountRequest) -> Result<(), ApiError> {
+    service_client().await?.cli_logout(&request).await
+}
+
+#[tauri::command]
 async fn install_mcp(request: InstallMcpRequest) -> Result<InstallMcpResult, ApiError> {
     service_client().await?.install_mcp(&request).await
 }
@@ -315,6 +330,9 @@ pub fn run() {
             scan_mcp_clients,
             discover_executables,
             discover_agent_models,
+            cli_login,
+            cli_account,
+            cli_logout,
             install_mcp,
             check_mcp,
             runtime::take_service_startup,

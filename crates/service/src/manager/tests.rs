@@ -131,6 +131,93 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn cli_login_excludes_parallel_authorization_and_discards_cli_diagnostics() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let executable = fixture.directory.path().join("fixture-agent");
+    fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\n{}printf 'private authorization URL' >&2\nexit 1\n",
+            fixture.gate("login-ready", "release-login")
+        ),
+    )
+    .unwrap();
+    let request = CliLoginRequest {
+        cli_id: CliId::Zcode,
+        provider: Some("bigmodel".into()),
+        resolved_path: executable.to_string_lossy().into_owned(),
+    };
+    let mut settings = manager.settings().await.unwrap();
+    settings
+        .agents
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Zcode)
+        .unwrap()
+        .executable = request.resolved_path.clone();
+    manager.save_settings(settings).await.unwrap();
+    let login = tokio::spawn({
+        let manager = manager.clone();
+        let request = request.clone();
+        async move { manager.cli_login(request).await }
+    });
+    fixture.wait_for("login-ready").await;
+    let mut other = request.clone();
+    other.provider = Some("zai".into());
+    assert_eq!(
+        manager.cli_login(other).await.unwrap_err().code,
+        "cli_login_busy"
+    );
+    let account_request = CliAccountRequest {
+        cli_id: request.cli_id,
+        resolved_path: request.resolved_path.clone(),
+    };
+    assert_eq!(
+        manager
+            .cli_logout(account_request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "cli_login_busy"
+    );
+    fs::write(fixture.directory.path().join("release-login"), "").unwrap();
+    let failure = login.await.unwrap().unwrap_err();
+    assert_eq!(failure.code, "cli_login_failed");
+    assert!(!failure.message.contains("private"));
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf 'Authorization timed out. Please retry login.' >&2\nexit 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        manager.cli_login(request.clone()).await.unwrap_err().code,
+        "cli_login_timeout"
+    );
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf '%s\\n' 'private authorization URL' 'Error: Login succeeded but updating ZCode config failed.' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let failure = manager.cli_login(request).await.unwrap_err();
+    assert_eq!(failure.code, "cli_login_model_update_failed");
+    assert!(!failure.message.contains("private"));
+    assert_eq!(
+        manager
+            .cli_logout(account_request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "cli_logout_failed"
+    );
+    fs::write(
+        &executable,
+        "#!/bin/sh\n[ \"$1\" = logout ] && [ \"$2\" = --json ] || exit 1\nprintf '%s\\n' '{\"status\":\"logged_out\",\"credentialsPath\":\"private\"}'\n",
+    )
+    .unwrap();
+    manager.cli_logout(account_request).await.unwrap();
+}
+
+#[tokio::test]
 async fn slow_preflight_allows_settings_save_and_rejects_the_stale_configuration() {
     let fixture = Fixture::new().await;
     fixture.slow_startup();

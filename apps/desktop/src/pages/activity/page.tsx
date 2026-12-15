@@ -74,6 +74,7 @@ export function ActivityPage({
   cancelling,
   onCancel,
   onConfigure,
+  onOpenZcodeAccount,
   openTask,
   onOpenTaskHandled,
   feedback,
@@ -88,6 +89,7 @@ export function ActivityPage({
   cancelling: string | null
   onCancel: (task: TaskRecord) => Promise<void>
   onConfigure: () => void
+  onOpenZcodeAccount: () => void
   openTask: (Selection & { key: number }) | null
   onOpenTaskHandled: (key: number) => void
   feedback: ReactNode
@@ -558,6 +560,7 @@ export function ActivityPage({
                 offline={offline}
                 cancelling={cancelling}
                 onCancel={onCancel}
+                onOpenZcodeAccount={onOpenZcodeAccount}
                 onSession={
                   current.navigationKey !== undefined
                     ? setNavigationSession

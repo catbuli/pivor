@@ -373,6 +373,7 @@ export const TaskRound = memo(function TaskRound({
   offline,
   sessionActive,
   onProgress,
+  onOpenZcodeAccount,
   onOpenOwner,
 }: {
   task: TaskRecord
@@ -380,6 +381,7 @@ export const TaskRound = memo(function TaskRound({
   offline: boolean
   sessionActive: boolean
   onProgress: () => void
+  onOpenZcodeAccount: () => void
   onOpenOwner?: () => void
 }) {
   const { t } = useI18n()
@@ -500,6 +502,21 @@ export const TaskRound = memo(function TaskRound({
                 failure.message !== failureTitle &&
                 !task.error.includes(failure.message) && (
                   <p>{failure.message}</p>
+                )}
+              {api.native &&
+                task.cli_id === 'zcode' &&
+                failure?.category === 'authentication' && (
+                  <div className="mt-2 space-y-2">
+                    <p>{t('zcode.taskAuthHint')}</p>
+                    <Button
+                      type="button"
+                      preset="outline"
+                      size="xs"
+                      onClick={onOpenZcodeAccount}
+                    >
+                      {t('zcode.authorizationSettings')}
+                    </Button>
+                  </div>
                 )}
               {alert && !dismissed && (
                 <Button

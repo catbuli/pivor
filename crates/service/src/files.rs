@@ -10,6 +10,7 @@ use tempfile::{NamedTempFile, TempPath};
 pub(crate) enum RuntimeFileKind {
     OutputSchema,
     ConfigurationPatch,
+    ZcodeProviderConfig,
 }
 
 impl RuntimeFileKind {
@@ -17,6 +18,7 @@ impl RuntimeFileKind {
         match self {
             Self::OutputSchema => (".pivor-output-schema-", ".json"),
             Self::ConfigurationPatch => (".pivor-deepseek-", ".patch.yml"),
+            Self::ZcodeProviderConfig => (".pivor-zcode-", ".provider.json"),
         }
     }
 
@@ -55,6 +57,7 @@ pub(crate) fn clear_runtime_files(directory: &Path) {
             [
                 RuntimeFileKind::OutputSchema,
                 RuntimeFileKind::ConfigurationPatch,
+                RuntimeFileKind::ZcodeProviderConfig,
             ]
             .iter()
             .any(|kind| {

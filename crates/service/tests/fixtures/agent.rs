@@ -30,6 +30,20 @@ fn main() {
         println!("pivor-test-agent 1.0.0");
         return;
     }
+    if arguments.first().is_some_and(|arg| arg == "login") {
+        assert_eq!(arguments.len(), 3);
+        assert_eq!(arguments[2], "--json");
+        let provider = &arguments[1];
+        assert!(matches!(provider.as_str(), "bigmodel" | "zai"));
+        eprintln!("Fallback URL: https://invalid.example/private");
+        emit(json!({
+            "status":"ready",
+            "provider":provider,
+            "model":format!("account:{provider}-individual-coding-plan/GLM-5.4"),
+            "user":{"name":"private"}
+        }));
+        return;
+    }
     if arguments.len() == 3 && arguments[0] == "--profile" && arguments[2] == "--dump-config" {
         if Path::new("fixture-block-config-export").is_file() {
             write_heartbeat("fixture-config-heartbeat");
@@ -258,6 +272,39 @@ fn main() {
             std::thread::sleep(Duration::from_millis(20));
         }
         emit(json!({"type":"turn.settings","model":"fixture-final","reasoning_effort":"high"}));
+    }
+    if prompt == "zcode-streaming" {
+        assert!(
+            arguments
+                .windows(2)
+                .any(|args| args == ["--output-format", "stream-json"])
+        );
+        emit(
+            json!({"type":"session.updated","payload":{"type":"model_request_started",
+            "modelId":"GLM-5.4","querySource":"main_turn","modelCall":{"actorKind":"main", "reasoning":{"requestedLevel":"max","effectiveLevel":"unknown"}}}}),
+        );
+        emit(
+            json!({"type":"tool.updated","payload":{"kind":"scheduled","toolCallId":"read-1","toolName":"Read"}}),
+        );
+        for _ in 0..250 {
+            emit(
+                json!({"type":"model.streaming","payload":{"kind":"reasoning_delta","delta":"fragment"}}),
+            );
+        }
+        emit(json!({"type":"model.streaming","payload":{"kind":"text_delta","delta":"ZCODE"}}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while !Path::new("fixture-finish-zcode-streaming").exists()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        emit(json!({"type":"model.streaming","payload":{"kind":"text_delta","delta":"_OK"}}));
+        emit(
+            json!({"type":"tool.updated","payload":{"kind":"result","toolCallId":"read-1","result":{"success":true}}}),
+        );
+        emit(json!({"type":"turn.completed"}));
+        emit(json!({"type":"result","sessionId":reported_session}));
+        return;
     }
     let long_answer = (prompt == "long-output").then(|| format!("A{}■", "€✓".repeat(30_000)));
     let answer = if prompt == "schema-wrong-type" {
