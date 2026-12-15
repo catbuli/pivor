@@ -1,12 +1,16 @@
 # Third-Party Notices
 
-## UI Components
+## MIT-Licensed Components and Assets
 
 `apps/desktop/src/ui` contains components and styles adapted from the official [shadcn/ui](https://github.com/shadcn-ui/ui) registry under the MIT License. Component configuration is maintained in `apps/desktop/components.json`.
 
 MIT License
 
 Copyright (c) 2023 shadcn
+
+Copyright (c) 2023 LobeHub
+
+Copyright (c) 2026 yetone
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -30,14 +34,10 @@ SOFTWARE.
 
 The interface displays official product names — Codex, Antigravity, ZCode, DeepSeek Harness, Hermes Agent, and Claude Code — solely to identify the corresponding executors and MCP clients. Their inclusion does not imply official endorsement by their respective owners.
 
-Assets in `apps/desktop/public/brands` identify the corresponding products. The following assets are sourced unmodified from their official channels:
+Pivor vendors the CLI icon files in `apps/desktop/public/brands` from Magpie's icon collection, which includes assets from Lobe Icons. SVG files declare a 128 × 128 px default canvas for standalone previews and retain the upstream artwork and viewBox. The MIT notices above apply to the respective collections. [Magpie source snapshot](https://github.com/yetone/magpie/tree/c8b28a00d701b4882dbdc7efcfb280a645530fb3/internal/gui/assets/icons) · [Magpie license](https://github.com/yetone/magpie/blob/c8b28a00d701b4882dbdc7efcfb280a645530fb3/LICENSE) · [Lobe Icons license](https://github.com/lobehub/lobe-icons/blob/master/LICENSE)
 
-- `openai-black.svg`, `openai-white.svg`: OpenAI Monoblossom mark used for Codex ([Brand Guidelines](https://openai.com/brand/), [Logo Package](https://cdn.openai.com/brand/OpenAI-Logos-2025.zip)).
-- `antigravity.svg`: Google Antigravity full-color mark ([Press Assets](https://antigravity.google/press/), [Original SVG](https://antigravity.google/assets/image/brand/antigravity-icon__full-color.svg)).
-- `zcode.png`: ZCode official 48px icon ([Website](https://zcode.z.ai/en), [Original PNG](https://zcode.z.ai/favicon-48x48.png?v=20260707-transparent)).
-- `deepseek.svg`: DeepSeek Harness official repository favicon ([Source SVG](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/website/public/favicon.svg)).
-- `hermes.svg`: Nous Research Hermes Agent official repository favicon ([Source SVG](https://github.com/NousResearch/hermes-agent/blob/a6d60eda2aa6d0bf59189a79647ca8e35600a141/website/static/img/favicon.svg)).
+- Active CLI icons are `codex-color.svg`, `antigravity-color.svg`, `claudecode-color.svg`, `zcode.png`, `deepseek-color.svg`, and `hermes.svg`. DeepSeek Harness uses the DeepSeek brand mark.
+- The collection includes icons for potential Chinese CLI integrations: Kimi Code (`kimi.svg`), MiniMax Code (`minimax-color.svg`), Qwen Code (`qwen-color.svg`), Qoder CLI (`qoder.svg`), CodeBuddy Code (`codebuddy-color.svg`), MiMo Code (`mimocode.svg`), and StepCode (`stepfun.svg`).
+- Other reserved icons include Amp, Cline, Copilot CLI, Crush, Factory Droid, Gemini CLI, Goose, Kilo Code, Mistral Vibe, OpenCode, and Pi. Reserved icons are assets for possible integrations.
 
-`claude.svg` is a simplified vector redraw by Pivor of the Claude asterisk in terracotta, used to identify Anthropic's Claude Code CLI and desktop Code mode. It is not an official distributed brand asset. Claude and Claude Code are trademarks of Anthropic.
-
-These brand marks and trademarks remain the property of their respective owners and are excluded from Pivor's Apache License 2.0. The OpenAI mark switches between its official black and white variants according to the system color scheme; the other official marks preserve their original colors.
+The brand marks and trademarks remain the property of their respective owners and are excluded from Pivor's Apache License 2.0.
