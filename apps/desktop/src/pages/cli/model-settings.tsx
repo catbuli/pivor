@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { List, RefreshCw } from 'lucide-react'
 import { api, errorMessage } from '@/api'
-import type { CliCapabilities, CliConfig, CliModelCatalog } from '@/bindings'
+import type { CliCapabilities, CliConfig, CliId, CliModelCatalog } from '@/bindings'
 import { cliNames } from '@/lib/cli-labels'
 import { useToast } from '@/lib/use-toast'
 import { Button } from '@/ui/components/button'
@@ -14,17 +14,27 @@ import zcodePlanModels from '../../../../../crates/service/src/adapters/zcode/pl
 type Props = {
   cli: CliConfig
   capabilities?: CliCapabilities
-  executableFound: boolean
+  resolvedPath: string | null
   disabled: boolean
   onEnvironmentChanged: () => Promise<void>
   onChange: (patch: Partial<CliConfig>) => void
 }
 
 type Query = {
-  executable: string
+  key: string
   catalog?: CliModelCatalog
   loading: boolean
   error?: string
+}
+
+const catalogCache = new Map<string, CliModelCatalog>()
+
+function catalogCacheKey(
+  cliId: CliId,
+  executable: string,
+  resolvedPath: string | null,
+) {
+  return JSON.stringify([cliId, executable, resolvedPath ?? ''])
 }
 
 const zcodeSelections = [
@@ -122,13 +132,18 @@ export function ZcodeModelSettings({
 export function ModelSettings({
   cli,
   capabilities,
-  executableFound,
+  resolvedPath,
   disabled,
   onEnvironmentChanged,
   onChange,
 }: Props) {
   const { t } = useI18n()
-  const [query, setQuery] = useState<Query | null>(null)
+  const executableFound = !!resolvedPath
+  const key = catalogCacheKey(cli.id, cli.executable, resolvedPath)
+  const [query, setQuery] = useState<Query | null>(() => {
+    const cached = catalogCache.get(key)
+    return cached ? { key, catalog: cached, loading: false } : null
+  })
   const [manualModel, setManualModel] = useState(false)
   const generation = useRef(0)
   const notify = useToast()
@@ -141,11 +156,9 @@ export function ModelSettings({
       const current = ++generation.current
       const executable = cli.executable
       setQuery((previous) => ({
-        executable,
+        key,
         catalog:
-          !refresh && previous?.executable === executable
-            ? previous.catalog
-            : undefined,
+          previous?.key === key ? previous.catalog : catalogCache.get(key),
         loading: true,
       }))
       try {
@@ -154,9 +167,11 @@ export function ModelSettings({
           executable,
           refresh,
         })
+        catalogCache.set(key, catalog)
         if (current === generation.current) {
-          if (!refresh) setQuery({ executable, catalog, loading: false })
-          else notify({ tone: 'success', message: () => t('models.refreshed') })
+          setQuery({ key, catalog, loading: false })
+          if (refresh)
+            notify({ tone: 'success', message: () => t('models.refreshed') })
         }
       } catch (error) {
         if (current !== generation.current) return
@@ -167,9 +182,9 @@ export function ModelSettings({
             message: () => t('models.refreshFailed', { message }),
           })
         setQuery((previous) => ({
-          executable,
+          key,
           catalog:
-            previous?.executable === executable ? previous.catalog : undefined,
+            previous?.key === key ? previous.catalog : catalogCache.get(key),
           loading: false,
           error: message,
         }))
@@ -178,11 +193,12 @@ export function ModelSettings({
           await onEnvironmentChanged()
       }
     },
-    [cli.id, cli.executable, notify, t, onEnvironmentChanged],
+    [cli.id, cli.executable, key, notify, t, onEnvironmentChanged],
   )
 
   useEffect(() => {
-    if (disabled || !supported || !executableFound) return
+    if (disabled || !supported || !executableFound || catalogCache.has(key))
+      return
     const request = generation.current
     const timer = window.setTimeout(() => {
       if (generation.current === request) void load(false)
@@ -191,9 +207,9 @@ export function ModelSettings({
       window.clearTimeout(timer)
       generation.current += 1
     }
-  }, [load, disabled, supported, executableFound])
+  }, [load, disabled, supported, executableFound, key])
 
-  const current = query?.executable === cli.executable ? query : null
+  const current = query?.key === key ? query : null
   const catalog = current?.catalog
   const modelSupported =
     catalog?.model_override ?? capabilities?.model_override ?? false

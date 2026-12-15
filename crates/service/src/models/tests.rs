@@ -122,3 +122,67 @@ async fn cancelled_query_terminates_descendant_processes() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(size, alive.metadata().unwrap().len());
 }
+
+#[tokio::test]
+async fn persisted_cache_survives_restart_and_respects_refresh_and_binary_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache_path = directory.path().join("model-catalog-cache.json");
+    let environment = ExecutableEnvironment::from_paths([
+        Path::new("/usr/bin").to_path_buf(),
+        Path::new("/bin").to_path_buf(),
+    ]);
+    let executable = fixture(directory.path(), "codex-fixture");
+    response(directory.path(), "model-persisted");
+    let first = ModelDiscovery::with_cache_path(cache_path.clone());
+    let catalog = first
+        .query(CliId::Codex, &executable, &environment, false)
+        .await
+        .unwrap();
+    assert_eq!(catalog.models[0].id, "model-persisted");
+
+    response(directory.path(), "model-updated");
+    let restarted = ModelDiscovery::with_cache_path(cache_path.clone());
+    assert_eq!(
+        restarted
+            .cached_efforts(CliId::Codex, &executable, &environment)
+            .await,
+        ["custom-level"]
+    );
+    assert_eq!(
+        restarted
+            .query(CliId::Codex, &executable, &environment, false)
+            .await
+            .unwrap()
+            .models[0]
+            .id,
+        "model-persisted"
+    );
+    assert_eq!(
+        restarted
+            .query(CliId::Codex, &executable, &environment, true)
+            .await
+            .unwrap()
+            .models[0]
+            .id,
+        "model-updated"
+    );
+
+    let after_refresh = ModelDiscovery::with_cache_path(cache_path);
+    assert_eq!(
+        after_refresh
+            .query(CliId::Codex, &executable, &environment, false)
+            .await
+            .unwrap()
+            .models[0]
+            .id,
+        "model-updated"
+    );
+
+    std::fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(
+        after_refresh
+            .query(CliId::Codex, &executable, &environment, false)
+            .await
+            .is_err()
+    );
+}

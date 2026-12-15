@@ -73,6 +73,7 @@ impl TaskManager {
         log: Arc<ServiceLog>,
         origin: ServiceOrigin,
     ) -> Self {
+        let model_cache = data_dir.join("model-catalog-cache.json");
         Self(Arc::new(Inner {
             origin,
             store,
@@ -91,7 +92,7 @@ impl TaskManager {
             worktree_revision: AtomicU64::new(0),
             stopping: CancellationToken::new(),
             executables: ExecutableDiscovery::default(),
-            models: crate::models::ModelDiscovery::default(),
+            models: crate::models::ModelDiscovery::with_cache_path(model_cache),
         }))
     }
 

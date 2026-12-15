@@ -1,17 +1,20 @@
 use crate::{
     adapters,
     executables::ExecutableEnvironment,
+    files,
     process::{ManagedChild, capture_output, read_bounded},
+    service_log,
 };
-use pivor_core::{ApiError, CliId, CliModelCatalog};
+use pivor_core::{ApiError, CliId, CliModelCatalog, ServiceLogLevel};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    io,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Weak},
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines, Take},
@@ -22,25 +25,46 @@ use tokio::{
 
 const MAX_QUERY_BYTES: u64 = 2 * 1024 * 1024;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(25);
-const CACHE_DURATION: Duration = Duration::from_secs(300);
+const MAX_CACHE_ENTRIES: usize = 32;
+
+struct CacheEntry {
+    queried_at: Option<Instant>,
+    catalog: CliModelCatalog,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedModelEntry {
+    key: ModelKey,
+    catalog: CliModelCatalog,
+}
 
 #[derive(Default)]
 pub struct ModelDiscovery {
-    cache: Mutex<HashMap<ModelKey, (Instant, CliModelCatalog)>>,
+    cache_path: Option<PathBuf>,
+    cache: Mutex<HashMap<ModelKey, CacheEntry>>,
     queries: Mutex<HashMap<ModelKey, Weak<Mutex<()>>>>,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct ModelKey {
     id: CliId,
     executable: String,
     path: Option<PathBuf>,
     execution_root: Option<PathBuf>,
     size: Option<u64>,
-    modified: Option<SystemTime>,
+    modified: Option<(u64, u32)>,
 }
 
 impl ModelDiscovery {
+    pub fn with_cache_path(cache_path: PathBuf) -> Self {
+        let entries = load_persisted_cache(&cache_path);
+        Self {
+            cache_path: Some(cache_path),
+            cache: Mutex::new(entries),
+            queries: Mutex::new(HashMap::new()),
+        }
+    }
+
     pub async fn query(
         &self,
         id: CliId,
@@ -64,10 +88,13 @@ impl ModelDiscovery {
             gate
         };
         let _query = gate.lock().await;
-        if let Some((queried, catalog)) = self.cache.lock().await.get(&key)
-            && ((!refresh && queried.elapsed() < CACHE_DURATION) || *queried >= requested_at)
+        if let Some(entry) = self.cache.lock().await.get(&key)
+            && (!refresh
+                || entry
+                    .queried_at
+                    .is_some_and(|queried| queried >= requested_at))
         {
-            return Ok(catalog.clone());
+            return Ok(entry.catalog.clone());
         }
         let catalog = if !adapters::supports_model_override(id)
             && !adapters::supports_reasoning_override(id)
@@ -87,9 +114,41 @@ impl ModelDiscovery {
                 .await
                 .map_err(|_| query_error("The query timed out. Check the CLI login and network connection, then try again"))??
         };
-        let mut cache = self.cache.lock().await;
-        cache.retain(|_, (time, _)| time.elapsed() < CACHE_DURATION);
-        cache.insert(key, (Instant::now(), catalog.clone()));
+        let persisted = {
+            let mut cache = self.cache.lock().await;
+            cache.insert(
+                key.clone(),
+                CacheEntry {
+                    queried_at: Some(Instant::now()),
+                    catalog: catalog.clone(),
+                },
+            );
+            while cache.len() > MAX_CACHE_ENTRIES {
+                let oldest = cache
+                    .iter()
+                    .filter(|(existing, _)| *existing != &key)
+                    .min_by_key(|(_, entry)| entry.queried_at)
+                    .map(|(existing, _)| existing.clone());
+                let Some(oldest) = oldest else {
+                    break;
+                };
+                cache.remove(&oldest);
+            }
+            self.cache_path.as_ref().map(|_| {
+                cache
+                    .iter()
+                    .map(|(entry_key, entry)| PersistedModelEntry {
+                        key: entry_key.clone(),
+                        catalog: entry.catalog.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        if let (Some(cache_path), Some(entries)) = (self.cache_path.clone(), persisted) {
+            let _ =
+                service_log::spawn_blocking(move || save_persisted_cache(&cache_path, &entries))
+                    .await;
+        }
         Ok(catalog)
     }
 
@@ -107,8 +166,7 @@ impl ModelDiscovery {
             .lock()
             .await
             .get(&key)
-            .filter(|(time, _)| time.elapsed() < CACHE_DURATION)
-            .map(|(_, catalog)| catalog.reasoning_efforts.clone())
+            .map(|entry| entry.catalog.reasoning_efforts.clone())
             .unwrap_or_default()
     }
 }
@@ -122,7 +180,61 @@ fn cache_key(id: CliId, executable: &str, environment: &ExecutableEnvironment) -
         path,
         execution_root: environment.directories(id).execution,
         size: metadata.as_ref().map(std::fs::Metadata::len),
-        modified: metadata.and_then(|value| value.modified().ok()),
+        modified: metadata
+            .and_then(|value| value.modified().ok())
+            .and_then(timestamp_parts),
+    }
+}
+
+fn timestamp_parts(time: SystemTime) -> Option<(u64, u32)> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| (duration.as_secs(), duration.subsec_nanos()))
+}
+
+fn load_persisted_cache(path: &Path) -> HashMap<ModelKey, CacheEntry> {
+    let Ok(bytes) = fs::read(path) else {
+        return HashMap::new();
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<PersistedModelEntry>>(&bytes) else {
+        return HashMap::new();
+    };
+    entries
+        .into_iter()
+        .take(MAX_CACHE_ENTRIES)
+        .map(|entry| {
+            (
+                entry.key,
+                CacheEntry {
+                    queried_at: None,
+                    catalog: entry.catalog,
+                },
+            )
+        })
+        .collect()
+}
+
+fn save_persisted_cache(path: &Path, entries: &[PersistedModelEntry]) {
+    let Some(directory) = path.parent() else {
+        return;
+    };
+    let Ok(bytes) = serde_json::to_vec(entries) else {
+        return;
+    };
+    if let Err(error) = fs::create_dir_all(directory)
+        .and_then(|()| files::stage_file(directory, &bytes))
+        .and_then(|staged| staged.persist(path).map_err(|error| error.error))
+    {
+        service_log::record(
+            ServiceLogLevel::Warn,
+            "service/models",
+            "Could not save cached CLI model catalog",
+            Some(format!(
+                "{} | {}",
+                path.display(),
+                service_log::io_detail(&error)
+            )),
+        );
     }
 }
 

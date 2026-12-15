@@ -282,15 +282,10 @@ export function CliPage({
             />
           ) : (
             <ModelSettings
-              key={JSON.stringify([
-                cli.id,
-                cli.executable,
-                path,
-                connections.scanId,
-              ])}
+              key={JSON.stringify([cli.id, cli.executable, path])}
               cli={cli}
               capabilities={status?.capabilities}
-              executableFound={!!path}
+              resolvedPath={path}
               disabled={disabled || connections.scanning}
               onEnvironmentChanged={connections.syncEnvironment}
               onChange={(patch) => onCliChange(cli.id, patch)}
