@@ -59,7 +59,7 @@ fn interpolation_replaces_named_parameters_without_expanding_values() {
     );
     assert_eq!(
         Locale::En.format("tray.serviceRunningWithTasks", &[("count", "3")]),
-        "MCP Server running · 3 active"
+        "Pivor Service running · 3 active"
     );
     let label = Locale::ZhCn.format("tray.serviceRunningWithTasks", &[("count", "3")]);
     assert_eq!(
@@ -68,7 +68,7 @@ fn interpolation_replaces_named_parameters_without_expanding_values() {
             .text("tray.serviceRunningWithTasks")
             .replace("{{count}}", "3")
     );
-    assert_ne!(label, "MCP Server running · 3 active");
+    assert_ne!(label, "Pivor Service running · 3 active");
     assert_eq!(
         Locale::ZhCn.format("tray.tooltip", &[("status", &label)]),
         format!("Pivor - {label}")

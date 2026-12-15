@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(status.title().as_deref(), Some("7"));
         assert_eq!(
             status.label(Locale::ZhCn),
-            "MCP 服务运行中 · 2 项待审批，7 个活动任务"
+            "Pivor 服务运行中 · 2 项待审批，7 个活动任务"
         );
         let TrayStatus::Online(tasks) = status else {
             panic!()
@@ -322,17 +322,17 @@ mod tests {
     #[test]
     fn headers_and_badges_follow_service_state() {
         for (status, label) in [
-            (TrayStatus::Connecting, "Connecting to MCP Server…"),
-            (TrayStatus::Stopped, "MCP Server stopped"),
-            (TrayStatus::Disconnected, "MCP Server disconnected"),
-            (TrayStatus::online(vec![]), "MCP Server running"),
+            (TrayStatus::Connecting, "Connecting to Pivor Service…"),
+            (TrayStatus::Stopped, "Pivor Service stopped"),
+            (TrayStatus::Disconnected, "Pivor Service disconnected"),
+            (TrayStatus::online(vec![]), "Pivor Service running"),
         ] {
             assert_eq!(status.title(), None);
             assert_eq!(status.label(Locale::En), label);
         }
         let status = TrayStatus::online(vec![task("a", Running, "1")]);
         assert_eq!(status.title().as_deref(), Some("1"));
-        assert_eq!(status.label(Locale::En), "MCP Server running · 1 active");
+        assert_eq!(status.label(Locale::En), "Pivor Service running · 1 active");
     }
 
     #[test]
