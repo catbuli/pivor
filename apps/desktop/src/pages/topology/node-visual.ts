@@ -92,6 +92,11 @@ const callerGlass = {
   bevel: 0.024,
   y: 0.125,
 }
+const providerRim = { radius: 0.99, height: 0.064, y: 0.095 }
+export const providerRimSurface = {
+  radius: providerRim.radius - 0.014,
+  y: providerRim.y + providerRim.height + 0.002,
+}
 
 function roundedSquare(
   half: number,
@@ -325,7 +330,7 @@ export class NodeVisual {
             callerRim.depth,
             callerRim.bevel,
           )
-        : bevel(0.99, 0.064, 0.028),
+        : bevel(providerRim.radius, providerRim.height, 0.028),
       new MeshStandardMaterial({
         metalness: 0.72,
         roughness: 0.22,
@@ -377,7 +382,7 @@ export class NodeVisual {
       }),
     )
     this.body.rotation.x = MathUtils.degToRad(10)
-    this.metal.position.y = caller ? callerRim.y : 0.095
+    this.metal.position.y = caller ? callerRim.y : providerRim.y
     this.glass.position.y = caller ? callerGlass.y : -0.04
     this.edge.position.y = this.glass.position.y
     this.edge.renderOrder = 3

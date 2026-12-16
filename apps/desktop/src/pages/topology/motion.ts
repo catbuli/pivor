@@ -15,7 +15,7 @@ export const terminalTtl = {
   cancelled: 650,
 } satisfies Record<TerminalState, number>
 
-const transitionDuration = {
+export const transitionDuration = {
   ...terminalTtl,
   dispatch: 780,
   handoff: 1100,

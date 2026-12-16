@@ -24,15 +24,18 @@ import {
   FocusOpacity,
   stableHash,
   terminalState,
+  transitionDuration,
   transitionProgress,
 } from './motion'
 import type { NodeFeedback } from './node-visual'
 import type { TopologyPalette } from './palette'
+import { echoBeat, RouteEcho, type RouteEchoFrame } from './route-echo'
 import { markerMaterial, ribbonMaterial } from './route-shader'
 import type { EdgeVisualModel, RouteState } from './types'
 
 const sampleCount = 80
 const maxMarkers = 16
+const launchArrival = 0.2 + 0.66
 const detourOffsets = Array.from({ length: 6 }, (_, index) => [
   16 * (index + 1),
   -16 * (index + 1),
@@ -147,7 +150,9 @@ export class RouteVisual {
   private readonly material = ribbonMaterial()
   private readonly markers = new Markers()
   private readonly ribbon = new Mesh(this.geometry, this.material)
-  private readonly phase: number
+  private echo?: RouteEcho
+  private phase: number
+  private pinnedPhase = false
   private readonly cycle: number
   private readonly travelSpan: number
   private readonly screen: ScreenPoint[] = this.points.map(() => ({
@@ -229,6 +234,20 @@ export class RouteVisual {
 
   updateEndpoints(source: NodePlacement, target: NodePlacement) {
     routeCurve(this.model.route, source, target, this.curve)
+  }
+
+  syncEcho(
+    frame: RouteEchoFrame | undefined,
+    agent: Vector3 | undefined,
+    body: Group | undefined,
+    camera: Camera,
+  ) {
+    if (!frame || !agent || !body) {
+      this.echo?.hide()
+      return
+    }
+    this.echo ??= new RouteEcho(this.group)
+    this.echo.render(frame, agent, body, camera, this.width, this.height)
   }
 
   project(
@@ -442,7 +461,7 @@ export class RouteVisual {
     reduced: boolean,
     palette: TopologyPalette,
     elapsed = 16,
-    reduceOpacityMotion = reduced,
+    prefersReducedMotion = reduced,
   ) {
     const { route, presentation, emphasis } = this.model
     const {
@@ -472,29 +491,41 @@ export class RouteVisual {
     const fading = this.focusOpacity.advance(
       emphasis === 'muted',
       elapsed,
-      reduceOpacityMotion,
+      prefersReducedMotion,
     )
     const opacity = this.focusOpacity.value
-    const cycle = this.cycle
-    const travel = (offset: number) => {
-      const elapsed = ((offset % cycle) + cycle) % cycle
-      return elapsed / this.travelSpan
-    }
+    const cyclePhase = (offset: number) =>
+      MathUtils.euclideanModulo(offset, this.cycle)
     const launched =
       transition?.kind === 'dispatch'
-        ? 780
+        ? transitionDuration.dispatch
         : transition?.kind === 'dequeue'
           ? 0
           : transition?.kind === 'handoff'
-            ? 1100
+            ? transitionDuration.handoff
             : transition?.kind === 'resumeStart'
-              ? 600
+              ? transitionDuration.resumeStart
               : undefined
-    const clock =
-      launched !== undefined && activeTaskIds.length === 1
-        ? Math.max(0, age - launched)
-        : streamTime + this.phase
-    let head = running && !reduced ? travel(clock) : -1
+    if (activeTaskIds.length === 0) this.pinnedPhase = false
+    else if (activeTaskIds.length > 1) this.pinnedPhase = true
+    const useLaunchClock =
+      launched !== undefined && activeTaskIds.length === 1 && !this.pinnedPhase
+    const clock = useLaunchClock
+      ? Math.max(0, age - launched)
+      : streamTime + this.phase
+    if (useLaunchClock) this.phase = clock - streamTime
+    const periodicPhase = cyclePhase(clock)
+    const sinceArrival = (phase: number) => cyclePhase(phase - this.travelSpan)
+    let arrivalAge = sinceArrival(periodicPhase)
+    if (transition && launched !== undefined) {
+      const duration = transitionDuration[transition.kind]
+      const launchStream =
+        transition.kind === 'handoff' || transition.kind === 'resumeStart'
+      if (age - arrivalAge < duration) {
+        arrivalAge = launchStream ? age - duration * launchArrival : -1
+      }
+    }
+    let head = running && !reduced ? periodicPhase / this.travelSpan : -1
     let min = 0
     let max = 1
     let fade = state === 'verifying' ? 0.35 : 1
@@ -549,7 +580,7 @@ export class RouteVisual {
     ) {
       const transfer = motion === 'handoff'
       const growth = easeOut((progress - 0.18) / (transfer ? 0.67 : 0.63))
-      const flying = clamp01((progress - 0.2) / 0.66)
+      const flying = clamp01((progress - 0.2) / (launchArrival - 0.2))
       if (activeTaskIds.length === 1) max = Math.max(growth, flying)
       if (transfer || motion === 'resumeStart')
         head = flying > 0 ? this.fractionAtDistance(this.length * flying) : -1
@@ -575,7 +606,7 @@ export class RouteVisual {
         }
     } else if (motion === 'dequeue' && running && activeTaskIds.length === 1) {
       dash = 5 * (1 - easeOut(progress))
-      head = (progress * 340) / this.travelSpan
+      head = (progress * transitionDuration.dequeue) / this.travelSpan
     } else if (state === 'waiting') {
       const p = this.fractionAtDistance(
         this.length *
@@ -590,12 +621,14 @@ export class RouteVisual {
         motion === 'pause' ? easeOut(progress) : 1,
       )
     } else if (transition?.kind === 'unpause' && running && !reduced) {
+      const phase = cyclePhase(age - transitionDuration.unpause + this.travelSpan)
       head =
         motion === 'unpause'
           ? this.fractionAtDistance(
               this.length * (0.68 + 0.32 * progress ** 1.8),
             )
-          : travel(age - 420 + this.travelSpan)
+          : phase / this.travelSpan
+      arrivalAge = age < transitionDuration.unpause ? -1 : sinceArrival(phase)
     }
 
     if (running && waitingCount)
@@ -705,9 +738,17 @@ export class RouteVisual {
     uniforms.doubleTail.value = motion === 'handoff' ? 1 : 0
     uniforms.flowStrength.value = state === 'verifying' ? 0 : 1
 
+    const beat =
+      running &&
+      this.projected &&
+      route.targetId.startsWith('preset:') &&
+      (!reduced || prefersReducedMotion)
+        ? echoBeat(arrivalAge, prefersReducedMotion)
+        : undefined
     return {
       source,
       target,
+      echo: beat && { ...beat, tint: relationColor, opacity },
       fading,
       moving:
         !reduced &&
@@ -721,6 +762,7 @@ export class RouteVisual {
   }
 
   dispose() {
+    this.echo?.dispose()
     this.geometry.dispose()
     this.material.dispose()
     this.markers.dispose()

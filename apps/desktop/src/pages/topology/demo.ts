@@ -174,6 +174,9 @@ export function demoTimeline(
               include_prompt: false,
               include_output: false,
               include_changes: true,
+              history_scope: 'turn',
+              include_steps: false,
+              include_diff_stats: false,
             }
           : undefined,
         permission: hasApproval ? 'allow_edits' : 'read_only',

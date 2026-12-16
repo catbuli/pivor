@@ -894,6 +894,17 @@ export class TopologyScene {
         elapsed,
         this.reduced.matches,
       )
+      const recipient =
+        feedback.echo &&
+        this.input?.nodes.find(({ participant }) => participant.id === targetId)
+          ?.participant
+      const owner = recipient?.parentId && this.nodes.get(recipient.parentId)
+      visual.syncEcho(
+        feedback.echo,
+        recipient && this.placements.get(targetId)?.position,
+        owner?.body,
+        this.camera,
+      )
       setFeedback(sourceId, feedback.source)
       setFeedback(targetId, feedback.target)
       animate ||= playing && feedback.moving

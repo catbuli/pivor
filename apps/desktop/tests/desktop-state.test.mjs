@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { PerspectiveCamera, Raycaster, Vector3 } from 'three'
+import { Group, PerspectiveCamera, Raycaster, Vector3 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { register } from 'tsx/esm/api'
 
@@ -2317,6 +2317,182 @@ test('native resume launch and input unpause have independent timing', () => {
   assert.equal(transitionProgress(start, 700), 1)
   assert.equal(transitionProgress(unpause, 310), 0.5)
   assert.equal(transitionProgress(unpause, 520), 1)
+})
+
+function echoRoute(id, relation, camera, target = new Vector3(3, 0.55, 0), targetId = `preset:${id}`) {
+  const route = { id, sourceId: 'caller:test', targetId, relation }
+  const source = { position: new Vector3(-4, 0, 0), radius: 0.5 }
+  const agent = { position: target, radius: 0.15 }
+  const visual = new RouteVisual(
+    { route, presentation: { primaryState: 'running', activeTaskIds: ['active'] }, emphasis: 'normal' },
+    routeCurve(route, source, agent),
+  )
+  const project = () => {
+    camera.updateMatrixWorld()
+    const outline = (position) => {
+      const p = position.clone().project(camera)
+      return agentOutline({ x: 450 * (p.x + 1), y: 325 * (1 - p.y) })
+    }
+    visual.updateEndpoints(source, agent)
+    visual.project(camera, 900, 650, outline(source.position), outline(target), [], 0, 0, 16)
+  }
+  project()
+  return { visual, project, head: visual.group.children[0].material.uniforms }
+}
+
+function echoCamera() {
+  const camera = new PerspectiveCamera(cameraFov, 900 / 650)
+  camera.position.copy(viewDirection).multiplyScalar(18)
+  camera.lookAt(0, 0, 0)
+  return camera
+}
+
+test('echo follows the rendered leading head at arrival, including launch and unpause', () => {
+  const camera = echoCamera()
+  for (const [relation, kind, duration, firstArrival] of [
+    ['dispatch', 'dispatch', 780, undefined],
+    ['handoff', 'handoff', 1100, 946],
+    ['resume', 'resumeStart', 600, 516],
+    ['resume', 'unpause', 420, 420],
+  ]) {
+    const { visual, project, head } = echoRoute(kind, relation, camera)
+    visual.model.presentation.transition = { kind, at: 0 }
+    const draw = (age) => visual.render(age, age, false, palettes.light).echo
+    if (firstArrival !== undefined) {
+      assert.equal(draw(firstArrival - 0.1), undefined)
+      assert.ok(draw(firstArrival + 0.1).agentWave > 0)
+      assert.ok(Math.abs(head.pathLength.value - head.headOne.value) < 0.1)
+      assert.equal(draw(firstArrival + 219).rim, 0)
+      assert.ok(draw(firstArrival + 221).rimWave > 0)
+    } else {
+      assert.equal(draw(duration), undefined)
+      assert.equal(draw(duration + visual.travelSpan - 0.1), undefined)
+    }
+    const periodicArrival = kind === 'unpause'
+      ? duration + visual.cycle
+      : duration + visual.travelSpan
+    assert.equal(draw(periodicArrival - 0.1), undefined)
+    const arrival = draw(periodicArrival + 0.1)
+    assert.ok(arrival.halo > 0)
+    assert.equal(arrival.tint, palettes.light[relation])
+    assert.ok(Math.abs(head.pathLength.value - head.headOne.value) < 0.1)
+    if (relation === 'resume') assert.equal(head.headOne.value - head.headTwo.value, 14)
+    const originalLength = head.pathLength.value
+    camera.position.multiplyScalar(1.06)
+    project()
+    assert.deepEqual(draw(periodicArrival + 0.1), arrival)
+    assert.notEqual(head.pathLength.value, originalLength)
+    assert.equal(draw(periodicArrival + 219).rim, 0)
+    assert.ok(draw(periodicArrival + 221).rimWave > 0)
+    assert.equal(draw(periodicArrival + 421).agentWave, 0)
+    assert.equal(draw(periodicArrival + 671), undefined)
+    assert.ok(draw(periodicArrival + visual.cycle + 0.1).halo > 0)
+    visual.dispose()
+  }
+})
+
+test('parallel Agent echoes keep independent phase, live rim bearing and disposable meshes', () => {
+  const camera = echoCamera()
+  const body = new Group()
+  body.rotation.x = 0.15
+  const left = new Vector3(-2, 0.55, 1)
+  const right = new Vector3(3, 0.55, -0.6)
+  const a = echoRoute('worker', 'dispatch', camera, left)
+  const b = echoRoute('architect', 'handoff', camera, right)
+  const firstHit = (visual) => visual.travelSpan + 8 * visual.cycle - visual.phase
+  const aHit = firstHit(a.visual)
+  const bHit = firstHit(b.visual)
+  assert.notEqual(aHit, bHit)
+  const draw = (visual, time, reduced = false) => visual.render(time, time, reduced, palettes.dark).echo
+  const early = draw(a.visual, aHit + 1)
+  assert.ok(early.halo > 0)
+  assert.notDeepEqual(draw(b.visual, aHit + 1), { ...early, tint: palettes.dark.handoff })
+  const frameA = draw(a.visual, aHit + 240)
+  const frameB = draw(b.visual, bHit + 240)
+  a.visual.syncEcho(frameA, left, body, camera)
+  b.visual.syncEcho(frameB, right, body, camera)
+  const [agentA, rimA] = a.visual.group.children.slice(2)
+  const [, rimB] = b.visual.group.children.slice(2)
+  const aUniforms = rimA.material.uniforms
+  const bUniforms = rimB.material.uniforms
+  assert.ok(rimA.visible && rimB.visible)
+  assert.notEqual(rimA.material, rimB.material)
+  assert.ok(aUniforms.bearing.value.x < 0 && bUniforms.bearing.value.x > 0)
+  assert.equal(aUniforms.tint.value.getHexString(), palettes.dark.dispatch.slice(1).toLowerCase())
+  assert.equal(bUniforms.tint.value.getHexString(), palettes.dark.handoff.slice(1).toLowerCase())
+  const before = aUniforms.bearing.value.clone()
+  left.set(1, 0.55, 2)
+  a.visual.syncEcho(frameA, left, body, camera)
+  assert.ok(aUniforms.bearing.value.x > 0)
+  assert.notDeepEqual(aUniforms.bearing.value, before)
+  assert.ok(bUniforms.bearing.value.x > 0)
+
+  a.visual.model.emphasis = 'muted'
+  const quiet = draw(a.visual, aHit + 245, true)
+  assert.equal(quiet.opacity, 0.29)
+  assert.ok(quiet.rim > 0)
+  assert.equal(quiet.agentWave, 0)
+  assert.equal(quiet.rimWave, 0)
+  assert.equal(quiet.halo, 0)
+  assert.deepEqual(draw(a.visual, aHit + 1900, true), quiet)
+  a.visual.syncEcho(quiet, left, body, camera)
+  assert.equal(agentA.visible, false)
+  assert.equal(aUniforms.wave.value, 0)
+  assert.equal(aUniforms.opacity.value, 0.29)
+  a.visual.syncEcho(undefined, left, body, camera)
+  assert.equal(rimA.visible, false)
+
+  const disposed = new Set()
+  for (const resource of [agentA.material, rimA.material, rimA.geometry])
+    resource.addEventListener('dispose', () => disposed.add(resource))
+  a.visual.dispose()
+  assert.equal(disposed.size, 3)
+  assert.equal(agentA.parent, null)
+  assert.equal(rimA.parent, null)
+  b.visual.dispose()
+})
+
+test('echo is gated by an executing preset route and suppressed while scrubbing', () => {
+  const camera = echoCamera()
+  const { visual } = echoRoute('gated', 'dispatch', camera)
+  const time = visual.travelSpan + visual.cycle - visual.phase + 10
+  const draw = (reduced, preference) => visual.render(time, time, reduced, palettes.light, 16, preference).echo
+  for (const state of ['queued', 'waiting', 'cancelling', 'verifying', 'failed', 'succeeded', 'interrupted', 'cancelled']) {
+    visual.model.presentation.primaryState = state
+    assert.equal(draw(false, false), undefined)
+    assert.equal(draw(true, true), undefined)
+  }
+  visual.model.presentation.primaryState = 'starting'
+  assert.ok(draw(false, false).agentWave > 0)
+  assert.equal(draw(true, false), undefined)
+  const { visual: provider } = echoRoute('provider', 'dispatch', camera, undefined, 'provider:codex')
+  assert.equal(provider.render(time, time, true, palettes.light).echo, undefined)
+  provider.dispose()
+  visual.dispose()
+})
+
+test('stream phase and echo stay continuous when active tasks aggregate 1 -> 2 -> 1', () => {
+  const camera = echoCamera()
+  const { visual } = echoRoute('aggregate', 'dispatch', camera)
+  const head = visual.material.uniforms
+  visual.model.presentation.transition = { kind: 'dispatch', at: 0 }
+  visual.model.presentation.activeTaskIds = ['a']
+  const single = visual.render(854, 854, false, palettes.light)
+  const headSingle = head.headOne.value / head.pathLength.value
+  assert.equal(single.echo, undefined)
+
+  visual.model.presentation.activeTaskIds = ['a', 'b']
+  const doubled = visual.render(870, 870, false, palettes.light)
+  const headDoubled = head.headOne.value / head.pathLength.value
+  assert.equal(doubled.echo, undefined)
+  assert.ok(Math.abs(headDoubled - headSingle) < 0.05)
+
+  visual.model.presentation.activeTaskIds = ['b']
+  const resumed = visual.render(886, 886, false, palettes.light)
+  const headResumed = head.headOne.value / head.pathLength.value
+  assert.equal(resumed.echo, undefined)
+  assert.ok(Math.abs(headResumed - headDoubled) < 0.05)
+  visual.dispose()
 })
 
 test('session turn lookup uses the latest count, paginates older turns and discards stale pages', async () => {
