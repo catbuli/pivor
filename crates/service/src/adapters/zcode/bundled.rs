@@ -29,17 +29,19 @@ pub fn build_command(executable: &Path) -> Option<Command> {
     let command = Command::new(executable);
     #[cfg(target_os = "macos")]
     let command = {
-        let runtime = resources.parent()?.join("MacOS/ZCode");
-        if runtime.is_file() && resources.join("app.asar").is_file() {
-            let mut command = Command::new(runtime);
-            command
-                .env("ELECTRON_RUN_AS_NODE", "1")
-                .arg("--import")
-                .arg(bundled_keyring_preload())
-                .arg(&entry);
-            command
-        } else {
-            command
+        let contents = resources.parent()?;
+        match bundled_runtime(contents).filter(|_| resources.join("app.asar").is_file()) {
+            Some(runtime) => {
+                let mut command = Command::new(runtime);
+                command
+                    .env("ELECTRON_RUN_AS_NODE", "1")
+                    .env("PIVOR_ZCODE_RESOURCES", resources)
+                    .arg("--import")
+                    .arg(bundled_keyring_preload())
+                    .arg(&entry);
+                command
+            }
+            None => command,
         }
     };
     let mut command = command;
@@ -50,6 +52,20 @@ pub fn build_command(executable: &Path) -> Option<Command> {
         }
     }
     Some(command)
+}
+
+#[cfg(target_os = "macos")]
+fn bundled_runtime(contents: &Path) -> Option<PathBuf> {
+    [
+        "Frameworks/ZCode Helper.app/Contents/MacOS/ZCode Helper",
+        "MacOS/ZCode",
+    ]
+    .into_iter()
+    .map(|relative| contents.join(relative))
+    .find(|path| {
+        which::which_in_global(path, None::<&std::ffi::OsStr>)
+            .is_ok_and(|mut paths| paths.any(|candidate| candidate == *path))
+    })
 }
 
 #[cfg(target_os = "macos")]

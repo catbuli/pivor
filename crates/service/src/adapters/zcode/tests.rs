@@ -311,51 +311,204 @@ fn finds_bundled_provider_resources_through_a_launcher_symlink() {
 }
 
 #[cfg(target_os = "macos")]
+const HELPER_EXECUTABLE: &str = "Frameworks/ZCode Helper.app/Contents/MacOS/ZCode Helper";
+#[cfg(target_os = "macos")]
+const APP_EXECUTABLE: &str = "MacOS/ZCode";
+#[cfg(target_os = "macos")]
+const APP_ARCHIVE: &str = "Resources/app.asar";
+#[cfg(target_os = "macos")]
+const PROVIDER_FILE: &str = "Resources/config/provider/zcode-builtin.json";
+
+#[cfg(target_os = "macos")]
+struct BundledApp {
+    directory: tempfile::TempDir,
+    contents: PathBuf,
+    resources: PathBuf,
+    entry: PathBuf,
+    launcher: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl BundledApp {
+    fn new(files: &[(&str, u32)]) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let contents = directory.path().join("ZCode.app/Contents");
+        let resources = contents.join("Resources");
+        let entry = resources.join("glm/zcode.cjs");
+        let launcher = directory.path().join("zcode");
+        for (relative, mode) in files {
+            write_file(&contents.join(relative), *mode);
+        }
+        write_file(&entry, 0o644);
+        std::os::unix::fs::symlink(&entry, &launcher).unwrap();
+        Self {
+            directory,
+            contents,
+            resources,
+            entry,
+            launcher,
+        }
+    }
+
+    fn assert_launches(&self, executable: &Path, runtime: &str) {
+        let command = bundled_command(executable, &["login", "bigmodel"]);
+        assert_eq!(
+            command.get_program(),
+            self.contents.join(runtime).canonicalize().unwrap()
+        );
+        assert_eq!(
+            command_env(&command, "ELECTRON_RUN_AS_NODE"),
+            Some(std::ffi::OsString::from("1"))
+        );
+        assert_eq!(
+            command_env(&command, "PIVOR_ZCODE_RESOURCES"),
+            Some(self.resources.canonicalize().unwrap().into_os_string())
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args[0], "--import");
+        let preload = args[1].to_str().unwrap();
+        assert!(preload.starts_with("data:text/javascript,"));
+        assert!(preload.contains("process.env.PIVOR_ZCODE_RESOURCES"));
+        assert_eq!(args[2], self.entry.canonicalize().unwrap());
+        assert_eq!(&args[3..], &["login", "bigmodel"]);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_file(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, []).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+fn bundled_command(executable: &Path, args: &[&str]) -> std::process::Command {
+    use crate::adapters::build_command;
+    let mut command = build_command(CliId::Zcode, executable);
+    command.args(args);
+    command.into_std()
+}
+
+#[cfg(target_os = "macos")]
+fn command_env(command: &std::process::Command, name: &str) -> Option<std::ffi::OsString> {
+    use std::ffi::OsStr;
+    command
+        .get_envs()
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, value)| value.map(OsStr::to_os_string))
+}
+
+#[cfg(target_os = "macos")]
+fn assert_launches_directly(executable: &Path) {
+    let command = bundled_command(executable, &[]);
+    assert_eq!(command.get_program(), executable.as_os_str());
+    assert!(command_env(&command, "ELECTRON_RUN_AS_NODE").is_none());
+    assert!(command_env(&command, "PIVOR_ZCODE_RESOURCES").is_none());
+    assert!(command.get_args().next().is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn prefers_the_bundled_helper_and_passes_the_main_app_resources() {
+    let app = BundledApp::new(&[
+        (HELPER_EXECUTABLE, 0o755),
+        (APP_EXECUTABLE, 0o755),
+        (APP_ARCHIVE, 0o644),
+    ]);
+    app.assert_launches(&app.entry, HELPER_EXECUTABLE);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launches_the_bundled_cli_with_the_helper_without_the_main_executable() {
+    let app = BundledApp::new(&[(HELPER_EXECUTABLE, 0o755), (APP_ARCHIVE, 0o644)]);
+    app.assert_launches(&app.entry, HELPER_EXECUTABLE);
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn launches_the_bundled_cli_with_the_bundled_runtime_and_preload() {
-    use crate::adapters::build_command;
-    use std::ffi::OsStr;
-    use std::os::unix::fs::symlink;
+    let app = BundledApp::new(&[(APP_EXECUTABLE, 0o755), (APP_ARCHIVE, 0o644)]);
+    app.assert_launches(&app.launcher, APP_EXECUTABLE);
+}
 
-    let directory = tempfile::tempdir().unwrap();
-    let contents = directory.path().join("ZCode.app/Contents");
-    let runtime = contents.join("MacOS/ZCode");
-    let archive = contents.join("Resources/app.asar");
-    let entry = contents.join("Resources/glm/zcode.cjs");
-    for file in [&runtime, &archive, &entry] {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, []).unwrap();
+#[cfg(target_os = "macos")]
+#[test]
+fn falls_back_to_the_main_executable_when_the_helper_is_not_executable() {
+    let app = BundledApp::new(&[
+        (HELPER_EXECUTABLE, 0o644),
+        (APP_EXECUTABLE, 0o755),
+        (APP_ARCHIVE, 0o644),
+    ]);
+    app.assert_launches(&app.entry, APP_EXECUTABLE);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launches_the_entry_directly_without_a_usable_bundled_runtime() {
+    let without_archive = BundledApp::new(&[(HELPER_EXECUTABLE, 0o755), (APP_EXECUTABLE, 0o755)]);
+    let without_runtimes = BundledApp::new(&[(APP_ARCHIVE, 0o644)]);
+    let without_executables = BundledApp::new(&[
+        (HELPER_EXECUTABLE, 0o644),
+        (APP_EXECUTABLE, 0o644),
+        (APP_ARCHIVE, 0o644),
+    ]);
+    for app in [&without_archive, &without_runtimes, &without_executables] {
+        assert_launches_directly(&app.entry);
+        assert_launches_directly(&app.launcher);
     }
-    let launcher = directory.path().join("zcode");
-    symlink(&entry, &launcher).unwrap();
-    let mut command = build_command(CliId::Zcode, &launcher);
-    command.args(["login", "bigmodel"]);
-    let command = command.as_std();
-    assert_eq!(command.get_program(), runtime.canonicalize().unwrap());
-    assert_eq!(
-        command
-            .get_envs()
-            .find(|(name, _)| *name == "ELECTRON_RUN_AS_NODE"),
-        Some((OsStr::new("ELECTRON_RUN_AS_NODE"), Some(OsStr::new("1")))),
-    );
-    let args: Vec<_> = command.get_args().collect();
-    assert_eq!(args[0], "--import");
-    assert!(
-        args[1]
-            .to_str()
-            .unwrap()
-            .starts_with("data:text/javascript,")
-    );
-    assert_eq!(args[2], entry.canonicalize().unwrap());
-    assert_eq!(&args[3..], &["login", "bigmodel"]);
+}
 
-    std::fs::remove_file(archive).unwrap();
-    assert_eq!(
-        build_command(CliId::Zcode, &launcher)
-            .as_std()
-            .get_program(),
-        launcher
-    );
+#[cfg(target_os = "macos")]
+#[test]
+fn resolves_the_bundled_helper_and_resources_through_a_launcher_symlink() {
+    let app = BundledApp::new(&[(HELPER_EXECUTABLE, 0o755), (APP_ARCHIVE, 0o644)]);
+    let nested = app.directory.path().join("bin/zcode");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&app.launcher, &nested).unwrap();
+    app.assert_launches(&nested, HELPER_EXECUTABLE);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launches_the_standalone_cli_without_the_electron_environment() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("zcode");
+    write_file(&executable, 0o755);
+    assert_launches_directly(&executable);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keeps_an_existing_builtin_provider_config() {
+    const CHILD: &str = "PIVOR_TEST_ZCODE_PROVIDER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "adapters::zcode::tests::keeps_an_existing_builtin_provider_config",
+            ])
+            .env(CHILD, "1")
+            .env(
+                "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+                "/existing/zcode-builtin.json",
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let app = BundledApp::new(&[
+        (HELPER_EXECUTABLE, 0o755),
+        (APP_ARCHIVE, 0o644),
+        (PROVIDER_FILE, 0o644),
+    ]);
+    app.assert_launches(&app.launcher, HELPER_EXECUTABLE);
+    let command = bundled_command(&app.launcher, &[]);
+    assert!(command_env(&command, "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE").is_none());
 }
 
 #[test]

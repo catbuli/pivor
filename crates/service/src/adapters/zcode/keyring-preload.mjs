@@ -3,7 +3,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const keyring = '@napi-rs/keyring'
-const resources = join(process.execPath, '..', '..', 'Resources')
+const resources =
+  process.env.PIVOR_ZCODE_RESOURCES ||
+  process.resourcesPath ||
+  join(process.execPath, '..', '..', 'Resources')
 const bundledRequire = module.createRequire(
   join(resources, 'app.asar', 'package.json'),
 )
