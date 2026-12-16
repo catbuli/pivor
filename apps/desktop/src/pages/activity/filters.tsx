@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n'
 import { useState, type RefObject } from 'react'
 import { Folder, RotateCcw, Search, X } from 'lucide-react'
 import { Popover } from 'radix-ui'
-import type { CliId } from '@/bindings'
+import type { CliId, TaskKind } from '@/bindings'
 import type { Filters, StatusFilter } from '@/lib/session-rows'
 import { SegmentedControl } from '@/ui/components/segmented-control'
 import { Button } from '@/ui/components/button'
@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils'
 
 export function TaskActivityFilters({
   searchRef,
+  kind,
+  onKindChange,
   agentOptions,
   filters,
   query,
@@ -29,6 +31,8 @@ export function TaskActivityFilters({
   reset,
 }: {
   searchRef: RefObject<HTMLInputElement | null>
+  kind: TaskKind
+  onKindChange: (kind: TaskKind) => void
   agentOptions: ReadonlyMap<string, string>
   filters: Filters
   query: string
@@ -52,10 +56,19 @@ export function TaskActivityFilters({
   return (
     <div
       className={cn(
-        'flex min-w-0 items-center gap-2 max-workspace:flex-wrap max-workspace:pb-2.5',
+        'flex min-w-0 flex-wrap items-center gap-2 max-workspace:pb-2.5',
         showDetail && 'max-workspace:hidden',
       )}
     >
+      <SegmentedControl
+        label={t('history.taskKind')}
+        value={kind}
+        options={[
+          { id: 'standard', label: t('history.standardTasks') },
+          { id: 'context_summary', label: t('history.systemTasks') },
+        ]}
+        onChange={onKindChange}
+      />
       <SegmentedControl<StatusFilter>
         label={t('filters.status')}
         value={status}
@@ -153,7 +166,7 @@ export function TaskActivityFilters({
           ))}
         </NativeSelect>
       </div>
-      {(agentOptions.size > 0 || filters.agent_id) && (
+      {kind === 'standard' && (agentOptions.size > 0 || filters.agent_id) && (
         <div className="w-32 min-w-28 max-w-full">
           <NativeSelect
             size="sm"
@@ -174,12 +187,11 @@ export function TaskActivityFilters({
             <NativeSelectOption value="">
               {t('filters.allAgents')}
             </NativeSelectOption>
-            {filters.agent_id &&
-              !agentOptions.has(filters.agent_id) && (
-                <NativeSelectOption value={filters.agent_id}>
-                  {filters.agent_id}
-                </NativeSelectOption>
-              )}
+            {filters.agent_id && !agentOptions.has(filters.agent_id) && (
+              <NativeSelectOption value={filters.agent_id}>
+                {filters.agent_id}
+              </NativeSelectOption>
+            )}
             {[...agentOptions].map(([id, name]) => (
               <NativeSelectOption key={id} value={id}>
                 {name}
@@ -265,7 +277,10 @@ export function TaskActivityFilters({
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-      {(filters.cwd || filters.cli_id || filters.agent_id || status !== 'all') && (
+      {(filters.cwd ||
+        filters.cli_id ||
+        filters.agent_id ||
+        status !== 'all') && (
         <Button
           type="button"
           preset="ghost"

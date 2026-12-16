@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -28,11 +28,15 @@ mod handoff;
 mod history;
 mod inputs;
 mod login;
+mod orchestration;
 mod output;
+mod registration;
 mod submission;
 #[cfg(all(test, unix))]
 mod tests;
 mod validation;
+
+pub(crate) use handoff::summary::clean_workspaces as clean_summary_workspaces;
 
 const TASK_INACTIVITY_SECS: std::ops::RangeInclusive<u32> = 1..=86_400;
 
@@ -41,6 +45,7 @@ struct Active {
     validator: Option<jsonschema::Validator>,
     record: Mutex<TaskRecord>,
     cancel: CancellationToken,
+    prerequisite: Option<Weak<Active>>,
     changed: Notify,
     persistence_failed: AtomicBool,
 }
@@ -61,6 +66,10 @@ struct Inner {
     stopping: CancellationToken,
     executables: ExecutableDiscovery,
     models: crate::models::ModelDiscovery,
+    #[cfg(feature = "test-fixtures")]
+    fixture_prerequisite: Option<String>,
+    #[cfg(feature = "test-fixtures")]
+    fixture_summary_timeout: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -93,7 +102,30 @@ impl TaskManager {
             stopping: CancellationToken::new(),
             executables: ExecutableDiscovery::default(),
             models: crate::models::ModelDiscovery::with_cache_path(model_cache),
+            #[cfg(feature = "test-fixtures")]
+            fixture_prerequisite: None,
+            #[cfg(feature = "test-fixtures")]
+            fixture_summary_timeout: None,
         }))
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub(crate) fn with_fixture_prerequisite(mut self, prompt: String) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().fixture_prerequisite = Some(prompt);
+        self
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub(crate) fn with_fixture_summary_timeout(mut self, timeout: Duration) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().fixture_summary_timeout = Some(timeout);
+        self
+    }
+
+    fn summary_timeout(&self) -> Option<Duration> {
+        #[cfg(feature = "test-fixtures")]
+        return self.0.fixture_summary_timeout;
+        #[cfg(not(feature = "test-fixtures"))]
+        None
     }
 
     pub(crate) async fn with_service_log<T>(&self, operation: impl Future<Output = T>) -> T {
@@ -120,9 +152,15 @@ impl TaskManager {
             let _ = self.0.task_updates.send(TaskStreamEvent {
                 task_id: task.id.clone(),
                 session_id: task.session_id.clone(),
+                kind: task.kind,
                 state: task.state,
                 updated_at: task.updated_at.clone(),
                 sequence,
+                summary_status: task
+                    .handoff
+                    .as_ref()
+                    .and_then(|handoff| handoff.summary_status),
+                queue_wait_reason: task.queue_wait_reason,
                 notice,
             });
         }
@@ -160,27 +198,46 @@ impl TaskManager {
         self.0.store.task(id.into()).await
     }
 
-    async fn active_record(&self, active: &Active) -> TaskRecord {
-        let mut record = active.record.lock().await.clone();
-        if record.state == TaskState::Queued {
-            record.queue_position = self.0.scheduler.lock().await.position(&record.id);
-        }
-        record
+    pub(crate) async fn task_of_kind(
+        &self,
+        id: &str,
+        kind: Option<TaskKind>,
+    ) -> Result<TaskRecord, ApiError> {
+        let task = self.task(id).await?;
+        require_task_kind(&task, kind)?;
+        Ok(task)
     }
 
-    pub async fn tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
+    async fn active_record(&self, active: &Active) -> TaskRecord {
+        let record = active.record.lock().await;
+        let mut snapshot = record.clone();
+        self.fill_queue_status(&mut snapshot).await;
+        snapshot
+    }
+
+    async fn fill_queue_status(&self, record: &mut TaskRecord) {
+        if record.state == TaskState::Queued {
+            let scheduler = self.0.scheduler.lock().await;
+            record.queue_position = scheduler.position(&record.id);
+            record.queue_wait_reason = scheduler.wait_reason(&record.id);
+        }
+    }
+
+    pub async fn tasks(&self, kind: TaskKind) -> Result<Vec<TaskRecord>, ApiError> {
         let active: Vec<_> = self.0.active.lock().await.values().cloned().collect();
         let mut tasks: HashMap<_, _> = self
             .0
             .store
-            .tasks()
+            .tasks(kind)
             .await?
             .into_iter()
             .map(|task| (task.id.clone(), task))
             .collect();
         for entry in active {
             let task = self.active_record(&entry).await;
-            tasks.insert(task.id.clone(), task);
+            if task.kind == kind {
+                tasks.insert(task.id.clone(), task);
+            }
         }
         let mut tasks: Vec<_> = tasks.into_values().collect();
         tasks.sort_by(|left, right| {
@@ -192,25 +249,32 @@ impl TaskManager {
         Ok(tasks)
     }
 
-    pub async fn task_activity(&self) -> Result<Vec<TaskActivitySummary>, ApiError> {
+    pub async fn task_activity(
+        &self,
+        kind: TaskKind,
+    ) -> Result<Vec<TaskActivitySummary>, ApiError> {
         let active: Vec<_> = self.0.active.lock().await.values().cloned().collect();
         let mut tasks: HashMap<_, _> = self
             .0
             .store
-            .task_activity()
+            .task_activity(kind)
             .await?
             .into_iter()
             .map(|(created_at, task)| (task.id.clone(), (created_at, task)))
             .collect();
         for entry in active {
             let record = entry.record.lock().await;
-            if tasks
-                .get(&record.id)
-                .is_some_and(|(_, task)| task.state.is_terminal())
+            if record.kind != kind
+                || tasks
+                    .get(&record.id)
+                    .is_some_and(|(_, task)| task.state.is_terminal())
             {
                 continue;
             }
             let mut summary = TaskActivitySummary::from(&*record);
+            if record.state == TaskState::Queued {
+                summary.queue_wait_reason = self.0.scheduler.lock().await.wait_reason(&record.id);
+            }
             summary.stop_unconfirmed = crate::adapters::stop_unconfirmed(
                 record.cli_id,
                 record.state,
@@ -230,12 +294,9 @@ impl TaskManager {
         let active: Vec<_> = self.0.active.lock().await.values().cloned().collect();
         let mut tasks = Vec::with_capacity(active.len());
         for entry in active {
-            let mut task = entry.record.lock().await.clone();
+            let mut task = self.active_record(&entry).await;
             if task.state.is_terminal() {
                 continue;
-            }
-            if task.state == TaskState::Queued {
-                task.queue_position = self.0.scheduler.lock().await.position(&task.id);
             }
             task.output.clear();
             task.events.clear();
@@ -267,16 +328,24 @@ impl TaskManager {
         Ok(())
     }
 
-    pub async fn sessions(&self, request: ListSessionsRequest) -> Result<SessionList, ApiError> {
-        let mut list = self.0.store.sessions(request).await?;
+    pub async fn sessions(
+        &self,
+        request: ListSessionsRequest,
+        kind: TaskKind,
+    ) -> Result<SessionList, ApiError> {
+        let mut list = self.0.store.sessions(request, kind).await?;
         for session in &mut list.sessions {
             self.refresh_session_summary(session).await;
         }
         Ok(list)
     }
 
-    pub async fn session(&self, request: GetSessionRequest) -> Result<SessionDetail, ApiError> {
-        let mut detail = self.0.store.session(request).await?;
+    pub async fn session(
+        &self,
+        request: GetSessionRequest,
+        kind: TaskKind,
+    ) -> Result<SessionDetail, ApiError> {
+        let mut detail = self.0.store.session(request, kind).await?;
         self.refresh_session_summary(&mut detail.session).await;
         for summary in &mut detail.tasks {
             if let Some(task) = self.in_memory_terminal(&summary.id).await {
@@ -347,40 +416,39 @@ impl TaskManager {
         .map_err(crate::internal)?
     }
 
-    pub async fn cancel(&self, id: &str) -> Result<TaskRecord, ApiError> {
-        let active = self.0.active.lock().await.get(id).cloned();
+    pub async fn cancel(&self, id: &str, kind: Option<TaskKind>) -> Result<TaskRecord, ApiError> {
+        let active = {
+            let _guard = self.0.starts.lock().await;
+            self.0.active.lock().await.get(id).cloned()
+        };
         if let Some(active) = active {
-            let mut task = active.record.lock().await;
-            if !task.state.is_terminal() {
-                active.cancel.cancel();
-                task.clear_approval_details();
-                task.state = TaskState::Cancelling;
-                task.updated_at = crate::now();
-                self.0.store.save_task(task.clone()).await?;
-                self.publish(&task, None);
-                active.changed.notify_waiters();
-            }
-            return Ok(task.clone());
+            return self.request_cancellation(&active, kind).await;
         }
-        self.task(id).await
+        self.task_of_kind(id, kind).await
     }
 
-    pub async fn wait(&self, id: &str, seconds: u32) -> Result<TaskRecord, ApiError> {
+    pub async fn wait(
+        &self,
+        id: &str,
+        seconds: u32,
+        kind: Option<TaskKind>,
+    ) -> Result<TaskRecord, ApiError> {
         let deadline = Instant::now() + Duration::from_secs(seconds.min(50) as u64);
         loop {
             let active = self.0.active.lock().await.get(id).cloned();
             let Some(active) = active else {
-                return self.task(id).await;
+                return self.task_of_kind(id, kind).await;
             };
             let changed = active.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             let record = active.record.lock().await.clone();
+            require_task_kind(&record, kind)?;
             if record.state.is_terminal() || record.pending_approval().is_some() {
                 return Ok(record);
             }
             if tokio::time::timeout_at(deadline, changed).await.is_err() {
-                return self.task(id).await;
+                return self.task_of_kind(id, kind).await;
             }
         }
     }
@@ -392,11 +460,29 @@ impl TaskManager {
             self.0.submissions.close();
         }
         self.0.submissions.wait().await;
-        for active in self.0.active.lock().await.values() {
-            active.cancel.cancel();
+        let mut active: Vec<_> = self.0.active.lock().await.values().cloned().collect();
+        active.sort_by_key(|task| task.prerequisite.is_none());
+        for task in active {
+            if let Err(error) = self.request_cancellation(&task, None).await {
+                crate::log_operation_failure(
+                    "service/task",
+                    "Could not persist task cancellation",
+                    &error,
+                );
+            }
         }
         while self.active_count().await > 0 {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
+}
+
+fn require_task_kind(task: &TaskRecord, kind: Option<TaskKind>) -> Result<(), ApiError> {
+    if kind.is_some_and(|kind| task.kind != kind) {
+        return Err(ApiError::new(
+            "unsupported_task_kind",
+            "This operation does not support the requested task's kind",
+        ));
+    }
+    Ok(())
 }

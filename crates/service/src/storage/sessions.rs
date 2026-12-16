@@ -1,7 +1,7 @@
 use super::{Store, failure};
 use pivor_core::{
     ApiError, GetSessionRequest, ListSessionsRequest, SessionDetail, SessionList, SessionSummary,
-    SessionTaskSummary, TaskRecord,
+    SessionTaskSummary, TaskKind, TaskRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -27,6 +27,7 @@ FROM (
     min(rowid) AS first_row, max(rowid) AS latest_row, count(*) AS task_count
   FROM tasks
   WHERE rowid <= ?1 AND (?2 IS NULL OR json_extract(data, '$.session_id') = ?2)
+    AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?9
   GROUP BY json_extract(data, '$.session_id')
 ) grouped
 JOIN tasks first ON first.rowid = grouped.first_row
@@ -96,16 +97,127 @@ fn summary(data: &str) -> Result<SessionSummary, ApiError> {
     Ok(session)
 }
 
+pub(crate) struct HandoffHistory {
+    pub cutoff: i64,
+    pub turns: Vec<TaskRecord>,
+    pub omitted: usize,
+}
+
 impl Store {
+    pub(crate) async fn handoff_turns_exist(&self, ids: &[&str]) -> Result<bool, ApiError> {
+        let ids = serde_json::to_string(ids).map_err(failure)?;
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT NOT EXISTS (
+                    SELECT 1 FROM json_each(?1) AS selected
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM tasks WHERE id = selected.value
+                        AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?2
+                    )
+                )",
+                    params![ids, TaskKind::Standard.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(failure)
+        })
+        .await
+    }
+
+    pub(crate) async fn handoff_history(
+        &self,
+        session_id: String,
+        cutoff_task_id: String,
+        recent: u32,
+        include_first: bool,
+        before: i64,
+    ) -> Result<Option<HandoffHistory>, ApiError> {
+        self.run(move |connection| {
+            let transaction = connection.transaction().map_err(failure)?;
+            let kind = TaskKind::Standard.as_str();
+            let cutoff: Option<i64> = transaction
+                .query_row(
+                    "SELECT sequence FROM tasks WHERE id = ?1 AND sequence < ?2
+                     AND json_extract(data, '$.session_id') = ?3
+                     AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?4",
+                    params![cutoff_task_id, before, session_id, kind],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(failure)?;
+            let Some(cutoff) = cutoff else {
+                return Ok(None);
+            };
+            let first_and_count = if include_first {
+                transaction
+                    .query_row(
+                        "SELECT min(sequence), count(*) FROM tasks
+                     WHERE json_extract(data, '$.session_id') = ?1 AND sequence <= ?2
+                     AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?3",
+                        params![session_id, cutoff, kind],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .map_err(failure)?
+            } else {
+                (cutoff, 1)
+            };
+            let mut statement = transaction
+                .prepare(
+                    "SELECT sequence, data FROM tasks
+                 WHERE json_extract(data, '$.session_id') = ?1 AND sequence <= ?2
+                 AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?4
+                 ORDER BY sequence DESC LIMIT ?3",
+                )
+                .map_err(failure)?;
+            let rows = statement
+                .query_map(params![session_id, cutoff, recent, kind], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(failure)?;
+            let mut turns = Vec::new();
+            let mut has_first = false;
+            for row in rows {
+                let (sequence, data) = row.map_err(failure)?;
+                let task = serde_json::from_str(&data).map_err(failure)?;
+                has_first |= sequence == first_and_count.0;
+                if sequence == first_and_count.0 && sequence != cutoff {
+                    turns.insert(1, task);
+                } else {
+                    turns.push(task);
+                }
+            }
+            if !has_first {
+                let first: String = transaction
+                    .query_row(
+                        "SELECT data FROM tasks WHERE sequence = ?1",
+                        [first_and_count.0],
+                        |row| row.get(0),
+                    )
+                    .map_err(failure)?;
+                turns.insert(1, serde_json::from_str(&first).map_err(failure)?);
+            }
+            Ok(Some(HandoffHistory {
+                cutoff,
+                omitted: usize::try_from(first_and_count.1)
+                    .map_err(failure)?
+                    .saturating_sub(turns.len()),
+                turns,
+            }))
+        })
+        .await
+    }
+
     pub async fn latest_turn_for_task(&self, id: String) -> Result<(TaskRecord, bool), ApiError> {
         self.run(move |connection| {
             let (data, pending): (String, bool) = connection
                 .query_row(
                     "SELECT data, EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id)
                      FROM tasks WHERE json_extract(data, '$.session_id') =
-                        (SELECT json_extract(data, '$.session_id') FROM tasks WHERE id = ?1)
+                        (SELECT json_extract(data, '$.session_id') FROM tasks WHERE id = ?1
+                         AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?2)
+                     AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?2
                      ORDER BY rowid DESC LIMIT 1",
-                    [&id],
+                    params![id, TaskKind::Standard.as_str()],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
@@ -144,6 +256,7 @@ impl Store {
     pub async fn sessions(
         &self,
         mut request: ListSessionsRequest,
+        kind: TaskKind,
     ) -> Result<SessionList, ApiError> {
         let limit = limit(request.limit)?;
         if request
@@ -206,7 +319,8 @@ impl Store {
                         request.query,
                         request.agent_id.map(|id| id.0),
                         before,
-                        limit as u32 + 1
+                        limit as u32 + 1,
+                        kind.as_str()
                     ],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
                 )
@@ -231,17 +345,49 @@ impl Store {
         .await
     }
 
-    pub async fn session(&self, request: GetSessionRequest) -> Result<SessionDetail, ApiError> {
+    pub async fn session(
+        &self,
+        request: GetSessionRequest,
+        kind: TaskKind,
+    ) -> Result<SessionDetail, ApiError> {
         let limit = limit(request.limit)?;
         validate_session_id(&request.session_id)?;
         self.run(move |connection| {
             let transaction = connection.transaction().map_err(failure)?;
             let snapshot = max_row(&transaction)?;
-            let data: Option<String> = transaction.query_row(SESSION_QUERY, params![snapshot, request.session_id, None::<String>, None::<String>, None::<String>, None::<String>, snapshot.saturating_add(1), 1], |row| row.get(0)).optional().map_err(failure)?;
-            let session = summary(&data.ok_or_else(|| ApiError::new("session_not_found", "Session not found"))?)?;
+            let kind = kind.as_str();
+            let data: Option<String> = transaction
+                .query_row(
+                    SESSION_QUERY,
+                    params![
+                        snapshot,
+                        request.session_id,
+                        None::<String>,
+                        None::<String>,
+                        None::<String>,
+                        None::<String>,
+                        snapshot.saturating_add(1),
+                        1,
+                        kind
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(failure)?;
+            let session = summary(
+                &data.ok_or_else(|| ApiError::new("session_not_found", "Session not found"))?,
+            )?;
             let after = if let Some(cursor) = request.cursor {
                 let position = cursor.parse::<i64>().map_err(|_| cursor_error())?;
-                let exists: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE rowid = ?1 AND json_extract(data, '$.session_id') = ?2)", params![position, request.session_id], |row| row.get(0)).map_err(failure)?;
+                let exists: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM tasks WHERE rowid = ?1
+                     AND json_extract(data, '$.session_id') = ?2
+                     AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?3)",
+                        params![position, request.session_id, kind],
+                        |row| row.get(0),
+                    )
+                    .map_err(failure)?;
                 if position <= 0 || !exists {
                     return Err(cursor_error());
                 }
@@ -249,7 +395,9 @@ impl Store {
             } else {
                 0
             };
-            let mut statement = transaction.prepare("
+            let mut statement = transaction
+                .prepare(
+                    "
 SELECT json_object(
   'id', id,
   'parent_task_id', json_extract(data, '$.parent_task_id'),
@@ -264,10 +412,16 @@ SELECT json_object(
   'updated_at', json_extract(data, '$.updated_at')
 ), rowid
 FROM tasks WHERE json_extract(data, '$.session_id') = ?1 AND rowid > ?2
-ORDER BY rowid LIMIT ?3").map_err(failure)?;
-            let rows = statement.query_map(params![request.session_id, after, limit as u32 + 1], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            }).map_err(failure)?;
+  AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?4
+ORDER BY rowid LIMIT ?3",
+                )
+                .map_err(failure)?;
+            let rows = statement
+                .query_map(
+                    params![request.session_id, after, limit as u32 + 1, kind],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .map_err(failure)?;
             let mut tasks = Vec::new();
             let mut last_row = after;
             let mut next_cursor = None;
@@ -283,7 +437,12 @@ ORDER BY rowid LIMIT ?3").map_err(failure)?;
                 tasks.push(task);
                 last_row = position;
             }
-            Ok(SessionDetail { session, tasks, next_cursor })
-        }).await
+            Ok(SessionDetail {
+                session,
+                tasks,
+                next_cursor,
+            })
+        })
+        .await
     }
 }

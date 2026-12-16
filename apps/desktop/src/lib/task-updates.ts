@@ -1,5 +1,5 @@
 import { subscribeTaskStream } from '@/api'
-import type { TaskStreamEvent } from '@/bindings'
+import type { TaskKind, TaskStreamEvent } from '@/bindings'
 import { isPageVisible, observePageVisibility } from '@/lib/page-visibility'
 
 type Observer = (event?: TaskStreamEvent) => void
@@ -28,11 +28,20 @@ export type TaskQueryUpdates =
   | 'manual'
   | { taskId: string }
   | { sessionId: string }
+  | { kind: TaskKind }
 
-function eventRefreshDelay(updates: TaskQueryUpdates, event: TaskStreamEvent) {
+export function eventRefreshDelay(
+  updates: TaskQueryUpdates,
+  event: TaskStreamEvent,
+) {
   if (typeof updates === 'object') {
     if ('taskId' in updates)
       return event.task_id === updates.taskId ? 200 : null
+    if ('kind' in updates)
+      return (event.kind ?? 'standard') === updates.kind &&
+        event.sequence == null
+        ? 200
+        : null
     return event.session_id === updates.sessionId && event.sequence == null
       ? 200
       : null

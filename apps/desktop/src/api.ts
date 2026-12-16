@@ -7,6 +7,7 @@ import type {
   Health,
   Settings,
   TaskQuery,
+  TaskKind,
   TaskRecord,
   TaskDiffSummary,
   TaskStreamEvent,
@@ -191,21 +192,24 @@ export const api = {
       : preview<McpClientStatus>('/connections/check', 'POST', request),
   snapshot: () =>
     isTauri() ? invoke<Snapshot>('snapshot') : preview<Snapshot>('/snapshot'),
-  tasks: () =>
+  tasks: (kind?: TaskKind) =>
     isTauri()
-      ? invoke<TaskRecord[]>('get_tasks')
-      : preview<TaskRecord[]>('/tasks?active=true'),
-  sessions: (request: ListSessionsRequest) =>
+      ? invoke<TaskRecord[]>('get_tasks', { kind })
+      : preview<TaskRecord[]>(
+          kind ? `/tasks${queryString({ kind })}` : '/tasks?active=true',
+        ),
+  sessions: (request: ListSessionsRequest, kind: TaskKind = 'standard') =>
     isTauri()
-      ? invoke<SessionList>('list_sessions', { request })
-      : preview<SessionList>(`/sessions${queryString(request)}`),
-  session: (request: GetSessionRequest) =>
+      ? invoke<SessionList>('list_sessions', { request, kind })
+      : preview<SessionList>(`/sessions${queryString({ ...request, kind })}`),
+  session: (request: GetSessionRequest, kind: TaskKind = 'standard') =>
     isTauri()
-      ? invoke<SessionDetail>('get_session', { request })
+      ? invoke<SessionDetail>('get_session', { request, kind })
       : preview<SessionDetail>(
           `/sessions/${encodeURIComponent(request.session_id)}${queryString({
             cursor: request.cursor,
             limit: request.limit,
+            kind,
           })}`,
         ),
   task: (id: string) =>

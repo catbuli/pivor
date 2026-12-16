@@ -10,6 +10,7 @@ use pivor_core::*;
 use std::{path::Path, sync::atomic::Ordering, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    sync::oneshot,
     time::Instant,
 };
 
@@ -67,7 +68,20 @@ pub(super) struct ExecutionRequest {
     pub instructions: Option<String>,
     pub warning_secs: Option<u32>,
     pub responses: tokio::sync::mpsc::Receiver<super::approvals::Decision>,
-    pub source_context: Option<serde_json::Value>,
+    pub handoff_context: Option<super::handoff::PreparedHandoffContext>,
+    pub handoff_summary: Option<serde_json::Value>,
+    pub summary: Option<super::handoff::summary::SummaryExecution>,
+}
+
+pub(super) struct ExecutionSettlement {
+    cleanup_confirmed: bool,
+    persisted: bool,
+}
+
+pub(super) struct ExecutionCompletion {
+    pub task: TaskRecord,
+    pub cleanup_confirmed: bool,
+    pub persisted: bool,
 }
 
 async fn inactivity_elapsed(since: Instant, seconds: Option<u32>) -> u32 {
@@ -76,6 +90,13 @@ async fn inactivity_elapsed(since: Instant, seconds: Option<u32>) -> u32 {
     };
     tokio::time::sleep_until(since + Duration::from_secs(seconds.into())).await;
     seconds
+}
+
+async fn deadline_elapsed(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
 }
 
 impl Drop for OutputReaders {
@@ -114,72 +135,93 @@ impl TaskManager {
     pub(super) async fn transition(
         &self,
         active: &Active,
+        record: &mut TaskRecord,
         state: TaskState,
     ) -> Result<(), ApiError> {
-        let mut record = active.record.lock().await;
-        record.state = if active.cancel.is_cancelled() && !state.is_terminal() {
+        record.state = if active.cancel.is_cancelled() {
             TaskState::Cancelling
         } else {
             state
         };
         record.updated_at = crate::now();
-        if state == TaskState::Starting {
+        if record.state == TaskState::Starting {
             record.started_at = Some(record.updated_at.clone());
         }
-        if record.state.is_terminal() {
-            record.finished_at = Some(record.updated_at.clone());
+        self.0.store.save_task(record.clone()).await?;
+        if record.state == TaskState::Running {
+            service_log::record(
+                ServiceLogLevel::Info,
+                "service/task",
+                "Task started",
+                Some(service_log::task_detail(record)),
+            );
         }
-        let result = if record.state.is_terminal() {
-            self.persist_finished_task(active, &mut record, true, None)
-                .await
-        } else {
-            self.0.store.save_task(record.clone()).await?;
-            if record.state == TaskState::Running {
-                service_log::record(
-                    ServiceLogLevel::Info,
-                    "service/task",
-                    "Task started",
-                    Some(service_log::task_detail(&record)),
-                );
-            }
-            self.publish(&record, None);
-            Ok(())
-        };
+        self.publish(record, None);
         active.changed.notify_waiters();
-        result
+        Ok(())
     }
 
-    pub(super) async fn finish_execution(&self, active: &Active, result: Result<(), ApiError>) {
+    pub(super) async fn cancel_before_execution(&self, active: &Active) -> ExecutionSettlement {
+        let mut record = active.record.lock().await;
+        record.state = TaskState::Cancelled;
+        self.persist_finished_task(active, &mut record, true, None)
+            .await
+    }
+
+    pub(super) async fn finish_execution(
+        &self,
+        active: &Active,
+        result: Result<ExecutionSettlement, ApiError>,
+        completion: Option<oneshot::Sender<ExecutionCompletion>>,
+    ) {
         let mut task = active.record.lock().await;
-        let persisted = match result {
-            Ok(()) => true,
-            Err(error) if !task.state.is_terminal() => {
+        let settlement = match result {
+            Ok(settlement) => settlement,
+            Err(_) if active.cancel.is_cancelled() => {
+                task.state = TaskState::Cancelled;
+                self.persist_finished_task(active, &mut task, true, None)
+                    .await
+            }
+            Err(error) => {
                 task.state = TaskState::Failed;
-                if error.code == "zcode_login_required" {
+                if let Some(category) = match error.code.as_str() {
+                    "zcode_login_required" => Some(TaskFailureCategory::Authentication),
+                    "execution_deadline" => Some(TaskFailureCategory::Timeout),
+                    _ => None,
+                } {
                     task.failure = Some(crate::task_failure::from_message(
                         &error.message,
                         TaskFailureSource::Service,
-                        TaskFailureCategory::Authentication,
+                        category,
                     ));
                 }
                 task.error = Some(error.message);
-                task.updated_at = crate::now();
-                task.finished_at = Some(task.updated_at.clone());
                 self.persist_finished_task(active, &mut task, true, Some(&error.code))
                     .await
-                    .is_ok()
             }
-            Err(_) => false,
         };
         let id = task.id.clone();
+        let completion = completion.map(|sender| {
+            (
+                sender,
+                ExecutionCompletion {
+                    task: task.clone(),
+                    cleanup_confirmed: settlement.cleanup_confirmed,
+                    persisted: settlement.persisted,
+                },
+            )
+        });
         drop(task);
         self.0.scheduler.lock().await.release(&id);
-        self.0.schedule_changed.notify_waiters();
-        if persisted {
+        if settlement.persisted {
             self.0.active.lock().await.remove(&id);
         } else {
             active.persistence_failed.store(true, Ordering::Relaxed);
         }
+        if let Some((sender, result)) = completion {
+            let _ = sender.send(result);
+        }
+        self.0.schedule_changed.notify_waiters();
         active.changed.notify_waiters();
     }
 
@@ -189,8 +231,13 @@ impl TaskManager {
         task: &mut TaskRecord,
         cleanup_confirmed: bool,
         code: Option<&str>,
-    ) -> Result<(), ApiError> {
+    ) -> ExecutionSettlement {
+        task.updated_at = crate::now();
+        task.finished_at = Some(task.updated_at.clone());
+        task.queue_position = None;
+        task.queue_wait_reason = None;
         task.clear_approval_details();
+        super::orchestration::settle_pending_summary(task);
         if active.validator.is_some() {
             task.validation.get_or_insert(OutputValidation::Missing);
         }
@@ -243,7 +290,10 @@ impl TaskManager {
         }
         crate::ipc::mark_done(&self.0.data_dir, task);
         self.publish(task, None);
-        result
+        ExecutionSettlement {
+            cleanup_confirmed,
+            persisted: result.is_ok(),
+        }
     }
 
     async fn save_finished_task(
@@ -276,36 +326,7 @@ impl TaskManager {
         execution: ExecutionRequest,
         execution_cwd: &Path,
         environment: &ExecutableEnvironment,
-        registered: tokio::sync::oneshot::Sender<()>,
-    ) -> Result<(), ApiError> {
-        let mut registered = Some(registered);
-        let id = active.record.lock().await.id.clone();
-        loop {
-            let changed = self.0.schedule_changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if active.cancel.is_cancelled() {
-                return self.transition(active, TaskState::Cancelled).await;
-            }
-            if self.0.scheduler.lock().await.acquire(&id) {
-                self.0.schedule_changed.notify_waiters();
-                break;
-            }
-            if let Some(registered) = registered.take() {
-                let _ = registered.send(());
-            }
-            tokio::select! {
-                _ = changed => {},
-                _ = active.cancel.cancelled() => return self.transition(active, TaskState::Cancelled).await,
-            }
-        }
-        if let Some(registered) = registered.take() {
-            let _ = registered.send(());
-        }
-        if active.cancel.is_cancelled() {
-            return self.transition(active, TaskState::Cancelled).await;
-        }
-        self.transition(active, TaskState::Starting).await?;
+    ) -> Result<ExecutionSettlement, ApiError> {
         let (id, session_id, worktree_path, handoff) = {
             let record = active.record.lock().await;
             (
@@ -320,18 +341,28 @@ impl TaskManager {
             instructions,
             warning_secs,
             mut responses,
-            mut source_context,
+            handoff_context,
+            handoff_summary,
+            mut summary,
         } = execution;
-        if let Some(record) = handoff {
+        let is_summary = summary.is_some();
+        let deadline = summary
+            .as_ref()
+            .map(|summary| Instant::now() + summary.timeout);
+        if let Some(summary) = &mut summary {
+            request.prompt = std::mem::take(&mut summary.input);
+        }
+        let live_changes = if let Some(record) = handoff {
             let data_dir = self.0.data_dir.clone();
             let cwd = execution_cwd.to_owned();
-            source_context = service_log::spawn_blocking(move || {
-                super::handoff::prepare_execution(&data_dir, &record, &cwd, &mut source_context)?;
-                Ok::<_, ApiError>(source_context)
+            service_log::spawn_blocking(move || {
+                super::handoff::prepare_execution(&data_dir, &record, &cwd)
             })
             .await
-            .map_err(crate::internal)??;
-        }
+            .map_err(crate::internal)??
+        } else {
+            None
+        };
         if request.files.is_some()
             && inputs::resolve_files(
                 request.files.as_deref(),
@@ -345,18 +376,22 @@ impl TaskManager {
                 "A path in files changed while the task was queued",
             ));
         }
-        inputs::attach_references(
-            &mut request,
-            instructions.as_deref(),
-            source_context.as_ref(),
+        let reference = super::handoff::render(
+            handoff_summary
+                .map(super::handoff::PreparedHandoffContext::Summarized)
+                .or(handoff_context),
+            live_changes,
+            inputs::handoff_budget(&request, instructions.as_deref())?,
         )?;
+        inputs::attach_references(&mut request, instructions.as_deref(), reference.as_deref())?;
         let clis::PreparedCommand {
             mut command,
             temporary_file,
             resolved_settings,
         } = tokio::select! {
             biased;
-            _ = active.cancel.cancelled() => return self.transition(active, TaskState::Cancelled).await,
+            _ = active.cancel.cancelled() => return Ok(self.cancel_before_execution(active).await),
+            _ = deadline_elapsed(deadline) => return Err(ApiError::new("execution_deadline", "Context summary timed out")),
             result = clis::prepare_cli_command(
                 config,
                 &request,
@@ -366,12 +401,21 @@ impl TaskManager {
                 &self.0.data_dir,
             ) => result?,
         };
-        let rollout_lookup = RolloutLookup::for_execution(config, environment, execution_cwd);
+        let rollout_lookup = (!is_summary)
+            .then(|| RolloutLookup::for_execution(config, environment, execution_cwd))
+            .flatten();
         command.env("PIVOR_PARENT_TASK_ID", &id);
-        let mut process = if config.interactive_approval {
-            ManagedChild::spawn_with_stdin(command, std::process::Stdio::piped())
-        } else {
-            ManagedChild::spawn(command)
+        let mut process = {
+            let record = active.record.lock().await;
+            if record.state == TaskState::Cancelling || active.cancel.is_cancelled() {
+                drop(record);
+                return Ok(self.cancel_before_execution(active).await);
+            }
+            if config.interactive_approval {
+                ManagedChild::spawn_with_stdin(command, std::process::Stdio::piped())
+            } else {
+                ManagedChild::spawn(command)
+            }
         }
         .map_err(|error| {
             service_log::record(
@@ -417,11 +461,17 @@ impl TaskManager {
                 ..Default::default()
             };
             let mut rollout_settings = clis::ResolvedSettings::default();
-            sync_resolved_settings(&mut *active.record.lock().await, &parsed, &rollout_settings);
-            self.transition(active, TaskState::Running).await?;
-            let mut log = tokio::fs::File::create(self.log_path(&id))
-                .await
-                .map_err(crate::internal)?;
+            {
+                let mut record = active.record.lock().await;
+                sync_resolved_settings(&mut record, &parsed, &rollout_settings);
+                self.transition(active, &mut record, TaskState::Running).await?;
+            }
+            let mut log = if is_summary {
+                None
+            } else {
+                Some(tokio::fs::File::create(self.log_path(&id))
+                    .await.map_err(crate::internal)?)
+            };
             let mut log_bytes = 0usize;
             let mut rollout_updates = None;
             let mut rollout_started = false;
@@ -453,6 +503,7 @@ impl TaskManager {
                 tokio::select! {
                     biased;
                     _ = active.cancel.cancelled() => { stop_reason = Some("cancelled"); break; }
+                    _ = deadline_elapsed(deadline) => { stop_reason = Some("timeout"); break; }
                     status = process.wait_for_exit_and_terminate(), if ended.is_none() => {
                         ended = Some(status.map_err(crate::internal)?);
                     }
@@ -507,7 +558,7 @@ impl TaskManager {
                                 continue;
                             }
                             line.clear();
-                        } else if log_bytes < MAX_LOG_BYTES {
+                        } else if let Some(log) = log.as_mut().filter(|_| log_bytes < MAX_LOG_BYTES) {
                             let entry = serde_json::to_vec(&serde_json::json!({"stream": if stderr {"stderr"} else {"stdout"}, "text":line, "truncated":truncated})).map_err(crate::internal)?;
                             let remaining = MAX_LOG_BYTES - log_bytes;
                             if entry.len() < remaining { log.write_all(&entry).await.map_err(crate::internal)?; log.write_all(b"\n").await.map_err(crate::internal)?; log_bytes += entry.len() + 1; }
@@ -531,13 +582,15 @@ impl TaskManager {
                         }
                         let mut record = active.record.lock().await;
                         let settings_changed = sync_resolved_settings(&mut record, &parsed, &rollout_settings);
-                        record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
-                        let bounded_len = parsed.answer.floor_char_boundary(MAX_OUTPUT_BYTES);
-                        record.output = parsed.answer[..bounded_len].to_owned();
-                        record.output_truncated |= truncated || parsed.truncated || parsed.answer.len() > bounded_len;
+                        if !is_summary {
+                            record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
+                            let bounded_len = parsed.answer.floor_char_boundary(MAX_OUTPUT_BYTES);
+                            record.output = parsed.answer[..bounded_len].to_owned();
+                            record.output_truncated |= truncated || parsed.truncated || parsed.answer.len() > bounded_len;
+                        }
                         let occurred_at = crate::now();
                         let steps = if stderr { Vec::new() } else { std::mem::take(&mut parsed.steps) };
-                        let event_sequence = if adapters::retains_event(config.id, &kind, &steps) {
+                        let event_sequence = if !is_summary && adapters::retains_event(config.id, &kind, &steps) {
                             sequence = sequence.saturating_add(1);
                             let mut text = line;
                             cap(&mut text, MAX_EVENT_TEXT_BYTES);
@@ -606,7 +659,9 @@ impl TaskManager {
                     }
                 });
             }
-            log.flush().await.map_err(crate::internal)?;
+            if let Some(log) = &mut log {
+                log.flush().await.map_err(crate::internal)?;
+            }
             Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary, rollout_settings))
         }
         .await;
@@ -615,6 +670,7 @@ impl TaskManager {
             None => process.terminate_process_tree().await,
         };
         drop(temporary_file);
+        drop(summary);
         let mut result = result;
         if let Ok((_, _, parsed, _, rollout)) = &mut result
             && (parsed.resolved_model.is_none() || parsed.resolved_reasoning_effort.is_none())
@@ -641,29 +697,52 @@ impl TaskManager {
         }
         let result = async {
             let (ended, stop_reason, mut parsed, stderr_summary, rollout_settings) = result?;
+            let stop_reason = if active.cancel.is_cancelled() {
+                Some("cancelled")
+            } else {
+                stop_reason
+            };
             sync_resolved_settings(&mut record, &parsed, &rollout_settings);
             record.validation = active
                 .validator
                 .as_ref()
                 .map(|validator| validation::check(validator, &parsed, stop_reason));
-            self.save_task_output(&mut record, std::mem::take(&mut parsed.answer))
-                .await?;
-            record.output_source_truncated = Some(parsed.truncated);
+            if is_summary {
+                let output = record
+                    .validation
+                    .as_mut()
+                    .map(|validation| validation::summary_output(&parsed, validation))
+                    .unwrap_or_default();
+                record.output_source_truncated =
+                    Some(record.validation == Some(OutputValidation::Truncated));
+                record.output_truncated = record.output_source_truncated == Some(true);
+                if parsed.failure.is_none() && ended.as_ref().is_some_and(|status| status.success())
+                {
+                    record.output = output;
+                }
+            } else {
+                self.save_task_output(&mut record, std::mem::take(&mut parsed.answer))
+                    .await?;
+                record.answer_span = parsed.answer_span;
+                record.output_source_truncated = Some(parsed.truncated);
+            }
             Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary))
         }
         .await;
         let (ended, stop_reason, parsed, stderr_summary) = match result {
             Ok(result) => result,
             Err(error) => {
-                record.state = TaskState::Failed;
-                record.error = Some(task_cleanup_error(Some(error.message), &cleanup));
-                record.updated_at = crate::now();
-                record.finished_at = Some(record.updated_at.clone());
+                if active.cancel.is_cancelled() && cleanup.is_ok() {
+                    record.state = TaskState::Cancelled;
+                } else {
+                    record.state = TaskState::Failed;
+                    record.error = Some(task_cleanup_error(Some(error.message), &cleanup));
+                }
                 let persisted = self
                     .persist_finished_task(active, &mut record, cleanup.is_ok(), Some(&error.code))
                     .await;
                 active.changed.notify_waiters();
-                return persisted;
+                return Ok(persisted);
             }
         };
         if cleanup.is_ok()
@@ -677,7 +756,9 @@ impl TaskManager {
             );
         }
         record.exit_code = ended.and_then(|status| status.code());
-        record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
+        if !is_summary {
+            record.provider_session_id = session_id.clone().or_else(|| parsed.session_id.clone());
+        }
         let unconfirmed = crate::adapters::unconfirmed_execution(config.id)
             .filter(|_| stop_reason.is_some() || !parsed.completed || parsed.execution_unconfirmed);
         record.failure = match stop_reason {
@@ -755,6 +836,12 @@ impl TaskManager {
                 failure_category,
             ));
         }
+        if is_summary && let Some(failure) = &mut record.failure {
+            let message = "The context summary execution did not complete successfully";
+            failure.message = message.into();
+            failure.code = None;
+            record.error = Some(message.into());
+        }
         record.state = if unconfirmed.is_some() {
             TaskState::Interrupted
         } else if cleanup.is_err() {
@@ -766,13 +853,12 @@ impl TaskManager {
         } else {
             TaskState::Succeeded
         };
-        record.updated_at = crate::now();
-        record.finished_at = Some(record.updated_at.clone());
-        let persisted = self
+        let mut settlement = self
             .persist_finished_task(active, &mut record, cleanup.is_ok(), stop_reason)
             .await;
+        settlement.cleanup_confirmed &= unconfirmed.is_none();
         active.changed.notify_waiters();
-        persisted
+        Ok(settlement)
     }
 }
 

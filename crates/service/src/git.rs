@@ -123,6 +123,14 @@ pub(crate) fn fields(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|field| !field.is_empty())
 }
 
+pub(crate) fn complete_fields(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let end = bytes
+        .iter()
+        .rposition(|byte| *byte == 0)
+        .map_or(0, |index| index + 1);
+    fields(&bytes[..end])
+}
+
 pub(crate) fn strip_newline(bytes: &[u8]) -> &[u8] {
     let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     if cfg!(windows) {

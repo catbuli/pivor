@@ -10,39 +10,60 @@ use pivor_core::*;
 pub(super) struct TaskListQuery {
     #[serde(default)]
     active: bool,
+    kind: Option<TaskKind>,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct TaskKindQuery {
+    kind: Option<TaskKind>,
 }
 
 pub(super) async fn tasks(
     State(state): State<AppState>,
     payload: Result<Query<TaskListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Vec<TaskRecord>> {
-    let tasks = if query(payload)?.active {
-        state.manager.active_tasks().await
+    let filter = query(payload)?;
+    let tasks = if filter.active {
+        let mut tasks = state.manager.active_tasks().await;
+        if let Some(kind) = filter.kind {
+            tasks.retain(|task| task.kind == kind);
+        }
+        tasks
     } else {
-        state.manager.tasks().await?
+        state.manager.tasks(filter.kind.unwrap_or_default()).await?
     };
     Ok(Json(tasks))
 }
 pub(super) async fn sessions(
     State(state): State<AppState>,
     payload: Result<Query<ListSessionsRequest>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<SessionList> {
-    Ok(Json(state.manager.sessions(query(payload)?).await?))
+    Ok(Json(
+        state
+            .manager
+            .sessions(query(payload)?, query(scope)?.kind.unwrap_or_default())
+            .await?,
+    ))
 }
 pub(super) async fn session(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     payload: Result<Query<SessionPageRequest>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<SessionDetail> {
     let page = query(payload)?;
     Ok(Json(
         state
             .manager
-            .session(GetSessionRequest {
-                session_id: id,
-                cursor: page.cursor,
-                limit: page.limit,
-            })
+            .session(
+                GetSessionRequest {
+                    session_id: id,
+                    cursor: page.cursor,
+                    limit: page.limit,
+                },
+                query(scope)?.kind.unwrap_or_default(),
+            )
             .await?,
     ))
 }
@@ -69,8 +90,14 @@ pub(super) async fn task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     payload: Result<Query<TaskQuery>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<TaskRecord> {
-    Ok(Json(state.manager.task_view(&id, query(payload)?).await?))
+    Ok(Json(
+        state
+            .manager
+            .task_view(&id, query(payload)?, query(scope)?.kind)
+            .await?,
+    ))
 }
 pub(super) async fn start_task(
     State(state): State<AppState>,
@@ -90,8 +117,9 @@ pub(super) async fn answer_approval(
 pub(super) async fn cancel_task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
+    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<TaskRecord> {
-    Ok(Json(state.manager.cancel(&id).await?))
+    Ok(Json(state.manager.cancel(&id, query(scope)?.kind).await?))
 }
 pub(super) async fn resume_task(
     State(state): State<AppState>,
@@ -126,13 +154,14 @@ pub(super) async fn handoff_task(
 pub(super) async fn wait_task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
+    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
     payload: Result<Json<WaitTaskRequest>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<TaskRecord> {
     let request = body(payload)?;
     Ok(Json(
         state
             .manager
-            .wait(&id, request.timeout_secs.unwrap_or(50))
+            .wait(&id, request.timeout_secs.unwrap_or(50), query(scope)?.kind)
             .await?,
     ))
 }

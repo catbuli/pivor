@@ -4,6 +4,7 @@ use pivor_core::CliId;
 fn task(id: &str, state: TaskState, updated_at: &str) -> TaskActivitySummary {
     TaskActivitySummary {
         id: id.into(),
+        kind: TaskKind::Standard,
         session_id: id.into(),
         cli_id: CliId::Codex,
         agent_id: None,
@@ -11,11 +12,28 @@ fn task(id: &str, state: TaskState, updated_at: &str) -> TaskActivitySummary {
         caller: None,
         is_resume: false,
         state,
+        queue_wait_reason: None,
         failure_category: None,
         stop_unconfirmed: false,
         updated_at: updated_at.into(),
         prompt_preview: "fixture".into(),
     }
+}
+
+#[test]
+fn summary_tasks_neither_notify_nor_advance_the_business_watermark() {
+    let mut tracker = TaskTracker::default();
+    tracker.observe(&[task("previous", TaskState::Succeeded, "1")]);
+    let mut summary = task("summary", TaskState::Running, "4");
+    summary.kind = TaskKind::ContextSummary;
+    assert!(tracker.observe(&[summary.clone()]).is_empty());
+    assert!(!tracker.previous.contains_key(&summary.id));
+    summary.state = TaskState::Failed;
+    let tasks = [summary, task("business", TaskState::Failed, "3")];
+    let notifications = tracker.observe(&tasks);
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].0.id, "business");
+    assert_eq!(notifications[0].1, TaskNotification::Failed);
 }
 
 #[test]

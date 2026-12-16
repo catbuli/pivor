@@ -32,7 +32,7 @@ import {
   pathName,
   relativeTaskTime,
   taskIdentityLabel,
-  taskStateName,
+  taskProgressLabel,
   taskStateTones,
   taskTime,
 } from '@/lib/task-labels'
@@ -68,7 +68,8 @@ function AlertSummary({ task }: { task: TaskActivitySummary }) {
         <span className="block font-semibold">{title}</span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
           <span className="truncate" title={task.prompt_preview}>
-            {taskIdentityLabel(task.cli_id, task.agent_name)} · {task.prompt_preview}
+            {taskIdentityLabel(task.cli_id, task.agent_name)} ·{' '}
+            {task.prompt_preview}
           </span>
           <AlertTime dateTime={task.updated_at} />
         </span>
@@ -131,7 +132,8 @@ function ActiveSummary({ task }: { task: TaskRecord }) {
         >
           <span className="truncate">
             {taskIdentityLabel(task.cli_id, task.agent_name)}
-          </span> ·
+          </span>{' '}
+          ·
           <Folder className="size-3 shrink-0" aria-hidden="true" />
           <span className="truncate">{pathName(task.cwd)}</span>
         </span>
@@ -141,9 +143,12 @@ function ActiveSummary({ task }: { task: TaskRecord }) {
           tone={tone}
           className={tone === 'warning' ? 'text-warning' : 'text-info'}
         >
-          {queued && task.queue_position
+          {queued &&
+          task.queue_position &&
+          task.queue_wait_reason !== 'context_summary' &&
+          task.handoff?.summary_status !== 'pending'
             ? t('dashboard.queuePosition', { position: task.queue_position })
-            : taskStateName(task.state)}
+            : taskProgressLabel(task)}
         </StatusDot>
         <ActiveTime task={task} />
       </span>
@@ -348,7 +353,8 @@ export function DashboardTasks({
         description={
           pending && (
             <span className="line-clamp-4 wrap-anywhere">
-              {taskIdentityLabel(pending.cli_id, pending.agent_name)} · {pending.prompt}
+              {taskIdentityLabel(pending.cli_id, pending.agent_name)} ·{' '}
+              {pending.prompt}
             </span>
           )
         }

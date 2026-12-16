@@ -490,6 +490,10 @@ async fn output_schema_validates_the_final_answer_independently_of_the_output_pa
     assert_eq!(final_answer.state, TaskState::Succeeded);
     assert_eq!(final_answer.output, "Checking\n{\"answer\":\"complete\"}");
     assert_eq!(final_answer.validation, Some(OutputValidation::Valid));
+    assert_eq!(
+        final_answer.answer_span,
+        Some(AnswerSpan { start: 9, end: 30 })
+    );
 
     let mut resume = harness.continuation(&started.id, "schema-wrong-type");
     resume.output_schema = Some(schema.clone());
@@ -535,6 +539,9 @@ async fn output_schema_validates_the_final_answer_independently_of_the_output_pa
         if prompt == "schema-long" {
             assert!(task.output_next_offset.is_some());
             assert_eq!(task.output_source_truncated, Some(false));
+            let span = task.answer_span.unwrap();
+            assert_eq!(u64::from(span.end), task.output_total_bytes.unwrap());
+            assert!(span.end as usize > task.output.len());
         }
         if prompt == "schema-truncated" {
             assert_eq!(task.output_source_truncated, Some(true));

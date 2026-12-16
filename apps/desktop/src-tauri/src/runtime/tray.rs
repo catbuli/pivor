@@ -2,7 +2,7 @@ use super::{
     DesktopNavigation, DesktopState, navigate, prompt_preview, service, set_tray_status, tray_image,
 };
 use crate::i18n::Locale;
-use pivor_core::{ServiceStart, TaskActivitySummary, TaskState};
+use pivor_core::{QueueWaitReason, ServiceStart, TaskActivitySummary, TaskState};
 use tauri::{
     AppHandle, Manager, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -15,6 +15,7 @@ pub(super) struct TrayTaskItem {
     session_id: String,
     executor: String,
     state: TaskState,
+    queue_wait_reason: Option<QueueWaitReason>,
     prompt_preview: String,
     updated_at: String,
 }
@@ -28,6 +29,7 @@ impl From<&TaskActivitySummary> for TrayTaskItem {
                 .cli_id
                 .display_name_with_agent(task.agent_name.as_deref()),
             state: task.state,
+            queue_wait_reason: task.queue_wait_reason,
             prompt_preview: task.prompt_preview.clone(),
             updated_at: task.updated_at.clone(),
         }
@@ -45,6 +47,11 @@ impl TrayTaskItem {
     fn label(&self, locale: Locale) -> String {
         let key = match self.state {
             TaskState::WaitingInput => "tray.taskApproval",
+            TaskState::Queued
+                if self.queue_wait_reason == Some(QueueWaitReason::ContextSummary) =>
+            {
+                "tray.taskSummarizing"
+            }
             TaskState::Queued => "tray.taskQueued",
             _ => "tray.taskRunning",
         };
@@ -266,6 +273,7 @@ mod tests {
             session_id: "session".into(),
             executor: CliId::Codex.display_name().into(),
             state,
+            queue_wait_reason: None,
             prompt_preview: "review".into(),
             updated_at: time.into(),
         }
@@ -316,6 +324,16 @@ mod tests {
         assert!(
             item.label(Locale::En)
                 .ends_with(&format!("{}…", "测".repeat(27)))
+        );
+    }
+
+    #[test]
+    fn queued_target_reports_context_summary_wait() {
+        let mut item = task("target", Queued, "1");
+        item.queue_wait_reason = Some(QueueWaitReason::ContextSummary);
+        assert_eq!(
+            item.label(Locale::En),
+            "[Summarizing context] Codex · review"
         );
     }
 

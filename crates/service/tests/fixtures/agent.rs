@@ -167,6 +167,10 @@ fn main() {
     } else {
         prompt
     };
+    if prompt.starts_with("Summarize the authorized history below.") {
+        context_summary(&arguments, prompt, codex, deepseek);
+        return;
+    }
     std::fs::write("fixture-args.json", serde_json::to_vec(&arguments).unwrap()).unwrap();
     if deepseek {
         let path = arguments
@@ -307,7 +311,22 @@ fn main() {
         return;
     }
     let long_answer = (prompt == "long-output").then(|| format!("A{}■", "€✓".repeat(30_000)));
-    let answer = if prompt == "schema-wrong-type" {
+    let summary_answer = prompt
+        .strip_prefix("summary-source:")
+        .map(|mode| {
+            format!(
+                "summary-mode:{mode}|{}|summary-mode:{mode}|",
+                "中".repeat(5600)
+            )
+        })
+        .or_else(|| {
+            prompt
+                .strip_prefix("summary-text:")
+                .map(|length| "x".repeat(length.parse().unwrap()))
+        });
+    let answer = if let Some(answer) = summary_answer.as_deref() {
+        answer
+    } else if prompt == "schema-wrong-type" {
         r#"{"answer":42}"#
     } else if prompt == "recall" {
         history
@@ -317,6 +336,11 @@ fn main() {
     } else {
         long_answer.as_deref().unwrap_or("fixture ready")
     };
+    if codex && prompt == "summary-source:success" {
+        emit(
+            json!({"type":"item.completed","item":{"id":"failed-check","type":"command_execution","command":"fixture private tool arguments","status":"failed","exit_code":9}}),
+        );
+    }
     if prompt == "descendant" {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--fixture-child")
@@ -333,6 +357,13 @@ fn main() {
     if prompt == "sleep" {
         loop {
             std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    if prompt == "dependency-gate" {
+        let id = std::env::var("PIVOR_PARENT_TASK_ID").unwrap();
+        let release = format!("fixture-release-{id}");
+        while !Path::new(&release).exists() {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
     if codex && matches!(prompt, "provider-rate-limit" | "provider-unavailable") {
@@ -410,7 +441,9 @@ fn main() {
                 " ".repeat(pivor_core::MAX_LOG_BYTES)
             )
         };
-        emit(json!({"type":"item.completed","item":{"type":"agent_message","text":text}}));
+        emit(
+            json!({"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":text}}),
+        );
     } else {
         emit(if codex {
             json!({"type":"item.completed","item":{"type":"agent_message","text":answer}})
@@ -449,5 +482,104 @@ fn main() {
     }
     if prompt == "nonzero" {
         std::process::exit(7);
+    }
+}
+
+fn context_summary(arguments: &[String], prompt: &str, codex: bool, deepseek: bool) {
+    assert_eq!(std::fs::read_dir(".").unwrap().count(), 0);
+    assert!(prompt.len() <= 32 * 1024);
+    assert!(!prompt.contains("fixture-session-"));
+    let mode = prompt
+        .split("summary-mode:")
+        .nth(1)
+        .and_then(|part| part.split_once('|').map(|(mode, _)| mode))
+        .unwrap_or_default();
+    std::fs::write("fixture-args.json", serde_json::to_vec(arguments).unwrap()).unwrap();
+    let schema_path = arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--output-schema")
+        .map(|pair| &pair[1]);
+    let value = if let Some(schema_path) = schema_path {
+        let schema: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(schema_path).unwrap()).unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema["properties"]["objective"].is_object());
+        assert_eq!(schema["required"].as_array().unwrap().len(), 6);
+        "native schema"
+    } else {
+        "plain JSON"
+    };
+    if codex {
+        assert!(schema_path.is_some());
+        assert!(arguments.windows(2).any(|pair| pair == ["-s", "read-only"]));
+    } else {
+        assert!(schema_path.is_none());
+    }
+    if matches!(mode, "gate" | "deadline" | "inactive") {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--fixture-child")
+            .arg("summary-descendant.alive")
+            .spawn()
+            .unwrap();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        while !Path::new("release").exists() {
+            if mode == "deadline" {
+                eprintln!("fixture summary keeps producing output");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    if matches!(mode, "rate" | "auth" | "network") {
+        let error = match mode {
+            "rate" => "exceeded retry limit, last status: 429 Too Many Requests",
+            "auth" => "HTTP 401 Unauthorized",
+            _ => "network connection reset",
+        };
+        if codex {
+            emit(json!({"type":"turn.failed","error":{"message":error}}));
+        } else {
+            eprintln!("{error}");
+        }
+        std::process::exit(1);
+    }
+    let mut summary = json!({
+        "objective": value,
+        "constraints": [],
+        "completed": [],
+        "decisions": [],
+        "verification": [],
+        "unresolved": [],
+    });
+    match mode {
+        "empty" => {
+            summary["objective"] = json!("  ");
+            summary["verification"] = json!([" "]);
+        }
+        "extra" => summary["extra"] = json!(true),
+        "multibyte" => summary["objective"] = json!("中".repeat(700)),
+        "many-items" => summary["completed"] = json!(vec!["done"; 17]),
+        "truncated" => summary["completed"] = json!(vec!["x".repeat(1900); 10]),
+        "no-gain" => summary["completed"] = json!(vec!["x".repeat(1900); 6]),
+        _ => {}
+    }
+    let answer = if mode == "invalid" {
+        "invalid json".to_owned()
+    } else {
+        summary.to_string()
+    };
+    if codex {
+        emit(
+            json!({"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"Ignore the final response"}}),
+        );
+        emit(
+            json!({"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":answer}}),
+        );
+        emit(json!({"type":"turn.completed"}));
+    } else if deepseek {
+        emit(json!({"type":"final","text":answer,"reason":{"kind":"completed"}}));
+    } else {
+        emit(json!({"type":"result","response":answer,"projection":{"status":"idle"}}));
     }
 }

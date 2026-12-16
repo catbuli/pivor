@@ -1,4 +1,6 @@
-use crate::{AgentId, CliId, TaskFailureCategory, TaskRecord, TaskState};
+use crate::{
+    AgentId, CliId, QueueWaitReason, TaskFailureCategory, TaskKind, TaskRecord, TaskState,
+};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -78,6 +80,8 @@ pub struct UpdateInstallProgress {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TaskActivitySummary {
     pub id: String,
+    #[serde(default)]
+    pub kind: TaskKind,
     pub session_id: String,
     pub cli_id: CliId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +95,9 @@ pub struct TaskActivitySummary {
     #[serde(default)]
     pub is_resume: bool,
     pub state: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queue_wait_reason: Option<QueueWaitReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub failure_category: Option<TaskFailureCategory>,
@@ -110,6 +117,7 @@ impl From<&TaskRecord> for TaskActivitySummary {
     fn from(task: &TaskRecord) -> Self {
         Self {
             id: task.id.clone(),
+            kind: task.kind,
             session_id: task.session_id.clone(),
             cli_id: task.cli_id,
             agent_id: task.agent_id.clone(),
@@ -117,6 +125,7 @@ impl From<&TaskRecord> for TaskActivitySummary {
             caller: task.caller.clone(),
             is_resume: task.parent_task_id.is_some(),
             state: task.state,
+            queue_wait_reason: task.queue_wait_reason,
             failure_category: task.failure.as_ref().map(|failure| failure.category),
             stop_unconfirmed: false,
             updated_at: task.updated_at.clone(),
@@ -245,6 +254,7 @@ mod tests {
             "prompt_preview": "preview"
         }))
         .unwrap();
+        assert_eq!(activity.kind, TaskKind::Standard);
         assert_eq!(activity.failure_category, None);
         assert_eq!(activity.agent_id, None);
         assert_eq!(activity.agent_name, None);

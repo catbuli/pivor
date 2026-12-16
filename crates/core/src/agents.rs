@@ -7,6 +7,15 @@ use ts_rs::TS;
 #[serde(transparent)]
 pub struct AgentId(pub String);
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContextSummaryConfig {
+    pub enabled: bool,
+    pub cli_id: Option<CliId>,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {

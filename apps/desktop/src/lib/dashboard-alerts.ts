@@ -6,18 +6,24 @@ const dismissedLimit = 100
 
 export type DashboardAlert = 'stop' | 'failure'
 export type TaskTarget = Pick<TaskRecord, 'id' | 'session_id'> & {
+  kind?: TaskRecord['kind']
   alert?: DashboardAlert
 }
 
 export function dashboardAlerts(
   recent: TaskActivitySummary[],
-  active: TaskTarget[],
+  active: Pick<TaskRecord, 'id' | 'session_id' | 'kind'>[],
   dismissed: string[],
   now: number,
 ) {
-  const seen = new Set(active.map((task) => task.session_id || task.id))
+  const seen = new Set(
+    active
+      .filter((task) => task.kind !== 'context_summary')
+      .map((task) => task.session_id || task.id),
+  )
   return recent
     .filter((task) => {
+      if (task.kind === 'context_summary') return false
       const session = task.session_id || task.id
       if (seen.has(session)) return false
       seen.add(session)

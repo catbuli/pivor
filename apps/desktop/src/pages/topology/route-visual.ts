@@ -697,6 +697,22 @@ export class RouteVisual {
     )
       fade = (1 - progress) / 0.13
 
+    if (route.summaryFlow === 'bypassed') {
+      this.markers.count = 0
+      stroke = stream = core = palette.cancelled
+      dash = 5
+      min = 0
+      max = 1
+      fade = 0.55
+      head = -1
+      source = target = undefined
+    } else if (route.relation === 'context_summary' && state === 'succeeded' && progress === 1) {
+      stroke = relationColor
+      min = 0
+      fade = 0.8
+    }
+    if (route.summaryFlow === 'original') dash = 0
+
     if (min < 1 && max === 1 && state !== 'cancelled')
       mark(1, glyph.arrow, stroke, fade)
     const resumeMark = this.fractionAtDistance(this.length * 0.42)

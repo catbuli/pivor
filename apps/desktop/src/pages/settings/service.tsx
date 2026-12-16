@@ -17,15 +17,18 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { api, errorMessage } from '@/api'
-import type { ServiceStart, ServiceStatus } from '@/bindings'
+import type { ServiceStart, TaskRecord } from '@/bindings'
 import { AffectedTasks } from '@/components/service-startup'
-import { isTaskActive } from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { Button } from '@/ui/components/button'
 import { Alert, AlertDescription, AlertTitle } from '@/ui/components/alert'
 
-type Confirmation = { action: 'stop' | 'restart'; status: ServiceStatus }
+type Confirmation = {
+  action: 'stop' | 'restart'
+  instanceId: string
+  active: TaskRecord[]
+}
 
 export function ServiceSettings({
   refreshKey,
@@ -62,15 +65,16 @@ export function ServiceSettings({
   const desktopVersion = desktop.value
   const versionMismatch =
     online && health && desktopVersion && health.version !== desktopVersion
-  const active =
-    confirmation?.status.recent_tasks.filter((task) =>
-      isTaskActive(task.state),
-    ) ?? []
+  const active = confirmation?.active ?? []
 
   const prepare = async (action: 'stop' | 'restart') => {
     setBusy('service.checkingTasks')
     try {
-      setConfirmation({ action, status: await api.serviceStatus() })
+      const [status, active] = await Promise.all([
+        api.serviceStatus(),
+        api.tasks(),
+      ])
+      setConfirmation({ action, instanceId: status.health.instance_id, active })
     } catch (error) {
       notify({ tone: 'error', message: errorMessage(error) })
       retry()
@@ -97,7 +101,7 @@ export function ServiceSettings({
         action,
         confirmation
           ? {
-              instance_id: confirmation.status.health.instance_id,
+              instance_id: confirmation.instanceId,
               active_task_ids: active.map((task) => task.id),
             }
           : undefined,
@@ -222,9 +226,7 @@ export function ServiceSettings({
                   label: t('service.activeTasks'),
                   value: online
                     ? t('service.activeTaskCount', {
-                        count: value.recent_tasks.filter((task) =>
-                          isTaskActive(task.state),
-                        ).length,
+                        count: value.health.active_tasks,
                       })
                     : '—',
                 },
@@ -354,7 +356,12 @@ export function ServiceSettings({
           if (confirmation) void control(confirmation.action)
         }}
       >
-        <AffectedTasks active={active} />
+        <AffectedTasks
+          active={active.map((task) => ({
+            ...task,
+            prompt_preview: Array.from(task.prompt).slice(0, 120).join(''),
+          }))}
+        />
       </ConfirmDialog>
     </div>
   )

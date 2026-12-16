@@ -16,6 +16,7 @@ import type {
   CliId,
   SessionSummary,
   TaskRecord,
+  TaskKind,
 } from '@/bindings'
 import { EmptyState } from '@/ui/components/empty-state'
 import { PageHeader } from '@/components/shared/page-header'
@@ -48,6 +49,7 @@ const groupHeadingClass =
   'sticky top-0 z-10 bg-background px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground'
 type Selection = {
   sessionId: string
+  kind?: TaskKind
   taskId?: string
   navigationKey?: number
   alert?: DashboardAlert
@@ -116,6 +118,7 @@ export function ActivityPage({
   const [composing, setComposing] = useState(false)
   const [directoryOpen, setDirectoryOpen] = useState(false)
   const [status, setStatus] = useState<StatusFilter>('all')
+  const [kind, setKind] = useState<TaskKind>('standard')
   const [cursors, setCursors] = useState<(string | null)[]>(firstPage)
   const [selection, setSelection] = useState<Selection | null>(null)
   const [navigationSession, setNavigationSession] =
@@ -165,16 +168,18 @@ export function ActivityPage({
   )
   const cursor = cursors.at(-1) ?? null
   const load = useCallback(
-    () => api.sessions({ ...filters, cursor, limit: 20 }),
-    [filters, cursor],
+    () => api.sessions({ ...filters, cursor, limit: 20 }, kind),
+    [filters, cursor, kind],
   )
   const {
     value: history,
     error,
     loading,
     retry,
-  } = useTaskQuery(load, refreshKey, 'state')
-  const activeTurns = (tasks ?? [])
+  } = useTaskQuery(load, refreshKey, { kind })
+  const scopedTasks =
+    tasks?.filter((task) => (task.kind ?? 'standard') === kind) ?? []
+  const activeTurns = scopedTasks
     .filter((task) => task.parent_task_id && isTaskActive(task.state))
     .map((task) => `${task.session_id}:${task.id}`)
     .sort()
@@ -183,17 +188,20 @@ export function ActivityPage({
     const ids = activeTurns.split(',').filter(Boolean)
     const results = await Promise.allSettled(
       ids.map((entry) =>
-        api.session({
-          session_id: entry.split(':')[0],
-          cursor: null,
-          limit: 1,
-        }),
+        api.session(
+          {
+            session_id: entry.split(':')[0],
+            cursor: null,
+            limit: 1,
+          },
+          kind,
+        ),
       ),
     )
     return results.flatMap((result) =>
       result.status === 'fulfilled' ? [result.value] : [],
     )
-  }, [activeTurns])
+  }, [activeTurns, kind])
   const activeDetails = useTaskQuery(loadActiveSessions, refreshKey, 'manual')
   const [historicalAgentNames, setHistoricalAgentNames] = useState(
     () => new Map<string, string>(),
@@ -219,7 +227,7 @@ export function ActivityPage({
     if (!agentOptions.has(id)) agentOptions.set(id, name)
   }
   const { activeRows, historyRows, hasFilters, summaryFor } = sessionRows(
-    tasks ?? [],
+    scopedTasks,
     history?.sessions ?? [],
     activeDetails.value ?? [],
     filters,
@@ -296,12 +304,14 @@ export function ActivityPage({
     setFilters(emptyFilters)
     setCursors(firstPage)
     setStatus('all')
+    setKind(openTask.kind ?? 'standard')
     setDirectoryOpen(false)
     setNavigationSession(null)
     selectedRow.current = null
     setSelection({
       sessionId: openTask.sessionId,
       taskId: openTask.taskId,
+      kind: openTask.kind,
       navigationKey: openTask.key,
       alert: openTask.alert,
     })
@@ -311,7 +321,7 @@ export function ActivityPage({
 
   useEffect(() => {
     if (listScroll.current) listScroll.current.scrollTop = 0
-  }, [filters, cursor, status])
+  }, [filters, cursor, status, kind])
 
   const back = () => {
     setShowDetail(false)
@@ -331,6 +341,12 @@ export function ActivityPage({
     setQuery('')
     applyFilters(emptyFilters)
   }
+  const changeKind = (next: TaskKind) => {
+    if (next === kind) return
+    setKind(next)
+    setDirectoryOpen(false)
+    reset()
+  }
 
   const select = (next: Selection, button: HTMLButtonElement) => {
     selectedRow.current = button
@@ -340,6 +356,7 @@ export function ActivityPage({
   }
 
   const navigate = (next: Selection) => {
+    changeKind(next.kind ?? 'standard')
     setNavigationSession(null)
     setSelection({ ...next, navigationKey: Date.now() })
     setShowDetail(true)
@@ -389,6 +406,8 @@ export function ActivityPage({
   const filterControls = (
     <TaskActivityFilters
       searchRef={search}
+      kind={kind}
+      onKindChange={changeKind}
       agentOptions={agentOptions}
       filters={filters}
       query={query}
@@ -452,11 +471,17 @@ export function ActivityPage({
                 ? t('history.noMatches')
                 : status === 'active'
                   ? t('history.noActiveTasks')
-                  : t('history.empty')
+                  : kind === 'context_summary'
+                    ? t('history.noSystemTasks')
+                    : t('history.empty')
             }
-            description={!hasReset ? t('history.firstTask') : undefined}
+            description={
+              !hasReset && kind === 'standard'
+                ? t('history.firstTask')
+                : undefined
+            }
             icon={
-              !hasReset ? (
+              !hasReset && kind === 'standard' ? (
                 <DelegationPath />
               ) : hasFilters ? (
                 <Search className="size-6" />
@@ -465,14 +490,16 @@ export function ActivityPage({
               )
             }
             action={
-              <Button
-                type="button"
-                size="sm"
-                preset={hasReset ? 'outline' : 'default'}
-                onClick={hasReset ? reset : onConfigure}
-              >
-                {hasReset ? t('filters.reset') : t('history.configureClis')}
-              </Button>
+              (hasReset || kind === 'standard') && (
+                <Button
+                  type="button"
+                  size="sm"
+                  preset={hasReset ? 'outline' : 'default'}
+                  onClick={hasReset ? reset : onConfigure}
+                >
+                  {hasReset ? t('filters.reset') : t('history.configureClis')}
+                </Button>
+              )
             }
           />
         </ScrollArea>
@@ -579,16 +606,19 @@ export function ActivityPage({
               <TaskSessionDetail
                 key={`${current.sessionId}:${current.taskId ?? ''}:${current.navigationKey ?? ''}`}
                 sessionId={current.sessionId}
+                kind={current.kind ?? kind}
                 initialTaskId={current.taskId}
                 initialAlert={current.alert}
                 focusDetail={showDetail}
                 focusNavigation={current.navigationKey !== undefined}
-                onOpenRelated={(task, sessionId, taskId) =>
+                onOpenRelated={(task, sessionId, taskId, relatedKind) =>
                   navigate({
                     sessionId,
                     taskId,
+                    kind: relatedKind ?? 'standard',
                     from: {
                       ...current,
+                      kind,
                       taskId: task.id,
                       alert:
                         task.id === current.taskId ? current.alert : undefined,

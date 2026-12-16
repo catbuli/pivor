@@ -387,6 +387,8 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
     let path = directory.path().join("tasks.sqlite3");
     let store = Store::open(&path).await.unwrap();
     let mut task = TaskRecord {
+        kind: TaskKind::Standard,
+        summary_origin: None,
         id: "unfinished".into(),
         session_id: "unfinished".into(),
         parent_task_id: None,
@@ -415,6 +417,7 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         finished_at: None,
         last_activity_at: None,
         queue_position: None,
+        queue_wait_reason: None,
         created_at: crate::now(),
         updated_at: crate::now(),
         provider_session_id: None,
@@ -428,6 +431,7 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         exit_code: None,
         output_truncated: false,
         output_source_truncated: None,
+        answer_span: None,
         output_storage_shortfall: None,
         events: vec![],
         dispatch_created: None,
@@ -458,7 +462,7 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         store.task("done-0".into()).await.unwrap().state,
         TaskState::Succeeded
     );
-    assert_eq!(store.tasks().await.unwrap().len(), 100);
+    assert_eq!(store.tasks(TaskKind::Standard).await.unwrap().len(), 100);
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -471,6 +475,8 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
     let path = directory.path().join("tasks.sqlite3");
     let store = Store::open(&path).await.unwrap();
     let mut task = TaskRecord {
+        kind: TaskKind::Standard,
+        summary_origin: None,
         id: "orphan".into(),
         session_id: "orphan".into(),
         parent_task_id: None,
@@ -499,6 +505,7 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
         finished_at: None,
         last_activity_at: None,
         queue_position: None,
+        queue_wait_reason: None,
         created_at: crate::now(),
         updated_at: crate::now(),
         provider_session_id: None,
@@ -512,6 +519,7 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
         exit_code: None,
         output_truncated: false,
         output_source_truncated: None,
+        answer_span: None,
         output_storage_shortfall: None,
         events: vec![],
         dispatch_created: None,
@@ -640,6 +648,8 @@ async fn recovery_cleans_lingering_process_for_terminal_task_without_rewriting_i
 
 fn session_task(id: &str, session_id: &str) -> TaskRecord {
     TaskRecord {
+        kind: TaskKind::Standard,
+        summary_origin: None,
         id: id.into(),
         session_id: session_id.into(),
         parent_task_id: (id != session_id).then(|| session_id.into()),
@@ -668,6 +678,7 @@ fn session_task(id: &str, session_id: &str) -> TaskRecord {
         finished_at: None,
         last_activity_at: None,
         queue_position: None,
+        queue_wait_reason: None,
         created_at: crate::now(),
         updated_at: crate::now(),
         provider_session_id: Some(format!("native-{session_id}")),
@@ -681,11 +692,171 @@ fn session_task(id: &str, session_id: &str) -> TaskRecord {
         exit_code: Some(0),
         output_truncated: false,
         output_source_truncated: None,
+        answer_span: None,
         output_storage_shortfall: None,
         events: vec![],
         dispatch_created: None,
         wait_command: None,
     }
+}
+
+#[tokio::test]
+async fn kind_filters_apply_before_limits_and_session_history_aggregation() {
+    use pivor_core::{GetSessionRequest, ListSessionsRequest};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    let mut summary = session_task("internal-first", "mixed");
+    summary.kind = TaskKind::ContextSummary;
+    summary.prompt = "Internal summary prompt".into();
+    store
+        .insert(summary.clone(), None, "{}".into())
+        .await
+        .unwrap();
+
+    for id in ["legacy", "latest-standard"] {
+        store
+            .insert(session_task(id, "mixed"), None, "{}".into())
+            .await
+            .unwrap();
+    }
+    store
+        .run(|connection| {
+            connection
+                .execute(
+                    "UPDATE tasks SET data = json_remove(data, '$.kind') WHERE id = 'legacy'",
+                    [],
+                )
+                .map_err(failure)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for index in 0..101 {
+        summary.id = format!("internal-{index}");
+        store
+            .insert(summary.clone(), None, "{}".into())
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(store.tasks(TaskKind::Standard).await.unwrap().len(), 2);
+    assert_eq!(
+        store.tasks(TaskKind::ContextSummary).await.unwrap().len(),
+        100
+    );
+    let standard_activity = store.task_activity(TaskKind::Standard).await.unwrap();
+    assert_eq!(standard_activity.len(), 2);
+    assert!(
+        standard_activity
+            .iter()
+            .all(|(_, item)| item.kind == TaskKind::Standard)
+    );
+    let summary_activity = store.task_activity(TaskKind::ContextSummary).await.unwrap();
+    assert_eq!(summary_activity.len(), 100);
+    assert!(
+        summary_activity
+            .iter()
+            .all(|(_, item)| item.kind == TaskKind::ContextSummary)
+    );
+    let query = ListSessionsRequest {
+        limit: Some(1),
+        ..Default::default()
+    };
+    let standard = store
+        .sessions(query.clone(), TaskKind::Standard)
+        .await
+        .unwrap();
+    assert_eq!(standard.sessions[0].title, "Project review Review API");
+    assert_eq!(standard.sessions[0].latest_task_id, "latest-standard");
+    assert_eq!(standard.sessions[0].task_count, 2);
+    let summaries = store
+        .sessions(query, TaskKind::ContextSummary)
+        .await
+        .unwrap();
+    assert_eq!(summaries.sessions[0].title, "Internal summary prompt");
+    assert_eq!(summaries.sessions[0].latest_task_id, summary.id);
+    assert_eq!(summaries.sessions[0].task_count, 102);
+
+    let query = GetSessionRequest {
+        session_id: "mixed".into(),
+        cursor: None,
+        limit: Some(1),
+    };
+    let first = store
+        .session(query.clone(), TaskKind::Standard)
+        .await
+        .unwrap();
+    assert_eq!(first.tasks[0].id, "legacy");
+    let summary_page = store
+        .session(query.clone(), TaskKind::ContextSummary)
+        .await
+        .unwrap();
+    assert_eq!(summary_page.tasks[0].id, "internal-first");
+    assert_eq!(
+        store
+            .session(
+                GetSessionRequest {
+                    cursor: summary_page.next_cursor,
+                    ..query.clone()
+                },
+                TaskKind::Standard
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_cursor"
+    );
+    let second = store
+        .session(
+            GetSessionRequest {
+                cursor: first.next_cursor,
+                ..query
+            },
+            TaskKind::Standard,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.tasks[0].id, "latest-standard");
+    assert_eq!(second.next_cursor, None);
+    let native = store
+        .latest_session_task(CliId::Codex, "native-mixed".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(native.id, "latest-standard");
+    let (latest, _) = store.latest_turn_for_task("legacy".into()).await.unwrap();
+    assert_eq!(latest.id, native.id);
+    assert!(
+        store
+            .latest_turn_for_task(summary.id.clone())
+            .await
+            .is_err()
+    );
+
+    let history = store
+        .handoff_history("mixed".into(), native.id, 1, true, i64::MAX)
+        .await
+        .unwrap()
+        .unwrap();
+    let ids: Vec<_> = history.turns.iter().map(|turn| turn.id.as_str()).collect();
+    assert_eq!(ids, ["latest-standard", "legacy"]);
+    assert_eq!(history.omitted, 0);
+    assert!(
+        store
+            .handoff_history("mixed".into(), summary.id.clone(), 1, true, i64::MAX)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !store
+            .handoff_turns_exist(&["legacy", &summary.id])
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -710,7 +881,7 @@ async fn projected_task_activity_matches_full_task_summary() {
         store.insert(task.clone(), None, "{}".into()).await.unwrap();
     }
 
-    let activities = store.task_activity().await.unwrap();
+    let activities = store.task_activity(TaskKind::Standard).await.unwrap();
     assert_eq!(activities.len(), 2);
     assert_eq!(
         activities[0].1.failure_category,
@@ -740,15 +911,27 @@ async fn task_activity_only_flags_unconfirmed_stops() {
     task.cli_id = CliId::Hermes;
     task.state = TaskState::Interrupted;
     store.insert(task.clone(), None, "{}".into()).await.unwrap();
-    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        !store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
 
     task.started_at = Some(crate::now());
     store.save_task(task.clone()).await.unwrap();
-    assert!(store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
 
     task.cli_id = CliId::Codex;
     store.save_task(task.clone()).await.unwrap();
-    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        !store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
 
     store
         .save_task_process(
@@ -761,15 +944,31 @@ async fn task_activity_only_flags_unconfirmed_stops() {
         )
         .await
         .unwrap();
-    assert!(store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
     task.state = TaskState::Running;
     store.save_task(task.clone()).await.unwrap();
-    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        !store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
     task.state = TaskState::Failed;
     store.save_task(task.clone()).await.unwrap();
-    assert!(store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
     store.save_task_and_clear_process(task).await.unwrap();
-    assert!(!store.task_activity().await.unwrap()[0].1.stop_unconfirmed);
+    assert!(
+        !store.task_activity(TaskKind::Standard).await.unwrap()[0]
+            .1
+            .stop_unconfirmed
+    );
 }
 
 #[tokio::test]
@@ -992,7 +1191,7 @@ async fn history_cleanup_keeps_complete_live_sessions_and_never_reuses_deleted_k
         .unwrap();
     assert!(row > last_sequence);
     let sessions = store
-        .sessions(ListSessionsRequest::default())
+        .sessions(ListSessionsRequest::default(), TaskKind::Standard)
         .await
         .unwrap();
     assert_eq!(sessions.sessions[0].id, "new");
@@ -1078,10 +1277,13 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         store.insert(task, None, "{}".into()).await.unwrap();
     }
     let first = store
-        .sessions(ListSessionsRequest {
-            limit: Some(50),
-            ..Default::default()
-        })
+        .sessions(
+            ListSessionsRequest {
+                limit: Some(50),
+                ..Default::default()
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(first.sessions.len(), 50);
@@ -1101,19 +1303,25 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
     followup.cwd = workspace.clone();
     store.insert(followup, None, "{}".into()).await.unwrap();
     let second = store
-        .sessions(ListSessionsRequest {
-            limit: Some(50),
-            cursor: first.next_cursor,
-            ..Default::default()
-        })
+        .sessions(
+            ListSessionsRequest {
+                limit: Some(50),
+                cursor: first.next_cursor,
+                ..Default::default()
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     let third = store
-        .sessions(ListSessionsRequest {
-            limit: Some(50),
-            cursor: second.next_cursor,
-            ..Default::default()
-        })
+        .sessions(
+            ListSessionsRequest {
+                limit: Some(50),
+                cursor: second.next_cursor,
+                ..Default::default()
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(second.sessions.len(), 50);
@@ -1129,29 +1337,35 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         .collect();
     assert_eq!(ids.len(), 105);
     let latest = store
-        .sessions(ListSessionsRequest::default())
+        .sessions(ListSessionsRequest::default(), TaskKind::Standard)
         .await
         .unwrap();
     assert_eq!(latest.sessions[0].id, "session-0");
     assert_eq!(latest.sessions[0].latest_task_id, "followup");
     assert_eq!(latest.sessions[0].task_count, 2);
     let filtered = store
-        .sessions(ListSessionsRequest {
-            cwd: Some(workspace),
-            cli_id: Some(CliId::Zcode),
-            query: Some("REVIEW".into()),
-            ..Default::default()
-        })
+        .sessions(
+            ListSessionsRequest {
+                cwd: Some(workspace),
+                cli_id: Some(CliId::Zcode),
+                query: Some("REVIEW".into()),
+                ..Default::default()
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(filtered.sessions.len(), 1);
     assert_eq!(filtered.sessions[0].id, "session-0");
     let detail = store
-        .session(GetSessionRequest {
-            session_id: "session-0".into(),
-            cursor: None,
-            limit: Some(1),
-        })
+        .session(
+            GetSessionRequest {
+                session_id: "session-0".into(),
+                cursor: None,
+                limit: Some(1),
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(detail.session.latest_task_id, "followup");
@@ -1159,22 +1373,28 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
     assert!(detail.tasks[0].output_preview.chars().count() <= 256);
     assert!(detail.tasks[0].output_preview.ends_with('…'));
     let next = store
-        .session(GetSessionRequest {
-            session_id: "session-0".into(),
-            cursor: detail.next_cursor,
-            limit: Some(1),
-        })
+        .session(
+            GetSessionRequest {
+                session_id: "session-0".into(),
+                cursor: detail.next_cursor,
+                limit: Some(1),
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(next.tasks[0].id, "followup");
     assert!(next.next_cursor.is_none());
     assert_eq!(
         store
-            .session(GetSessionRequest {
-                session_id: "session-1".into(),
-                cursor: Some("1".into()),
-                limit: None
-            })
+            .session(
+                GetSessionRequest {
+                    session_id: "session-1".into(),
+                    cursor: Some("1".into()),
+                    limit: None
+                },
+                TaskKind::Standard
+            )
             .await
             .unwrap_err()
             .code,
@@ -1218,16 +1438,19 @@ async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart(
         assert_eq!(task.model, None);
     }
     let sessions = store
-        .sessions(ListSessionsRequest::default())
+        .sessions(ListSessionsRequest::default(), TaskKind::Standard)
         .await
         .unwrap();
     assert_eq!(sessions.sessions.len(), 3);
     let session = store
-        .session(GetSessionRequest {
-            session_id: "first".into(),
-            cursor: None,
-            limit: None,
-        })
+        .session(
+            GetSessionRequest {
+                session_id: "first".into(),
+                cursor: None,
+                limit: None,
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(session.session.latest_task_id, "third");
@@ -1250,7 +1473,7 @@ async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart(
     );
     assert_eq!(
         store
-            .sessions(ListSessionsRequest::default())
+            .sessions(ListSessionsRequest::default(), TaskKind::Standard)
             .await
             .unwrap()
             .sessions

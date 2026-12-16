@@ -229,7 +229,9 @@ export function TopologyCanvas({
                   aria-pressed={selected}
                   {...interactions}
                 >
-                  {node.cliId === 'hermes' ? (
+                  {node.kind === 'system' ? (
+                    <ParticipantLogo participant={node} />
+                  ) : node.cliId === 'hermes' ? (
                     <img src="/brands/hermes.svg" alt="" draggable={false} />
                   ) : node.cliId === 'zcode' ? (
                     <span className="topology-zcode-mark" aria-hidden="true" />
@@ -286,10 +288,10 @@ export function TopologyCanvas({
             const feedbackCount =
               activeCount || verifying ? 0 : presentation.feedbackCount
             const count = activeCount || feedbackCount
-            const relation = t(`topology.${route.relation}`)
+            const relation = t(route.summaryFlow === 'bypassed' ? 'topology.summaryBypassed' : `topology.${route.relation}`)
             const showBadge = route.relation !== 'dispatch' || count > 1
             const label = `${relation} · ${routeName(graph, route)}`
-            const badgeState = verifying
+            const badgeState = route.summaryFlow === 'bypassed' ? undefined : verifying
               ? t('topology.routeVerifying')
               : feedbackCount
                 ? t('topology.routeFeedback')
@@ -320,6 +322,7 @@ export function TopologyCanvas({
                 }
                 data-emphasis={emphasis}
                 data-relation={route.relation}
+                data-summary-flow={route.summaryFlow}
                 onClick={() => select({ kind: 'route', id: route.id })}
                 onPointerEnter={() => hover({ kind: 'route', id: route.id })}
                 onPointerLeave={() => hover(null)}

@@ -155,13 +155,25 @@ async fn cancel_task(id: String) -> Result<TaskRecord, ApiError> {
 }
 
 #[tauri::command]
-async fn list_sessions(request: ListSessionsRequest) -> Result<SessionList, ApiError> {
-    service_client().await?.sessions(&request).await
+async fn list_sessions(
+    request: ListSessionsRequest,
+    kind: Option<TaskKind>,
+) -> Result<SessionList, ApiError> {
+    service_client()
+        .await?
+        .sessions_by_kind(&request, kind.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
-async fn get_session(request: GetSessionRequest) -> Result<SessionDetail, ApiError> {
-    service_client().await?.session(&request).await
+async fn get_session(
+    request: GetSessionRequest,
+    kind: Option<TaskKind>,
+) -> Result<SessionDetail, ApiError> {
+    service_client()
+        .await?
+        .session_by_kind(&request, kind.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
@@ -179,8 +191,12 @@ async fn history_usage() -> Result<HistoryUsage, ApiError> {
 }
 
 #[tauri::command]
-async fn get_tasks() -> Result<Vec<TaskRecord>, ApiError> {
-    service_client().await?.active_tasks().await
+async fn get_tasks(kind: Option<TaskKind>) -> Result<Vec<TaskRecord>, ApiError> {
+    let client = service_client().await?;
+    match kind {
+        Some(kind) => client.tasks_by_kind(kind).await,
+        None => client.active_tasks().await,
+    }
 }
 
 #[tauri::command]

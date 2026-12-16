@@ -20,7 +20,7 @@ type Props = {
   idPrefix?: string
   fallbackModel?: string | null
   fallbackReasoningEffort?: string | null
-  onEnvironmentChanged: () => Promise<void>
+  onEnvironmentChanged?: () => Promise<void>
   onChange: (patch: Partial<CliConfig>) => void
 }
 
@@ -203,7 +203,7 @@ export function ModelSettings({
         }))
       } finally {
         if (refresh && current === generation.current)
-          await onEnvironmentChanged()
+          await onEnvironmentChanged?.()
       }
     },
     [cli.id, cli.executable, key, notify, t, onEnvironmentChanged],

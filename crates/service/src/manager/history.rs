@@ -51,7 +51,20 @@ fn validate_before(before: &str) -> Result<DateTime<Utc>, ApiError> {
 
 impl TaskManager {
     async fn protected_history(&self) -> Vec<String> {
-        self.0.active.lock().await.keys().cloned().collect()
+        let active: Vec<_> = self.0.active.lock().await.values().cloned().collect();
+        let mut protected = HashSet::new();
+        for entry in active {
+            let task = entry.record.lock().await;
+            protected.insert(task.id.clone());
+            if let Some(id) = task
+                .handoff
+                .as_ref()
+                .and_then(|handoff| handoff.summary_task_id.as_ref())
+            {
+                protected.insert(id.clone());
+            }
+        }
+        protected.into_iter().collect()
     }
 
     async fn task_files(dir: &Path, suffixes: &[&str]) -> Result<Vec<TaskFile>, ApiError> {

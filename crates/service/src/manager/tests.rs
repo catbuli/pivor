@@ -124,6 +124,85 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
     }
 }
 
+#[tokio::test]
+async fn summary_activity_is_scoped_but_shutdown_checks_every_active_task() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let started = manager
+        .start(fixture.request("ordinary turn"))
+        .await
+        .unwrap();
+    let mut summary = manager.wait(&started.id, 5, None).await.unwrap();
+    fixture.wait_until_idle().await;
+    summary.id = uuid::Uuid::new_v4().to_string();
+    summary.kind = TaskKind::ContextSummary;
+    summary.state = TaskState::Queued;
+    let id = summary.id.clone();
+    let (decisions, _) = tokio::sync::mpsc::channel(1);
+    let active = Arc::new(Active {
+        decisions,
+        validator: None,
+        record: Mutex::new(summary),
+        cancel: CancellationToken::new(),
+        prerequisite: None,
+        changed: Notify::new(),
+        persistence_failed: AtomicBool::new(false),
+    });
+    manager
+        .0
+        .active
+        .lock()
+        .await
+        .insert(id.clone(), active.clone());
+
+    assert_eq!(manager.active_count().await, 1);
+    assert_eq!(manager.active_tasks().await[0].id, id);
+    assert_eq!(
+        manager.tasks(TaskKind::Standard).await.unwrap()[0].id,
+        started.id
+    );
+    assert_eq!(
+        manager.tasks(TaskKind::ContextSummary).await.unwrap()[0].id,
+        id
+    );
+    assert_eq!(
+        manager.task_activity(TaskKind::Standard).await.unwrap()[0].id,
+        started.id
+    );
+    assert_eq!(
+        manager
+            .task_activity(TaskKind::ContextSummary)
+            .await
+            .unwrap()[0]
+            .kind,
+        TaskKind::ContextSummary
+    );
+    assert_eq!(
+        manager
+            .cancel(&id, Some(TaskKind::Standard))
+            .await
+            .unwrap_err()
+            .code,
+        "unsupported_task_kind"
+    );
+    assert!(!active.cancel.is_cancelled());
+    assert_eq!(
+        manager
+            .wait(&id, 50, Some(TaskKind::Standard))
+            .await
+            .unwrap_err()
+            .code,
+        "unsupported_task_kind"
+    );
+    assert_eq!(
+        manager.prepare_shutdown(Vec::new()).await.unwrap_err().code,
+        "service_tasks_changed"
+    );
+    manager.prepare_shutdown(vec![id.clone()]).await.unwrap();
+    manager.0.active.lock().await.remove(&id);
+    manager.shutdown().await;
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let dir = crate::ipc::ipc_dir(self.directory.path());
@@ -169,7 +248,7 @@ async fn combined_input_is_checked_before_worktree_preparation_and_enqueue() {
     let error = manager.start(request.clone()).await.unwrap_err();
     assert_eq!(error.code, "invalid_request");
     assert!(error.message.contains("combined task input exceeds 64 KiB"));
-    assert!(manager.tasks().await.unwrap().is_empty());
+    assert!(manager.tasks(TaskKind::Standard).await.unwrap().is_empty());
 
     request.prompt.pop();
     request.worktree = None;
@@ -199,7 +278,14 @@ async fn resolved_file_references_are_checked_before_enqueue() {
     let error = fixture.manager.start(request).await.unwrap_err();
     assert_eq!(error.code, "invalid_request");
     assert!(error.message.contains("combined task input exceeds 64 KiB"));
-    assert!(fixture.manager.tasks().await.unwrap().is_empty());
+    assert!(
+        fixture
+            .manager
+            .tasks(TaskKind::Standard)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -555,7 +641,7 @@ async fn dropping_submission_after_insert_registers_and_runs_once_on_same_key_re
         .unwrap();
     assert_eq!(retried.id, id);
     assert_eq!(
-        manager.wait(&id, 5).await.unwrap().state,
+        manager.wait(&id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
     fixture.wait_until_idle().await;
@@ -593,7 +679,7 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
         ..fixture.request("reject terminal write")
     };
     let task = manager.start(request.clone()).await.unwrap();
-    let terminal = manager.wait(&task.id, 5).await.unwrap();
+    let terminal = manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(terminal.state, TaskState::Succeeded);
     assert_eq!(terminal.output, "fixture answer");
     fixture.wait_until_idle().await;
@@ -602,22 +688,28 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
         TaskState::Running
     );
     assert_eq!(manager.task(&task.id).await.unwrap().state, terminal.state);
-    assert_eq!(manager.tasks().await.unwrap()[0].state, terminal.state);
+    assert_eq!(
+        manager.tasks(TaskKind::Standard).await.unwrap()[0].state,
+        terminal.state
+    );
     assert!(!manager.0.active.lock().await.is_empty());
     assert!(manager.active_tasks().await.is_empty());
     let retried = manager.start(request).await.unwrap();
     assert_eq!((retried.id, retried.state), (task.id, terminal.state));
     let sessions = manager
-        .sessions(ListSessionsRequest::default())
+        .sessions(ListSessionsRequest::default(), TaskKind::Standard)
         .await
         .unwrap();
     assert_eq!(sessions.sessions[0].state, terminal.state);
     let detail = manager
-        .session(GetSessionRequest {
-            session_id: task.session_id,
-            limit: None,
-            cursor: None,
-        })
+        .session(
+            GetSessionRequest {
+                session_id: task.session_id,
+                limit: None,
+                cursor: None,
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(detail.session.state, terminal.state);
@@ -629,7 +721,7 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
         .await
         .unwrap();
     assert_eq!(
-        manager.wait(&next.id, 5).await.unwrap().state,
+        manager.wait(&next.id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
     tokio::time::timeout(Duration::from_secs(5), manager.shutdown())
@@ -689,7 +781,7 @@ async fn inactivity_settings_and_task_overrides_validate_bounds_and_order() {
     request.timeout_secs = Some(86_400);
     let task = manager.start(request).await.unwrap();
     assert_eq!(
-        manager.wait(&task.id, 5).await.unwrap().state,
+        manager.wait(&task.id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
     fixture.wait_until_idle().await;
@@ -707,7 +799,7 @@ async fn task_wait_caps_single_waits_at_fifty_seconds() {
 
     tokio::time::pause();
     for (requested, expected) in [(3, 3), (50, 50), (120, 50)] {
-        let wait = manager.wait(&task.id, requested);
+        let wait = manager.wait(&task.id, requested, None);
         tokio::pin!(wait);
         assert!(futures_util::poll!(&mut wait).is_pending());
         tokio::time::advance(Duration::from_secs(expected - 1)).await;
@@ -724,7 +816,7 @@ async fn task_wait_caps_single_waits_at_fifty_seconds() {
 
     fs::write(fixture.directory.path().join("release-wait"), "").unwrap();
     assert_eq!(
-        manager.wait(&task.id, 5).await.unwrap().state,
+        manager.wait(&task.id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
 }
@@ -784,7 +876,7 @@ async fn inactivity_warns_once_per_silence_and_allows_completion_without_timeout
         }
         fs::write(fixture.directory.path().join(release), "").unwrap();
     }
-    let finished = manager.wait(&task.id, 5).await.unwrap();
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(finished.state, TaskState::Succeeded);
     assert_eq!(finished.output, "fixture answer");
     fixture.wait_until_idle().await;
@@ -822,7 +914,7 @@ async fn inactivity_timeout_allows_a_final_save_and_still_reports_timeout() {
         TaskState::Running
     );
     assert!(!fixture.directory.path().join("session").exists());
-    let result = manager.wait(&task.id, 7).await.unwrap();
+    let result = manager.wait(&task.id, 7, None).await.unwrap();
     assert_eq!(result.state, TaskState::Failed, "{result:?}");
     assert_eq!(result.error.as_deref(), Some("Task timed out"));
     assert_eq!(
@@ -851,7 +943,7 @@ async fn inactivity_override_skips_conflicting_warning_and_kills_unresponsive_gr
     request.timeout_secs = Some(1);
     let started = Instant::now();
     let task = manager.start(request).await.unwrap();
-    let result = manager.wait(&task.id, 8).await.unwrap();
+    let result = manager.wait(&task.id, 8, None).await.unwrap();
     assert_eq!(result.error.as_deref(), Some("Task timed out"));
     assert!(started.elapsed() >= Duration::from_secs(4));
     while let Ok(event) = updates.try_recv() {
@@ -883,7 +975,7 @@ async fn stdout_and_stderr_activity_allow_tasks_to_outlive_the_idle_timeout() {
     request.timeout_secs = Some(1);
     let started_at = tokio::time::Instant::now();
     let task = fixture.manager.start(request).await.unwrap();
-    let first = fixture.manager.wait(&task.id, 5).await.unwrap();
+    let first = fixture.manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(first.state, TaskState::Succeeded, "{first:?}");
     assert!(started_at.elapsed() >= Duration::from_millis(1500));
     assert_eq!(first.output, "fixture answer");
@@ -907,7 +999,7 @@ async fn stdout_and_stderr_activity_allow_tasks_to_outlive_the_idle_timeout() {
         )
         .await
         .unwrap();
-    let second = fixture.manager.wait(&task.id, 5).await.unwrap();
+    let second = fixture.manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(second.state, TaskState::Succeeded, "{second:?}");
     assert!(started_at.elapsed() >= Duration::from_millis(1500));
     assert_eq!(second.output, "fixture answer");
@@ -940,7 +1032,7 @@ async fn idle_timeout_fails_the_task_and_cleans_its_process_tree() {
     let mut request = fixture.request("silent process tree");
     request.timeout_secs = Some(1);
     let task = fixture.manager.start(request).await.unwrap();
-    let result = fixture.manager.wait(&task.id, 5).await.unwrap();
+    let result = fixture.manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(result.state, TaskState::Failed, "{result:?}");
     assert_eq!(result.error.as_deref(), Some("Task timed out"));
     let heartbeat = fixture.directory.path().join("descendant.alive");
@@ -965,7 +1057,7 @@ async fn closed_output_pipes_still_wait_for_exit_or_idle_timeout() {
         let mut request = fixture.request("close pipes before exit");
         request.timeout_secs = Some(1);
         let task = fixture.manager.start(request).await.unwrap();
-        let result = fixture.manager.wait(&task.id, 5).await.unwrap();
+        let result = fixture.manager.wait(&task.id, 5, None).await.unwrap();
         assert_eq!(result.state, expected, "{result:?}");
         assert_eq!(result.output, "fixture answer");
         assert_eq!(
@@ -992,7 +1084,7 @@ async fn exited_process_drains_buffered_output_and_cleans_inherited_pipes() {
     let mut request = fixture.request("exit before pipe EOF");
     request.timeout_secs = Some(1);
     let task = fixture.manager.start(request).await.unwrap();
-    let result = fixture.manager.wait(&task.id, 5).await.unwrap();
+    let result = fixture.manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(result.state, TaskState::Succeeded, "{result:?}");
     assert_eq!(result.output, "fixture answer");
     assert_eq!(
@@ -1020,7 +1112,7 @@ async fn an_unavailable_marker_directory_still_allows_task_wait() {
         .unwrap();
     assert!(task.wait_command.is_none());
     assert_eq!(
-        manager.wait(&task.id, 5).await.unwrap().state,
+        manager.wait(&task.id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
     fixture.wait_until_idle().await;
@@ -1047,8 +1139,8 @@ async fn cancelled_running_and_queued_tasks_publish_completion_markers() {
     let queued = manager.start(fixture.request("queued")).await.unwrap();
     assert_eq!(queued.state, TaskState::Queued);
     for task in [&queued, &running] {
-        manager.cancel(&task.id).await.unwrap();
-        let cancelled = manager.wait(&task.id, 5).await.unwrap();
+        manager.cancel(&task.id, None).await.unwrap();
+        let cancelled = manager.wait(&task.id, 5, None).await.unwrap();
         assert_eq!(cancelled.state, TaskState::Cancelled);
         if task.id == queued.id {
             assert!(cancelled.started_at.is_none());
@@ -1080,7 +1172,7 @@ async fn history_cleanup_removes_selected_and_old_orphan_markers_only() {
     let fixture = Fixture::new().await;
     let manager = &fixture.manager;
     let task = manager.start(fixture.request("old task")).await.unwrap();
-    let mut task = manager.wait(&task.id, 5).await.unwrap();
+    let mut task = manager.wait(&task.id, 5, None).await.unwrap();
     assert_eq!(task.state, TaskState::Succeeded);
     fixture.wait_until_idle().await;
     let data_dir = fixture.directory.path();
@@ -1117,7 +1209,7 @@ async fn history_cleanup_removes_selected_and_old_orphan_markers_only() {
     manager.0.store.save_task(task).await.unwrap();
     let retained = manager.start(fixture.request("recent task")).await.unwrap();
     assert_eq!(
-        manager.wait(&retained.id, 5).await.unwrap().state,
+        manager.wait(&retained.id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
     fixture.wait_until_idle().await;

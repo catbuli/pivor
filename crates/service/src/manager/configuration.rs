@@ -9,7 +9,6 @@ impl TaskManager {
     }
 
     pub async fn save_settings(&self, mut settings: Settings) -> Result<Settings, ApiError> {
-        let _guard = self.0.starts.lock().await;
         let previous = self.settings().await?;
         validate_settings(&mut settings, &previous.agents).inspect_err(|error| {
             crate::log_operation_failure(
@@ -18,6 +17,8 @@ impl TaskManager {
                 error,
             );
         })?;
+        self.validate_context_summary_config(&mut settings).await?;
+        let _guard = self.0.starts.lock().await;
         let settings = self.0.store.save_settings(settings).await?;
         {
             let mut scheduler = self.0.scheduler.lock().await;
@@ -33,6 +34,56 @@ impl TaskManager {
             None,
         );
         Ok(settings)
+    }
+
+    async fn validate_context_summary_config(
+        &self,
+        settings: &mut Settings,
+    ) -> Result<(), ApiError> {
+        let summary = &mut settings.context_summary;
+        if !summary.enabled {
+            return Ok(());
+        }
+        let cli = settings
+            .clis
+            .iter()
+            .find(|cli| Some(cli.id) == summary.cli_id)
+            .ok_or_else(|| {
+                ApiError::new("invalid_settings", "Select a CLI for context summaries")
+            })?;
+        if !adapters::summary_capabilities(cli).supported {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                "Context summaries require read-only execution and confirmed cancellation",
+            ));
+        }
+        validate_overrides(cli.id, &mut summary.model, &mut summary.reasoning_effort)?;
+        let model = summary.model.as_deref().or(cli.model.as_deref());
+        let effort = summary
+            .reasoning_effort
+            .as_deref()
+            .or(cli.reasoning_effort.as_deref());
+        adapters::validate_model_settings(cli.id, model, effort)?;
+        if let Some(effort) = effort {
+            let environment = self.executable_environment(false).await;
+            let catalog = self
+                .0
+                .models
+                .query(cli.id, &cli.executable, &environment, false)
+                .await?;
+            let allowed = model
+                .or(catalog.default_model.as_deref())
+                .and_then(|id| catalog.models.iter().find(|model| model.id == id))
+                .map(|model| &model.reasoning_efforts)
+                .unwrap_or(&catalog.reasoning_efforts);
+            if !allowed.iter().any(|value| value == effort) {
+                return Err(ApiError::new(
+                    "unsupported_reasoning_effort",
+                    "The CLI or selected model does not advertise this reasoning effort",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub async fn clis(&self) -> Result<Vec<CliStatus>, ApiError> {

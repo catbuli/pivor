@@ -28,6 +28,8 @@ const routes: Route[] = [
   { method: 'GET', path: '/connections' },
   { method: 'GET', path: '/connections', query: '?refresh=false' },
   { method: 'GET', path: '/tasks', query: '?active=true' },
+  { method: 'GET', path: '/tasks', query: '?kind=standard' },
+  { method: 'GET', path: '/tasks', query: '?kind=context_summary' },
   { method: 'GET', path: '/tasks/:id', query: true },
   { method: 'GET', path: '/tasks/:id/diff', query: true },
   { method: 'GET', path: '/sessions', query: true },

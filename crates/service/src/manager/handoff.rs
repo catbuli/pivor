@@ -1,9 +1,11 @@
 use crate::{
-    git::{Git, append_output, fields},
+    diff::{Numstat, parse_numstat},
+    git::{Git, append_output, complete_fields},
     worktree::{self, SessionWorktree},
 };
 use pivor_core::{
-    ApiError, HandoffTaskRequest, HandoffWorkspace, TaskHandoff, TaskRecord, TaskState,
+    ApiError, HandoffHistoryScope, HandoffTaskRequest, HandoffWorkspace, TaskHandoff, TaskKind,
+    TaskRecord, TaskState,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -14,8 +16,19 @@ const MAX_PATHS: usize = 32;
 const MAX_PATH_BYTES: usize = 8 * 1024;
 const PATH_BUFFER_LIMIT: usize = MAX_PATH_BYTES + MAX_PATHS + 1;
 
+mod context;
+mod render;
+pub(crate) mod summary;
+
+use super::TaskManager;
+pub(super) use context::{PreparedHandoffContext, prepare_context};
+#[cfg(test)]
+pub(super) use render::legacy_reference;
+pub(super) use render::render;
+
 impl super::TaskManager {
     pub(super) async fn handoff_source(&self, id: &str) -> Result<TaskRecord, ApiError> {
+        self.task_of_kind(id, Some(TaskKind::Standard)).await?;
         let (task, pending) = self.0.store.latest_turn_for_task(id.to_owned()).await?;
         if !task.state.is_terminal() {
             return Err(ApiError::new(
@@ -51,10 +64,29 @@ pub(super) fn details(
 ) -> Result<TaskHandoff, ApiError> {
     let workspace = request.workspace.unwrap_or_default();
     let include_changes = request.include_changes.unwrap_or_default();
+    let include_diff_stats = request.include_diff_stats.unwrap_or_default();
+    let history_scope = request.history_scope.unwrap_or_default();
+    let include_prompt = request.include_prompt.unwrap_or_default();
+    let include_output = request.include_output.unwrap_or_default();
+    let include_steps = request.include_steps.unwrap_or_default();
+    if include_diff_stats && !include_changes {
+        return Err(ApiError::new(
+            "invalid_request",
+            "include_diff_stats requires include_changes",
+        ));
+    }
     if workspace == HandoffWorkspace::Original && include_changes {
         return Err(ApiError::new(
             "invalid_request",
             "include_changes requires workspace: source. Omit it when switching to the original directory",
+        ));
+    }
+    if history_scope != HandoffHistoryScope::Turn
+        && !(include_prompt || include_output || include_steps)
+    {
+        return Err(ApiError::new(
+            "invalid_request",
+            "Session or chain history requires include_prompt, include_output or include_steps",
         ));
     }
     let shares_worktree = workspace == HandoffWorkspace::Source && source.worktree_path.is_some();
@@ -65,9 +97,15 @@ pub(super) fn details(
         source_agent_id: source.agent_id.clone(),
         source_agent_name: source.agent_name.clone(),
         workspace,
-        include_prompt: request.include_prompt.unwrap_or_default(),
-        include_output: request.include_output.unwrap_or_default(),
+        include_prompt,
+        include_output,
         include_changes,
+        history_scope,
+        include_steps,
+        include_diff_stats,
+        summary_task_id: None,
+        summary_status: None,
+        summary_reason: None,
         worktree_owner_session_id: shares_worktree.then(|| {
             source
                 .borrowed_worktree_owner()
@@ -77,7 +115,7 @@ pub(super) fn details(
     })
 }
 
-pub(super) fn source_context(source: &TaskRecord, info: &TaskHandoff) -> Option<Value> {
+fn source_context(source: &TaskRecord, info: &TaskHandoff) -> Option<Value> {
     if !info.include_prompt && !info.include_output {
         return None;
     }
@@ -99,8 +137,7 @@ pub(super) fn prepare_execution(
     data_dir: &Path,
     record: &TaskRecord,
     cwd: &Path,
-    context: &mut Option<Value>,
-) -> Result<(), ApiError> {
+) -> Result<Option<WorkspaceChanges>, ApiError> {
     let original = Path::new(&record.cwd);
     if !original.is_dir() || original.canonicalize().as_deref().ok() != Some(original) {
         return Err(ApiError::new(
@@ -117,19 +154,69 @@ pub(super) fn prepare_execution(
             ));
         }
     }
-    if record.parent_task_id.is_none()
-        && record
-            .handoff
-            .as_ref()
-            .is_some_and(|info| info.include_changes)
-    {
-        let changes = changes(cwd, record.worktree_path.is_some())?;
-        context.get_or_insert_with(|| json!({}))["live_workspace_changes"] = changes;
-    }
-    Ok(())
+    record
+        .handoff
+        .as_ref()
+        .filter(|info| record.parent_task_id.is_none() && info.include_changes)
+        .map(|info| changes(cwd, record.worktree_path.is_some(), info.include_diff_stats))
+        .transpose()
 }
 
-fn changes(cwd: &Path, shared_worktree: bool) -> Result<Value, ApiError> {
+struct ChangedPath {
+    name: String,
+    stats: Option<Numstat>,
+}
+
+pub(super) struct WorkspaceChanges {
+    base: String,
+    head: String,
+    paths: Vec<ChangedPath>,
+    truncated: bool,
+    include_stats: bool,
+}
+
+impl WorkspaceChanges {
+    fn value(&self) -> Value {
+        let mut value = json!({
+            "base": self.base,
+            "head": self.head,
+            "paths_relative_to_cwd": self.paths.iter().map(|path| &path.name).collect::<Vec<_>>(),
+            "truncated": self.truncated,
+        });
+        if self.include_stats {
+            value["diff_stats"] = Value::Array(
+                self.paths
+                    .iter()
+                    .filter_map(|path| {
+                        Some(match path.stats? {
+                            Numstat::Text {
+                                additions,
+                                deletions,
+                            } => json!({
+                                "path": path.name,
+                                "additions": additions,
+                                "deletions": deletions,
+                            }),
+                            Numstat::Binary => json!({"path": path.name, "binary": true}),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        value
+    }
+
+    fn omit_last_path(&mut self) -> bool {
+        self.truncated = true;
+        self.paths.pop().is_some()
+    }
+}
+
+fn changes(
+    cwd: &Path,
+    shared_worktree: bool,
+    include_stats: bool,
+) -> Result<WorkspaceChanges, ApiError> {
     let unavailable = || {
         ApiError::new(
             "handoff_changes_unavailable",
@@ -147,7 +234,7 @@ fn changes(cwd: &Path, shared_worktree: bool) -> Result<Value, ApiError> {
     } else {
         head.clone()
     };
-    let mut names = Vec::new();
+    let mut tracked = Vec::new();
     append_output(
         git.command().args([
             "diff",
@@ -156,17 +243,22 @@ fn changes(cwd: &Path, shared_worktree: bool) -> Result<Value, ApiError> {
             "--no-textconv",
             "--no-renames",
             "--relative",
-            "--name-only",
+            if include_stats {
+                "--numstat"
+            } else {
+                "--name-only"
+            },
             "-z",
             &base,
             "--",
             ".",
         ]),
         false,
-        &mut names,
+        &mut tracked,
         PATH_BUFFER_LIMIT,
     )
     .map_err(|_| unavailable())?;
+    let mut untracked = Vec::new();
     append_output(
         git.command().args([
             "ls-files",
@@ -177,26 +269,43 @@ fn changes(cwd: &Path, shared_worktree: bool) -> Result<Value, ApiError> {
             ".",
         ]),
         false,
-        &mut names,
+        &mut untracked,
         PATH_BUFFER_LIMIT,
     )
     .map_err(|_| unavailable())?;
     let mut paths = Vec::new();
     let mut bytes = 0;
-    let mut truncated = false;
-    for path in fields(&names) {
+    let mut truncated = tracked.len() == PATH_BUFFER_LIMIT || untracked.len() == PATH_BUFFER_LIMIT;
+    let tracked = complete_fields(&tracked).filter_map(|entry| {
+        if include_stats {
+            parse_numstat(entry).map(|(path, stats)| (path, Some(stats)))
+        } else {
+            Some((entry, None))
+        }
+    });
+    for (path, stats) in tracked.chain(complete_fields(&untracked).map(|path| (path, None))) {
         let path = String::from_utf8_lossy(path);
         bytes += path.len();
         if paths.len() == MAX_PATHS || bytes > MAX_PATH_BYTES {
             truncated = true;
             break;
         }
-        paths.push(path);
+        paths.push(ChangedPath {
+            name: path.into_owned(),
+            stats,
+        });
     }
-    Ok(json!({
-        "base": base,
-        "head": head,
-        "paths_relative_to_cwd": paths,
-        "truncated": truncated,
-    }))
+    let mut changes = WorkspaceChanges {
+        base,
+        head,
+        paths,
+        truncated,
+        include_stats,
+    };
+    if include_stats {
+        while render::escaped_json(&changes.value()).len() > MAX_PATH_BYTES
+            && changes.omit_last_path()
+        {}
+    }
+    Ok(changes)
 }

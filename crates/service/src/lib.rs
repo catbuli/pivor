@@ -67,7 +67,29 @@ struct AppState {
 }
 
 pub async fn serve(data_dir: PathBuf) -> Result<(), ApiError> {
-    run_service(data_dir, ServiceOrigin::Cli).await
+    run_service(data_dir, ServiceOrigin::Cli, |manager| manager).await
+}
+
+#[cfg(feature = "test-fixtures")]
+pub async fn serve_with_fixture_prerequisite(
+    data_dir: PathBuf,
+    prompt: String,
+) -> Result<(), ApiError> {
+    run_service(data_dir, ServiceOrigin::Cli, |manager| {
+        manager.with_fixture_prerequisite(prompt)
+    })
+    .await
+}
+
+#[cfg(feature = "test-fixtures")]
+pub async fn serve_with_fixture_summary_timeout(
+    data_dir: PathBuf,
+    timeout: std::time::Duration,
+) -> Result<(), ApiError> {
+    run_service(data_dir, ServiceOrigin::Cli, |manager| {
+        manager.with_fixture_summary_timeout(timeout)
+    })
+    .await
 }
 
 pub async fn serve_desktop(data_dir: PathBuf) -> Result<(), ApiError> {
@@ -77,17 +99,21 @@ pub async fn serve_desktop(data_dir: PathBuf) -> Result<(), ApiError> {
             "The desktop app is not running",
         ));
     }
-    run_service(data_dir, ServiceOrigin::Desktop).await
+    run_service(data_dir, ServiceOrigin::Desktop, |manager| manager).await
 }
 
-async fn run_service(data_dir: PathBuf, origin: ServiceOrigin) -> Result<(), ApiError> {
+async fn run_service(
+    data_dir: PathBuf,
+    origin: ServiceOrigin,
+    configure_manager: impl FnOnce(TaskManager) -> TaskManager,
+) -> Result<(), ApiError> {
     let mut log = ServiceLog::new(data_dir.clone());
     log.stderr = origin == ServiceOrigin::Cli || cfg!(debug_assertions);
     let log = Arc::new(log);
     let shutdown = CancellationToken::new();
     let mut service = std::pin::pin!(service_log::CURRENT.scope(
         log.clone(),
-        serve_instance(data_dir, log, origin, shutdown.clone()),
+        serve_instance(data_dir, log, origin, shutdown.clone(), configure_manager),
     ));
     tokio::select! {
         result = &mut service => result,
@@ -114,6 +140,7 @@ async fn serve_instance(
     log: Arc<ServiceLog>,
     origin: ServiceOrigin,
     shutdown: CancellationToken,
+    configure_manager: impl FnOnce(TaskManager) -> TaskManager,
 ) -> Result<(), ApiError> {
     let prepare_error =
         |error| startup_failure("Could not prepare the data directory", internal(error));
@@ -147,7 +174,7 @@ async fn serve_instance(
             )
         }
     })?;
-    let result = serve_locked(data_dir, log, origin, shutdown).await;
+    let result = serve_locked(data_dir, log, origin, shutdown, configure_manager).await;
     FileExt::unlock(&lock).map_err(internal)?;
     result
 }
@@ -157,12 +184,19 @@ async fn serve_locked(
     log: Arc<ServiceLog>,
     origin: ServiceOrigin,
     stop: CancellationToken,
+    configure_manager: impl FnOnce(TaskManager) -> TaskManager,
 ) -> Result<(), ApiError> {
     let store = storage::Store::open(&data_dir.join("pivor.sqlite3"))
         .await
         .map_err(|error| startup_failure("Could not open the task database", error))?;
+    manager::clean_summary_workspaces(&data_dir);
     files::clear_runtime_files(&data_dir);
-    let manager = TaskManager::new(store.clone(), data_dir.clone(), log.clone(), origin);
+    let manager = configure_manager(TaskManager::new(
+        store.clone(),
+        data_dir.clone(),
+        log.clone(),
+        origin,
+    ));
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|error| startup_failure("Could not bind the local listener", internal(error)))?;

@@ -1,7 +1,7 @@
 use super::{DesktopNavigation, DesktopState, TrayStatus, service::is_stopped, set_tray_status};
 use crate::i18n::Locale;
 use pivor_client::{ServiceClient, app_log, default_data_dir};
-use pivor_core::{ApiError, ServiceLogLevel, TaskActivitySummary, TaskState};
+use pivor_core::{ApiError, ServiceLogLevel, TaskActivitySummary, TaskKind, TaskState};
 use std::{collections::HashMap, time::Duration};
 use tauri::Manager;
 #[cfg(not(target_os = "macos"))]
@@ -69,8 +69,9 @@ impl TaskTracker {
         &mut self,
         tasks: &'a [TaskActivitySummary],
     ) -> Vec<(&'a TaskActivitySummary, TaskNotification)> {
+        let tasks = tasks.iter().filter(|task| task.kind == TaskKind::Standard);
         let notifications = tasks
-            .iter()
+            .clone()
             .filter_map(|task| {
                 let watermark = self.watermark.as_ref()?;
                 let previous = self.previous.get(&task.id);
@@ -102,17 +103,14 @@ impl TaskTracker {
             .collect();
         self.watermark = Some(
             tasks
-                .iter()
+                .clone()
                 .map(|task| task.updated_at.as_str())
                 .chain(self.watermark.as_deref())
                 .max()
                 .unwrap_or_default()
                 .to_owned(),
         );
-        self.previous = tasks
-            .iter()
-            .map(|task| (task.id.clone(), task.state))
-            .collect();
+        self.previous = tasks.map(|task| (task.id.clone(), task.state)).collect();
         notifications
     }
 }
@@ -153,7 +151,7 @@ pub(super) async fn monitor(app: tauri::AppHandle) {
                 let tasks = status
                     .recent_tasks
                     .iter()
-                    .filter(|task| !task.state.is_terminal())
+                    .filter(|task| task.kind == TaskKind::Standard && !task.state.is_terminal())
                     .map(super::tray::TrayTaskItem::from)
                     .collect();
                 set_tray_status(&app, TrayStatus::online(tasks));

@@ -7,7 +7,7 @@ fn input_limit_counts_utf8_and_all_prefixes() {
         "agent_id":"agt_review","cwd":"/repo","prompt":"评审","files":["src/lib.rs"]
     }))
     .unwrap();
-    let data = json!({"source_prompt":"来源"});
+    let data = crate::manager::handoff::legacy_reference(&json!({"source_prompt":"来源"}));
     let instructions = "保留 ${HOME} 与 {{prompt}}";
     let mut combined = request.clone();
     attach_references(&mut combined, Some(instructions), Some(&data)).unwrap();
@@ -19,10 +19,10 @@ fn input_limit_counts_utf8_and_all_prefixes() {
     assert!(text.ends_with("Task instructions:\n评审"));
     request
         .prompt
-        .push_str(&"a".repeat(MAX_OUTPUT_BYTES - text.len()));
+        .push_str(&"a".repeat(MAX_INPUT_BYTES - text.len()));
     let mut exact = request.clone();
     attach_references(&mut exact, Some(instructions), Some(&data)).unwrap();
-    assert_eq!(exact.prompt.len(), MAX_OUTPUT_BYTES);
+    assert_eq!(exact.prompt.len(), MAX_INPUT_BYTES);
     request.prompt.push('x');
     assert_eq!(
         attach_references(&mut request, Some(instructions), Some(&data))
@@ -30,7 +30,7 @@ fn input_limit_counts_utf8_and_all_prefixes() {
             .code,
         "invalid_request"
     );
-    request.prompt = "a".repeat(MAX_OUTPUT_BYTES);
+    request.prompt = "a".repeat(MAX_INPUT_BYTES);
     assert!(attach_references(&mut request, None, None).is_err());
     request.files = None;
     assert!(attach_references(&mut request, Some(instructions), None).is_err());

@@ -8,6 +8,9 @@ pub(crate) mod interaction;
 mod zcode;
 pub(crate) use zcode::zcode_logged_settings;
 
+#[cfg(test)]
+mod tests;
+
 use crate::{
     clis::{ParsedOutput, PreparedCommand, ResolvedSettings},
     executables::ExecutableEnvironment,
@@ -15,12 +18,13 @@ use crate::{
 };
 use pivor_core::{
     ApiError, CliAccountAuth, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep,
-    ExecutionStepKind, ExecutionStepState, McpCheckItem, McpCheckItemState, StartTaskRequest,
-    TaskState,
+    ExecutionStepKind, ExecutionStepState, McpCheckItem, McpCheckItemState, OutputValidation,
+    StartTaskRequest, TaskEvent, TaskFailureCategory, TaskRecord, TaskState,
 };
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Output,
 };
@@ -178,6 +182,20 @@ pub fn supports_output_schema(config: &CliConfig) -> bool {
         CliId::Codex => true,
         CliId::Antigravity | CliId::Claude => !config.interactive_approval,
         CliId::Zcode | CliId::Deepseek | CliId::Hermes => false,
+    }
+}
+
+pub(crate) struct SummaryCapabilities {
+    pub supported: bool,
+    pub output_schema: bool,
+}
+
+pub(crate) fn summary_capabilities(config: &CliConfig) -> SummaryCapabilities {
+    let mut unattended = config.clone();
+    unattended.interactive_approval = false;
+    SummaryCapabilities {
+        supported: read_only_restriction(config.id).is_none() && supports_cancellation(config.id),
+        output_schema: supports_output_schema(&unattended),
     }
 }
 
@@ -466,6 +484,388 @@ fn normalize_step_text(text: &str, limit: usize) -> String {
         }
     }
     normalized
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct TurnEvidence {
+    pub state: TaskState,
+    pub exit_code: Option<i32>,
+    pub answer: Option<AnswerEvidence>,
+    pub actions: Vec<ActionEvidence>,
+    pub diagnostics: Vec<DiagnosticEvidence>,
+    pub completeness: EvidenceCompleteness,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct AnswerEvidence {
+    pub kind: AnswerKind,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AnswerKind {
+    Final,
+    Structured,
+    Partial,
+    Legacy,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ActionEvidence {
+    pub id: Option<String>,
+    pub kind: ActionKind,
+    pub state: ActionState,
+    pub label: String,
+    pub detail: Option<String>,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActionKind {
+    Command,
+    FileChange,
+    Tool,
+    Verification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActionState {
+    Completed,
+    Failed,
+    Incomplete,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct DiagnosticEvidence {
+    pub message: String,
+    pub category: Option<TaskFailureCategory>,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct EvidenceCompleteness {
+    pub output_incomplete: Option<bool>,
+    pub event_history_truncated: bool,
+    pub tool_trace_available: bool,
+    pub actions_omitted: usize,
+}
+
+pub(crate) struct EvidencePolicy {
+    pub max_answer_bytes: usize,
+    pub max_actions: usize,
+    pub include_recovered_diagnostics: bool,
+}
+
+impl Default for EvidencePolicy {
+    fn default() -> Self {
+        Self {
+            max_answer_bytes: 8 * 1024,
+            max_actions: 32,
+            include_recovered_diagnostics: false,
+        }
+    }
+}
+
+pub(crate) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    match task.cli_id {
+        CliId::Codex => codex::handoff_evidence(task, policy),
+        CliId::Antigravity => antigravity::handoff_evidence(task, policy),
+        CliId::Zcode => zcode::handoff_evidence(task, policy),
+        CliId::Deepseek => deepseek::handoff_evidence(task, policy),
+        CliId::Hermes => hermes::handoff_evidence(task, policy),
+        CliId::Claude => claude::handoff_evidence(task, policy),
+    }
+}
+
+fn turn_evidence(
+    task: &TaskRecord,
+    policy: &EvidencePolicy,
+    answer: Option<AnswerEvidence>,
+    mut actions: Vec<ActionEvidence>,
+    diagnostics: Vec<DiagnosticEvidence>,
+    tool_trace_available: bool,
+) -> TurnEvidence {
+    let actions_omitted = actions.len().saturating_sub(policy.max_actions);
+    if actions_omitted > 0 {
+        let mut failed_commands = HashSet::new();
+        let mut ranked: Vec<_> = actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                let command = action.detail.as_deref().unwrap_or(&action.label);
+                let rank = match (action.state, action.kind) {
+                    (ActionState::Failed, ActionKind::Command | ActionKind::Verification) => {
+                        failed_commands.insert(command);
+                        0
+                    }
+                    (ActionState::Failed, _) => 0,
+                    (ActionState::Completed, ActionKind::Command | ActionKind::Verification)
+                        if failed_commands.remove(command) =>
+                    {
+                        1
+                    }
+                    (_, ActionKind::Verification | ActionKind::FileChange) => 2,
+                    (_, ActionKind::Command) => 3,
+                    (_, ActionKind::Tool) => 4,
+                };
+                (index, rank)
+            })
+            .collect();
+        ranked.sort_by_key(|(_, rank)| *rank);
+        let mut selected: Vec<_> = ranked
+            .into_iter()
+            .take(policy.max_actions)
+            .map(|(index, _)| index)
+            .collect();
+        selected.sort_unstable();
+        actions = actions
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, action)| selected.binary_search(&index).ok().map(|_| action))
+            .collect();
+    }
+    let output_incomplete = match (task.output_source_truncated, task.output_storage_shortfall) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (source, _) => source,
+    };
+    TurnEvidence {
+        state: task.state,
+        exit_code: task.exit_code,
+        answer,
+        actions,
+        diagnostics,
+        completeness: EvidenceCompleteness {
+            output_incomplete,
+            event_history_truncated: task.events.first().is_some_and(|event| event.sequence > 1),
+            tool_trace_available,
+            actions_omitted,
+        },
+    }
+}
+
+fn output_answer(
+    task: &TaskRecord,
+    policy: &EvidencePolicy,
+    confirmed: bool,
+) -> Option<AnswerEvidence> {
+    let Some(span) = task.answer_span else {
+        let kind = if confirmed {
+            AnswerKind::Legacy
+        } else {
+            AnswerKind::Partial
+        };
+        let truncated = task.output_next_offset.is_some()
+            || task.output_offset.is_some_and(|offset| offset > 0)
+            || task
+                .output_source_truncated
+                .unwrap_or(task.output_truncated)
+            || task.output_storage_shortfall == Some(true);
+        return answer_evidence(&task.output, kind, truncated, policy);
+    };
+    if span.start >= span.end {
+        return None;
+    }
+    let offset = task.output_offset.unwrap_or(0);
+    let start = usize::try_from(u64::from(span.start).checked_sub(offset)?).ok()?;
+    let end = usize::try_from(u64::from(span.end).checked_sub(offset)?).ok()?;
+    let text = task.output.get(start..end.min(task.output.len()))?;
+    let truncated = end > task.output.len()
+        || (task.output_source_truncated == Some(true)
+            && u64::from(span.end)
+                >= task
+                    .output_total_bytes
+                    .unwrap_or(offset + task.output.len() as u64));
+    answer_evidence(
+        text,
+        explicit_answer_kind(task, confirmed),
+        truncated,
+        policy,
+    )
+}
+
+fn explicit_answer_kind(task: &TaskRecord, confirmed: bool) -> AnswerKind {
+    if !confirmed {
+        return AnswerKind::Partial;
+    }
+    match &task.validation {
+        Some(OutputValidation::Valid) => AnswerKind::Structured,
+        Some(OutputValidation::Invalid { reason, .. }) if reason != "not_json" => {
+            AnswerKind::Structured
+        }
+        _ => AnswerKind::Final,
+    }
+}
+
+fn answer_evidence(
+    text: &str,
+    kind: AnswerKind,
+    truncated: bool,
+    policy: &EvidencePolicy,
+) -> Option<AnswerEvidence> {
+    let text = text.trim();
+    let end = text.floor_char_boundary(policy.max_answer_bytes);
+    (end != 0).then(|| AnswerEvidence {
+        kind,
+        text: text[..end].into(),
+        truncated: truncated || end < text.len(),
+    })
+}
+
+fn evidence_steps(
+    task: &TaskRecord,
+    include_event: impl Fn(&TaskEvent) -> bool,
+) -> impl Iterator<Item = &ExecutionStep> {
+    task.events
+        .iter()
+        .filter(move |event| include_event(event))
+        .flat_map(|event| &event.steps)
+}
+
+fn action_evidence<'a>(
+    steps: impl IntoIterator<Item = &'a ExecutionStep>,
+    unnamed_tools: bool,
+) -> Vec<ActionEvidence> {
+    let mut latest = HashMap::new();
+    let mut actions: Vec<(usize, ExecutionStep)> = Vec::new();
+    for (position, step) in steps.into_iter().enumerate() {
+        if step.kind == Some(ExecutionStepKind::Message)
+            || step.state == ExecutionStepState::Information
+        {
+            continue;
+        }
+        if let Some(id) = step.id.as_deref().filter(|id| !id.is_empty()) {
+            let index = latest.entry(id).or_insert(actions.len());
+            if let Some((recorded_at, current)) = actions.get_mut(*index) {
+                if current.state == ExecutionStepState::Failed
+                    && step.state == ExecutionStepState::Completed
+                {
+                    let mut retry = current.clone();
+                    retry.exit_code = None;
+                    merge_action_step(&mut retry, step);
+                    *index = actions.len();
+                    actions.push((position, retry));
+                } else {
+                    let previous_state = current.state;
+                    merge_action_step(current, step);
+                    if current.state != previous_state {
+                        *recorded_at = position;
+                    }
+                }
+                continue;
+            }
+        }
+        actions.push((position, step.clone()));
+    }
+
+    actions.sort_unstable_by_key(|(position, _)| *position);
+    actions
+        .into_iter()
+        .filter_map(|(_, step)| {
+            use ExecutionStepKind::*;
+            let state = match step.state {
+                ExecutionStepState::Failed => ActionState::Failed,
+                ExecutionStepState::Completed => ActionState::Completed,
+                _ => ActionState::Incomplete,
+            };
+            let label = clean_label(&step.title, MAX_STEP_TITLE_BYTES);
+            let detail = step
+                .detail
+                .as_deref()
+                .map(|text| clean_label(text, MAX_STEP_DETAIL_BYTES))
+                .filter(|text| !text.is_empty());
+            let kind = match step.kind {
+                Some(Command) if verification_command(detail.as_deref().unwrap_or(&label)) => {
+                    ActionKind::Verification
+                }
+                Some(Command) => ActionKind::Command,
+                Some(FileChange) => ActionKind::FileChange,
+                Some(Tool | McpTool) => ActionKind::Tool,
+                Some(FileRead | Search) if state == ActionState::Failed => ActionKind::Tool,
+                None if unnamed_tools => ActionKind::Tool,
+                _ => return None,
+            };
+            Some(ActionEvidence {
+                id: step.id,
+                kind,
+                state,
+                label,
+                detail,
+                exit_code: step.exit_code,
+            })
+        })
+        .collect()
+}
+
+fn merge_action_step(current: &mut ExecutionStep, step: &ExecutionStep) {
+    if step.kind.is_some()
+        && (current.kind.is_none()
+            || matches!(
+                current.title.as_str(),
+                "" | "Command" | "Tool" | "No command provided" | "Editing files"
+            ))
+    {
+        current.kind = step.kind;
+        current.title.clone_from(&step.title);
+    }
+    if current.detail.is_none() {
+        current.detail.clone_from(&step.detail);
+    }
+    if current.state == ExecutionStepState::Running || step.state != ExecutionStepState::Running {
+        current.state = step.state;
+        current.exit_code = step.exit_code.or(current.exit_code);
+    }
+}
+
+fn verification_command(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let executable = words.next().and_then(|word| word.rsplit('/').next());
+    match (executable, words.next()) {
+        (Some("cargo"), Some("check" | "test" | "clippy"))
+        | (Some("go"), Some("test" | "vet"))
+        | (Some("pytest" | "eslint" | "tsc"), _)
+        | (Some("ruff"), Some("check")) => true,
+        (Some("cargo"), Some("fmt")) => words.any(|word| word == "--check"),
+        (Some("pnpm" | "npm" | "yarn" | "bun"), Some(subcommand)) => {
+            let script = if subcommand == "run" {
+                words.next()
+            } else {
+                Some(subcommand)
+            };
+            matches!(
+                script.and_then(|script| script.split(':').next()),
+                Some("test" | "check" | "lint" | "typecheck" | "build")
+            )
+        }
+        _ => false,
+    }
+}
+
+fn clean_label(text: &str, limit: usize) -> String {
+    let text = text.replace(
+        |c: char| {
+            (c.is_control() && !c.is_whitespace())
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        },
+        "",
+    );
+    normalize_step_text(&text, limit)
+}
+
+fn task_diagnostic(task: &TaskRecord) -> Option<DiagnosticEvidence> {
+    let failure = task.failure.as_ref();
+    let text = failure
+        .map(|failure| failure.message.as_str())
+        .filter(|text| !text.trim().is_empty())
+        .or(task.error.as_deref())?;
+    diagnostic(text, failure.map(|failure| failure.category))
+}
+
+fn diagnostic(text: &str, category: Option<TaskFailureCategory>) -> Option<DiagnosticEvidence> {
+    let message = clean_label(text, 512);
+    (!message.is_empty()).then_some(DiagnosticEvidence { message, category })
 }
 
 fn tool_step_kind(name: &str) -> ExecutionStepKind {

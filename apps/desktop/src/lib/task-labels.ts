@@ -2,6 +2,8 @@ import { getLocale, translate, type MessageKey } from '@/i18n/locale'
 import type {
   AgentFallbackReason,
   CliId,
+  ContextSummaryReason,
+  ContextSummaryStatus,
   PermissionMode,
   PermissionSource,
   TaskHandoff,
@@ -39,6 +41,34 @@ export function taskIdentityLabel(cliId: CliId, agentName?: string | null) {
 
 export function taskStateName(state: TaskState) {
   return translate(taskStateLabels[state])
+}
+
+export function taskProgressLabel(
+  task: Pick<TaskRecord, 'state' | 'queue_wait_reason' | 'handoff'>,
+) {
+  return task.state === 'queued' &&
+    (task.queue_wait_reason === 'context_summary' ||
+      task.handoff?.summary_status === 'pending')
+    ? translate('contextSummary.pending')
+    : taskStateName(task.state)
+}
+
+const summaryStatuses: Record<ContextSummaryStatus, MessageKey> = {
+  pending: 'contextSummary.pending',
+  summarized: 'contextSummary.summarized',
+  fallback: 'contextSummary.original',
+  skipped: 'contextSummary.original',
+  aborted: 'contextSummary.aborted',
+}
+
+export function summaryStatusLabel(
+  status: ContextSummaryStatus,
+  reason?: ContextSummaryReason,
+) {
+  const label = translate(summaryStatuses[status])
+  return reason
+    ? `${label} · ${translate(`contextSummary.reason.${reason}`)}`
+    : label
 }
 
 export function taskPermission(permission?: PermissionMode) {
@@ -80,11 +110,17 @@ export function permissionChange(task: TaskRecord) {
 
 export function handoffContext(handoff: TaskHandoff) {
   const items = [
-    (handoff.include_prompt || handoff.include_output) &&
+    (handoff.include_prompt ||
+      handoff.include_output ||
+      handoff.include_steps) &&
       translate('handoff.state'),
     handoff.include_prompt && translate('handoff.prompt'),
     handoff.include_output && translate('handoff.output'),
     handoff.include_changes && translate('handoff.changes'),
+    handoff.include_steps && translate('handoff.steps'),
+    handoff.include_diff_stats && translate('handoff.diffStats'),
+    handoff.history_scope === 'session' && translate('handoff.sessionScope'),
+    handoff.history_scope === 'chain' && translate('handoff.chainScope'),
   ].filter((item): item is string => !!item)
   if (!items.length) return translate('handoff.noContext')
   const locale = getLocale()

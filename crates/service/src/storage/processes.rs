@@ -3,7 +3,9 @@ use crate::{
     process::{OrphanCleanupOutcome, ProcessIdentity, terminate_orphaned_processes},
     service_log,
 };
-use pivor_core::{ApiError, ServiceLogLevel, TaskRecord, TaskState};
+use pivor_core::{
+    ApiError, ContextSummaryReason, ContextSummaryStatus, ServiceLogLevel, TaskRecord, TaskState,
+};
 use rusqlite::params;
 use std::{collections::HashMap, path::Path};
 
@@ -61,7 +63,7 @@ fn cleanup_confirmed(outcome: &OrphanCleanupOutcome) -> bool {
 
 impl Store {
     pub(super) async fn recover_processes(&self, data_dir: &Path) -> Result<(), ApiError> {
-        let tasks = self.records("SELECT data FROM tasks WHERE json_extract(data, '$.state') IN ('queued','starting','running','waiting_input','cancelling')").await?;
+        let tasks = self.records("SELECT data FROM tasks WHERE json_extract(data, '$.state') IN ('queued','starting','running','waiting_input','cancelling')", []).await?;
         let (ids, identities): (Vec<_>, Vec<_>) = self.task_processes().await?.into_iter().unzip();
         let outcomes =
             service_log::spawn_blocking(move || terminate_orphaned_processes(identities))
@@ -73,6 +75,14 @@ impl Store {
             let clear_process = outcome.as_ref().is_some_and(cleanup_confirmed);
             task.clear_approval_details();
             task.state = TaskState::Interrupted;
+            task.queue_position = None;
+            task.queue_wait_reason = None;
+            if let Some(handoff) = &mut task.handoff
+                && handoff.summary_status == Some(ContextSummaryStatus::Pending)
+            {
+                handoff.summary_status = Some(ContextSummaryStatus::Aborted);
+                handoff.summary_reason = Some(ContextSummaryReason::Interrupted);
+            }
             task.updated_at = crate::now();
             task.finished_at = Some(task.updated_at.clone());
             log_recovery(outcome.as_ref(), service_log::task_detail(&task));

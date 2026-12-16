@@ -78,11 +78,11 @@ pub(super) fn local_path(cwd: &Path, value: &Value) -> bool {
     false
 }
 
-pub(super) fn step(output: &mut ParsedOutput, id: &str, title: &str, state: ExecutionStepState) {
-    let id = id.chars().take(128).collect::<String>();
-    output
-        .steps
-        .push(super::execution_step(Some(&id), title, state, None, None));
+pub(super) fn step(output: &mut ParsedOutput, mut step: ExecutionStep) {
+    if let Some(id) = &mut step.id {
+        *id = id.chars().take(128).collect();
+    }
+    output.steps.push(step);
 }
 
 pub(super) fn unsupported(id: &Value) -> Action {

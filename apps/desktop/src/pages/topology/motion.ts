@@ -97,7 +97,9 @@ export function motionForTask(
     }
   if (!animate) return motion
   const relation = relationForTask(task)
-  const launch = relation === 'resume' ? 'resumeStart' : relation
+  const launch = relation === 'resume'
+    ? 'resumeStart'
+    : relation === 'context_summary' ? 'handoff' : relation
   if (!previous) {
     return {
       enteredAt: now,

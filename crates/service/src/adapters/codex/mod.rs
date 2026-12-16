@@ -1,12 +1,13 @@
 mod approval;
 pub(super) mod bundled;
 mod rollout;
-use super::{invalid_mcp_config, mcp_conflict};
+use super::{AnswerKind, EvidencePolicy, TurnEvidence, invalid_mcp_config, mcp_conflict};
 use crate::clis::ParsedOutput;
 use crate::executables::ExecutableEnvironment;
 pub(super) use approval::{Codex, interactive_command};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
+    TaskRecord, TaskState,
 };
 pub(crate) use rollout::RolloutLookup;
 use serde_json::Value;
@@ -220,12 +221,10 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
         && value["item"]["type"] == "agent_message"
         && let Some(text) = value["item"]["text"].as_str()
     {
-        if output.output_schema
-            && matches!(value["item"]["phase"].as_str(), None | Some("final_answer"))
-        {
-            output.append_final_answer(text);
-        } else {
-            output.append_answer(text);
+        match value["item"]["phase"].as_str() {
+            Some("final_answer") => output.append_final_answer(text),
+            None if output.output_schema => output.append_schema_candidate(text),
+            _ => output.append_answer(text),
         }
     }
     if kind == "turn.completed" {
@@ -234,6 +233,78 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
     if kind == "turn.failed" {
         output.report_failure(&value["error"], "Codex failed");
     }
+}
+
+pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    let confirmed = task.state == TaskState::Succeeded;
+    let answer = if task.answer_span.is_none() {
+        legacy_answer(task, policy, confirmed)
+    } else {
+        super::output_answer(task, policy, confirmed)
+    };
+    let steps = super::evidence_steps(task, |event| {
+        matches!(
+            event.kind.as_str(),
+            "item.started" | "item.updated" | "item.completed" | "interactive"
+        )
+    });
+    super::turn_evidence(
+        task,
+        policy,
+        answer,
+        super::action_evidence(steps, false),
+        super::task_diagnostic(task).into_iter().collect(),
+        true,
+    )
+}
+
+fn legacy_answer(
+    task: &TaskRecord,
+    policy: &EvidencePolicy,
+    confirmed: bool,
+) -> Option<super::AnswerEvidence> {
+    let mut commentary = false;
+    let mut unphased = None;
+    for event in task
+        .events
+        .iter()
+        .rev()
+        .filter(|event| event.kind == "item.completed")
+    {
+        let Ok(value) = serde_json::from_str::<Value>(&event.text) else {
+            continue;
+        };
+        let item = &value["item"];
+        if item["type"] != "agent_message" {
+            continue;
+        }
+        match (item["phase"].as_str(), item["text"].as_str()) {
+            (Some("final_answer"), Some(text)) => {
+                return super::answer_evidence(
+                    text,
+                    super::explicit_answer_kind(task, confirmed),
+                    false,
+                    policy,
+                );
+            }
+            (Some("commentary"), _) => commentary = true,
+            (None, Some(text)) if unphased.is_none() => unphased = Some(text.to_owned()),
+            _ => {}
+        }
+    }
+    if commentary {
+        return super::answer_evidence(
+            unphased.as_deref()?,
+            if confirmed {
+                AnswerKind::Legacy
+            } else {
+                AnswerKind::Partial
+            },
+            false,
+            policy,
+        );
+    }
+    super::output_answer(task, policy, confirmed)
 }
 
 fn ingest_execution_settings(output: &mut ParsedOutput, primary: &Value, fallback: &Value) -> bool {
@@ -266,7 +337,10 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
     let item = &value["item"];
     let id = item["id"].as_str();
     let exit_code = item["exit_code"].as_i64();
-    let state = if item["status"] == "failed" || exit_code.is_some_and(|code| code != 0) {
+    let state = if matches!(item["status"].as_str(), Some("declined" | "failed"))
+        || exit_code.is_some_and(|code| code != 0)
+        || (item["type"] == "mcp_tool_call" && !item["error"].is_null())
+    {
         ExecutionStepState::Failed
     } else if kind == "item.completed" {
         ExecutionStepState::Completed
@@ -293,17 +367,7 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
                 detail.as_deref(),
             )
         }
-        Some("mcp_tool_call") => super::execution_step(
-            id,
-            format!(
-                "{} / {}",
-                item["server"].as_str().unwrap_or("MCP"),
-                item["tool"].as_str().unwrap_or("Unnamed tool")
-            ),
-            state,
-            Some(ExecutionStepKind::McpTool),
-            None,
-        ),
+        Some("mcp_tool_call") => mcp_tool_step(id, item, state),
         Some("web_search") => super::execution_step(
             id,
             "Searching the web",
@@ -321,6 +385,24 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
         _ => return Vec::new(),
     };
     vec![step]
+}
+
+fn mcp_tool_step(
+    id: Option<&str>,
+    item: &Value,
+    state: pivor_core::ExecutionStepState,
+) -> pivor_core::ExecutionStep {
+    super::execution_step(
+        id,
+        format!(
+            "{} / {}",
+            item["server"].as_str().unwrap_or("MCP"),
+            item["tool"].as_str().unwrap_or("Unnamed tool")
+        ),
+        state,
+        Some(pivor_core::ExecutionStepKind::McpTool),
+        None,
+    )
 }
 
 fn display_command(command: &str) -> std::borrow::Cow<'_, str> {

@@ -9,6 +9,7 @@ import { api, errorMessage } from '@/api'
 import type { GetSessionRequest, SessionDetail, TaskRecord } from '@/bindings'
 import { isPageVisible } from '@/lib/page-visibility'
 import { observeTaskEvents, startTaskQueryRefresh } from '@/lib/task-updates'
+import { linkedSummaryIds } from './model'
 import {
   motionForTask,
   terminalState,
@@ -270,6 +271,25 @@ export function useLiveTopology(
 type TaskDetail = { task?: TaskRecord; error?: string }
 type DetailQuery = ReturnType<typeof startTaskQueryRefresh<TaskRecord>>
 
+export function withSummarySnapshots(
+  layer: TaskLayer,
+  details: ReadonlyMap<string, TaskDetail>,
+): TaskLayer {
+  const records = new Map(layer.records.map((task) => [task.id, task]))
+  for (const id of linkedSummaryIds(layer.records)) {
+    const task = details.get(id)?.task
+    const observed = records.get(id)
+    if (
+      task?.kind === 'context_summary' &&
+      (!observed ||
+        task.updated_at > observed.updated_at ||
+        (task.updated_at === observed.updated_at && terminalState(task.state)))
+    )
+      records.set(id, task)
+  }
+  return { ...layer, records: [...records.values()] }
+}
+
 export function useTopologyDetails(
   ids: ReadonlySet<string>,
   verifying: ReadonlySet<string>,
@@ -380,13 +400,19 @@ export function useTopologyTurn(task?: TaskRecord, instanceId?: string) {
   const [attempt, setAttempt] = useState(0)
   const sessionId = task?.session_id
   const taskId = task?.id
+  const kind = task?.kind
   const key = JSON.stringify([instanceId, sessionId, taskId])
   const cached = cache.current.get(key)
   useEffect(() => {
     if (!sessionId || !taskId || cached !== undefined) return
     let current = true
     setResult({ key, loading: true })
-    void findSessionTurn(sessionId, taskId, api.session, () => current).then(
+    void findSessionTurn(
+      sessionId,
+      taskId,
+      (request) => api.session(request, kind),
+      () => current,
+    ).then(
       (turn) => {
         if (!current) return
         if (turn !== undefined) cache.current.set(key, turn)
@@ -399,7 +425,7 @@ export function useTopologyTurn(task?: TaskRecord, instanceId?: string) {
     return () => {
       current = false
     }
-  }, [sessionId, taskId, key, cached, attempt])
+  }, [sessionId, taskId, kind, key, cached, attempt])
   return {
     turn: cached ?? (result?.key === key ? result.turn : undefined),
     loading:

@@ -1,5 +1,5 @@
 pub(super) mod bundled;
-use super::{invalid_mcp_config, merge_json_mcp_config};
+use super::{EvidencePolicy, TurnEvidence, invalid_mcp_config, merge_json_mcp_config};
 use crate::{
     clis::{ParsedOutput, ResolvedSettings},
     files::RuntimeFileKind,
@@ -9,6 +9,7 @@ use crate::{
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, ExecutionStep, ExecutionStepKind,
     ExecutionStepState, MAX_LOG_BYTES, PermissionMode, StartTaskRequest, TaskFailureCategory,
+    TaskRecord, TaskState,
 };
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
@@ -460,7 +461,7 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
             output.report_failure(error, "ZCode reported a failure");
         }
         if let Some(text) = result.as_str().or_else(|| result["response"].as_str()) {
-            output.replace_answer(text);
+            output.replace_final_answer(text);
         }
         output.set_session_id(result["sessionId"].as_str());
     }
@@ -477,6 +478,49 @@ pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
         SKILL_VERSION,
         false,
     )]
+}
+
+pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    let confirmed = task.state == TaskState::Succeeded;
+    let steps = super::evidence_steps(task, |event| {
+        matches!(event.kind.as_str(), "tool.updated" | "assistant" | "user")
+    });
+    let mut diagnostics: Vec<_> = super::task_diagnostic(task).into_iter().collect();
+    if (task.state.is_terminal() && !confirmed) || policy.include_recovered_diagnostics {
+        let terminal_error = task.events.iter().rev().find_map(|event| {
+            if event.kind != "turn.failed" {
+                return None;
+            }
+            let value: Value = serde_json::from_str(&event.text).ok()?;
+            let error = &value["payload"]["error"];
+            if !crate::task_failure::has_description(error) {
+                return None;
+            }
+            let failure = crate::task_failure::from_error(error, "ZCode turn failed");
+            super::diagnostic(&failure.message, Some(failure.category))
+        });
+        let model_error = super::evidence_steps(task, |event| {
+            matches!(event.kind.as_str(), "session.updated" | "model.streaming")
+        })
+        .filter(|step| step.state == ExecutionStepState::Failed)
+        .last()
+        .and_then(|step| super::diagnostic(step.detail.as_deref().unwrap_or(&step.title), None));
+        if let Some(error) = terminal_error.or(model_error)
+            && diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.message != error.message)
+        {
+            diagnostics.push(error);
+        }
+    }
+    super::turn_evidence(
+        task,
+        policy,
+        super::output_answer(task, policy, confirmed),
+        super::action_evidence(steps, true),
+        diagnostics,
+        true,
+    )
 }
 
 fn tool_step(payload: &Value) -> Option<ExecutionStep> {

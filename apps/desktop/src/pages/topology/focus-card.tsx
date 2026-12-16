@@ -2,7 +2,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from 'lucide-rea
 import { useId, useLayoutEffect, useRef } from 'react'
 import type { TaskApproval, TaskRecord } from '@/bindings'
 import { useI18n } from '@/i18n'
-import { agentFallbackNotice, taskStateName } from '@/lib/task-labels'
+import { agentFallbackNotice, taskProgressLabel } from '@/lib/task-labels'
 import { taskTimeline } from '@/lib/task-progress'
 import { runEndpoints } from './inspector'
 import { taskTitle } from './model'
@@ -12,6 +12,7 @@ import type { RunRelation, TopologyGraph } from './types'
 export const relationMark: Partial<Record<RunRelation, string>> = {
   resume: '»',
   handoff: '◇',
+  context_summary: '◇',
 }
 
 export function FocusTaskCard({
@@ -94,7 +95,7 @@ export function FocusTaskCard({
   const relation = t(`topology.${route.relation}`)
   const status = approval
     ? t('topology.approvalPending')
-    : taskStateName(task.state)
+    : taskProgressLabel(task)
   const toggleLabel = t(
     collapsed ? 'topology.expandFocus' : 'topology.collapseFocus',
   )

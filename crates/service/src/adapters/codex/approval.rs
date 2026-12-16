@@ -1,6 +1,9 @@
-use super::{execution_settings, ingest_execution_settings, native_mode, sandbox_options};
+use super::{
+    display_command, execution_settings, file_change_summary, ingest_execution_settings,
+    native_mode, sandbox_options,
+};
 use crate::{
-    adapters::interaction::*,
+    adapters::{execution_step, interaction::*},
     clis::{ParsedOutput, ResolvedSettings},
 };
 use pivor_core::*;
@@ -162,12 +165,21 @@ impl Codex {
             }
             let item = required(&p["itemId"])?;
             let deny = json!({"id":id,"result":{"decision":"decline"}});
+            let step_kind = if method == "item/commandExecution/requestApproval" {
+                ExecutionStepKind::Command
+            } else {
+                ExecutionStepKind::FileChange
+            };
             let Some((kind, detail)) = self.review(method, p, item) else {
                 step(
                     output,
-                    item,
-                    "Approval outside task permissions",
-                    ExecutionStepState::Failed,
+                    execution_step(
+                        Some(item),
+                        "Approval outside task permissions",
+                        ExecutionStepState::Failed,
+                        Some(step_kind),
+                        None,
+                    ),
                 );
                 return Ok(Action::Send(deny));
             };
@@ -220,8 +232,24 @@ impl Codex {
         let item = &p["item"];
         let done = method == "item/completed";
         match item["type"].as_str() {
-            Some("agentMessage") if done && item["phase"] != "commentary" => {
-                output.replace_final_answer(required(&item["text"])?);
+            Some("agentMessage") => {
+                if done && item["phase"] != "commentary" {
+                    output.replace_final_answer(required(&item["text"])?);
+                }
+                step(
+                    output,
+                    execution_step(
+                        item["id"].as_str(),
+                        "Generating response",
+                        if done {
+                            ExecutionStepState::Completed
+                        } else {
+                            ExecutionStepState::Running
+                        },
+                        Some(ExecutionStepKind::Message),
+                        item["text"].as_str(),
+                    ),
+                );
                 Ok(Action::Update)
             }
             Some("commandExecution" | "fileChange") => {
@@ -234,27 +262,67 @@ impl Codex {
                 {
                     self.changes.insert(id.into(), item["changes"].clone());
                 }
+                let exit_code = item["exitCode"].as_i64();
                 let state = match (done, item["status"].as_str()) {
                     (false, _) => ExecutionStepState::Running,
+                    (true, Some("completed")) if exit_code.is_some_and(|code| code != 0) => {
+                        ExecutionStepState::Failed
+                    }
                     (true, Some("completed")) => ExecutionStepState::Completed,
                     (true, Some("declined" | "failed")) => ExecutionStepState::Failed,
                     _ => return Err(protocol("Invalid Codex item completion status")),
                 };
-                step(
-                    output,
-                    id,
-                    if item["type"] == "fileChange" {
-                        "File change"
-                    } else {
-                        "Command"
-                    },
-                    state,
-                );
+                let mut item_step = if item["type"] == "fileChange" {
+                    let (title, detail) = file_change_summary(&item["changes"]);
+                    execution_step(
+                        Some(id),
+                        title,
+                        state,
+                        Some(ExecutionStepKind::FileChange),
+                        detail.as_deref(),
+                    )
+                } else {
+                    let command = item["command"].as_str().map(display_command);
+                    execution_step(
+                        Some(id),
+                        command.as_deref().unwrap_or("Command"),
+                        state,
+                        Some(ExecutionStepKind::Command),
+                        None,
+                    )
+                };
+                if item_step.kind == Some(ExecutionStepKind::Command) {
+                    item_step.exit_code = exit_code.and_then(|code| i32::try_from(code).ok());
+                }
+                step(output, item_step);
                 Ok(if done {
                     Action::Finished(id.into())
                 } else {
                     Action::Update
                 })
+            }
+            Some("mcpToolCall" | "webSearch") => {
+                let state = if item["status"] == "failed" || !item["error"].is_null() {
+                    ExecutionStepState::Failed
+                } else if done {
+                    ExecutionStepState::Completed
+                } else {
+                    ExecutionStepState::Running
+                };
+                let id = item["id"].as_str();
+                let item_step = if item["type"] == "mcpToolCall" {
+                    super::mcp_tool_step(id, item, state)
+                } else {
+                    execution_step(
+                        id,
+                        "Searching the web",
+                        state,
+                        Some(ExecutionStepKind::Search),
+                        item["query"].as_str(),
+                    )
+                };
+                step(output, item_step);
+                Ok(Action::Update)
             }
             _ if settings_changed => Ok(Action::Update),
             _ => Ok(Action::Ignore),
@@ -312,6 +380,69 @@ impl Codex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_approval_item_kinds_and_native_command_exit_codes() {
+        let config = Settings::default().clis.remove(0);
+        let cwd = Path::new("/workspace");
+        let request: StartTaskRequest =
+            serde_json::from_value(json!({"cli_id":"codex","cwd":cwd,"prompt":"run"})).unwrap();
+        let (mut codex, _) = Codex::start(&config, &request, cwd, Some("thread"));
+        codex.turn = Some("turn".into());
+        let mut output = ParsedOutput::default();
+        for (item, kind, state, exit_code) in [
+            (
+                json!({"id":"command","type":"commandExecution","command":"cargo test","status":"completed","exitCode":101}),
+                ExecutionStepKind::Command,
+                ExecutionStepState::Failed,
+                Some(101),
+            ),
+            (
+                json!({"id":"unknown-code","type":"commandExecution","status":"completed"}),
+                ExecutionStepKind::Command,
+                ExecutionStepState::Completed,
+                None,
+            ),
+            (
+                json!({"id":"write","type":"fileChange","status":"completed","changes":[{"path":"src/lib.rs"}]}),
+                ExecutionStepKind::FileChange,
+                ExecutionStepState::Completed,
+                None,
+            ),
+            (
+                json!({"id":"mcp","type":"mcpToolCall","server":"local","tool":"lookup","status":"failed"}),
+                ExecutionStepKind::McpTool,
+                ExecutionStepState::Failed,
+                None,
+            ),
+            (
+                json!({"id":"search","type":"webSearch","query":"docs"}),
+                ExecutionStepKind::Search,
+                ExecutionStepState::Completed,
+                None,
+            ),
+            (
+                json!({"id":"progress","type":"agentMessage","phase":"commentary","text":"检查"}),
+                ExecutionStepKind::Message,
+                ExecutionStepState::Completed,
+                None,
+            ),
+            (
+                json!({"id":"answer","type":"agentMessage","phase":"final_answer","text":"完成"}),
+                ExecutionStepKind::Message,
+                ExecutionStepState::Completed,
+                None,
+            ),
+        ] {
+            codex.receive(&json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":item}}), &mut output).unwrap();
+            let step = output.steps.pop().unwrap();
+            assert_eq!(step.kind, Some(kind));
+            assert_eq!(step.state, state);
+            assert_eq!(step.exit_code, exit_code);
+        }
+        assert_eq!(output.answer, "完成");
+        assert_eq!(output.answer_span, Some(AnswerSpan { start: 0, end: 6 }));
+    }
 
     #[test]
     fn captures_thread_settings_and_current_turn_updates() {

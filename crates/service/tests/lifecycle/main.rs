@@ -27,11 +27,32 @@ impl Drop for IpcDirectory {
 
 impl Harness {
     async fn new() -> Self {
+        Self::with_prerequisite(None).await
+    }
+    async fn with_prerequisite(prompt: Option<&str>) -> Self {
+        Self::with_execution_options(prompt, None).await
+    }
+    async fn with_execution_options(
+        prompt: Option<&str>,
+        summary_timeout: Option<Duration>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
         let data = dir.path().join("data");
-        let server = tokio::spawn(pivor_service::serve(data.clone()));
+        let data_dir = data.clone();
+        let prompt = prompt.map(str::to_owned);
+        let server = tokio::spawn(async move {
+            match (prompt, summary_timeout) {
+                (Some(prompt), _) => {
+                    pivor_service::serve_with_fixture_prerequisite(data_dir, prompt).await
+                }
+                (None, Some(timeout)) => {
+                    pivor_service::serve_with_fixture_summary_timeout(data_dir, timeout).await
+                }
+                (None, None) => pivor_service::serve(data_dir).await,
+            }
+        });
         let client = connect(&data).await;
         let ipc = IpcDirectory(pivor_service::ipc_dir(&data));
         let mut settings = Settings {
@@ -188,7 +209,10 @@ async fn wait_for_cleanup_preview(
 mod adapters;
 mod agents;
 mod approvals;
+mod context_summary;
+mod context_summary_cancellation;
 mod handoff;
+mod handoff_context;
 mod history;
 mod inputs;
 mod models;
@@ -197,6 +221,8 @@ mod scheduling;
 mod service;
 mod sessions;
 mod settings;
+mod task_dependencies;
+mod task_kinds;
 mod worktrees;
 
 fn initialize_git_repository(path: &std::path::Path) {

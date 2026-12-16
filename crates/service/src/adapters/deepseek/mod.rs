@@ -1,8 +1,8 @@
-use super::{invalid_mcp_config, mcp_conflict};
+use super::{EvidencePolicy, TurnEvidence, invalid_mcp_config, mcp_conflict};
 use crate::clis::{ParsedOutput, ResolvedSettings};
 use crate::executables::ExecutableEnvironment;
 use crate::files::RuntimeFileKind;
-use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest};
+use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest, TaskRecord, TaskState};
 use serde_json::json;
 use serde_yaml_ng::Value;
 use std::{
@@ -243,8 +243,9 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &serde_json::
             );
         }
         if let Some(text) = value["text"].as_str() {
-            output.answer.clear();
-            output.append_answer(text);
+            let truncated = output.truncated;
+            output.replace_final_answer(text);
+            output.truncated |= truncated;
         }
     }
     output.truncated |= value["truncated"] == true;
@@ -287,6 +288,28 @@ pub fn execution_steps(kind: &str, value: &serde_json::Value) -> Vec<pivor_core:
         _ => return Vec::new(),
     };
     vec![step]
+}
+
+pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    let steps = super::evidence_steps(task, |event| {
+        matches!(event.kind.as_str(), "tool_call" | "tool_result")
+    });
+    let diagnostic = super::task_diagnostic(task).filter(|diagnostic| {
+        let message = &diagnostic.message;
+        !message.contains("configuration export")
+            && !message.contains("reported configuration diagnostics:")
+            && !message.starts_with("Could not export Harness ")
+            && !message.starts_with("patch:")
+            && !(message.starts_with("dsh:") && message.contains("patch:"))
+    });
+    super::turn_evidence(
+        task,
+        policy,
+        super::output_answer(task, policy, task.state == TaskState::Succeeded),
+        super::action_evidence(steps, true),
+        diagnostic.into_iter().collect(),
+        true,
+    )
 }
 
 pub fn configured_mcp_command(bytes: &[u8]) -> Option<String> {

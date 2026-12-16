@@ -17,6 +17,7 @@ import {
   pathName,
   taskIdentityLabel,
   taskStateName,
+  taskProgressLabel,
   taskStateTones,
   taskTime,
 } from '@/lib/task-labels'
@@ -190,7 +191,7 @@ export function TaskListRow({
               (state === 'failed' || state === 'interrupted') && 'text-danger',
             )}
           >
-            {taskStateName(state)}
+            {task ? taskProgressLabel(task) : taskStateName(state)}
           </StatusDot>
           {agentName && (
             <span className="max-w-28 shrink-0 truncate font-medium text-foreground">
@@ -214,10 +215,16 @@ export function TaskListRow({
   )
 }
 
-export function TaskStatus({ state }: { state: TaskState }) {
+export function TaskStatus({
+  state,
+  label,
+}: {
+  state: TaskState
+  label?: string
+}) {
   return (
     <StatusBadge tone={taskStateTones[state]}>
-      {taskStateName(state)}
+      {label ?? taskStateName(state)}
     </StatusBadge>
   )
 }

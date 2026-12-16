@@ -32,6 +32,7 @@ import { TopologyInspector } from './inspector'
 import {
   focusIndex,
   focusQueue,
+  linkedSummaryIds,
   pendingApprovals,
   topologyCounts,
   topologyGraph,
@@ -41,6 +42,7 @@ import { demoEpoch, terminalState } from './motion'
 import type { TopologySelection } from './types'
 import {
   taskLayer,
+  withSummarySnapshots,
   useLiveTopology,
   useTopologyDetails,
   useTopologyTurn,
@@ -94,23 +96,14 @@ export function TopologyPage({
     ? demoTimeline(playback.time, playback.approvedAt, t)
     : null
   const now = demo ? demoEpoch + playback.time : Date.now()
-  const layer = taskLayer(demoRuns ?? observations.entries, now)
-  const graph = topologyGraph(
-    layer.records,
-    demo ? null : snapshot,
-    demo ? [] : clients,
-    demo ? ['Antigravity', 'Codex'] : [],
-    demo ? demoAgents(t) : undefined,
-  )
+  const observedLayer = taskLayer(demoRuns ?? observations.entries, now)
   const freshList = !offline && !taskError && tasks !== null
   const selectedId = selection?.kind === 'task' ? selection.id : undefined
-  const observedTask = selectedId
-    ? (demoRuns ?? observations.entries).get(selectedId)?.task
-    : undefined
   const detailIds = new Set<string>()
   if (!demo) {
-    for (const id of layer.verifying) detailIds.add(id)
-    for (const task of layer.records) {
+    for (const id of observedLayer.verifying) detailIds.add(id)
+    for (const id of linkedSummaryIds(observedLayer.records)) detailIds.add(id)
+    for (const task of observedLayer.records) {
       if (
         !terminalState(task.state) &&
         (task.state === 'waiting_input' ||
@@ -122,11 +115,22 @@ export function TopologyPage({
   }
   const { details, retry } = useTopologyDetails(
     detailIds,
-    layer.verifying,
+    observedLayer.verifying,
     demo ? undefined : selectedId,
     confirm,
     forget,
   )
+  const layer = demo ? observedLayer : withSummarySnapshots(observedLayer, details)
+  const graph = topologyGraph(
+    layer.records,
+    demo ? null : snapshot,
+    demo ? [] : clients,
+    demo ? ['Antigravity', 'Codex'] : [],
+    demo ? demoAgents(t) : undefined,
+  )
+  const observedTask = selectedId
+    ? (demoRuns ?? observations.entries).get(selectedId)?.task ?? graph.runs.get(selectedId)?.task
+    : undefined
   const selectedDetail =
     !demo && selectedId ? details.get(selectedId) : undefined
   const selectedTask =

@@ -1,5 +1,5 @@
 use crate::service_log;
-use pivor_core::{ApiError, CliId, ServiceLogLevel, TaskActivitySummary, TaskRecord};
+use pivor_core::{ApiError, CliId, ServiceLogLevel, TaskActivitySummary, TaskKind, TaskRecord};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
     path::Path,
@@ -116,50 +116,58 @@ impl Store {
         .map_err(failure)?
     }
 
+    #[cfg(test)]
     pub async fn insert(
         &self,
         task: TaskRecord,
         key: Option<String>,
         request: String,
     ) -> Result<(TaskRecord, bool), ApiError> {
+        self.insert_plan(task, None, key, request).await
+    }
+
+    pub async fn insert_plan(
+        &self,
+        target: TaskRecord,
+        prerequisite: Option<TaskRecord>,
+        key: Option<String>,
+        request: String,
+    ) -> Result<(TaskRecord, bool), ApiError> {
         self.run(move |connection| {
             let transaction = connection.transaction().map_err(failure)?;
-            if let Some(key) = &key {
-                history::check_removed_key(&transaction, key)?;
-                let previous: Option<(String, String)> = transaction
-                    .query_row(
-                        "SELECT request,data FROM tasks WHERE idempotency_key=?1",
-                        [key],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(failure)?;
-                if let Some((previous_request, data)) = previous {
-                    return if previous_request == request {
-                        Ok((serde_json::from_str(&data).map_err(failure)?, false))
-                    } else {
-                        Err(ApiError::new(
-                            "idempotency_conflict",
-                            "The same idempotency key was used with different task parameters",
-                        ))
-                    };
-                }
+            if let Some(key) = &key
+                && let Some(previous) = Self::replay_task(&transaction, key, &request)?
+            {
+                return Ok((previous, false));
             }
-            transaction
-                .execute(
-                    "INSERT INTO tasks(id,idempotency_key,request,data) VALUES(?1,?2,?3,?4)",
-                    params![
-                        task.id,
-                        key,
-                        request,
-                        serde_json::to_string(&task).map_err(failure)?
-                    ],
-                )
-                .map_err(failure)?;
+            if let Some(prerequisite) = prerequisite {
+                Self::insert_task(&transaction, &prerequisite, None, "{}")?;
+            }
+            Self::insert_task(&transaction, &target, key.as_deref(), &request)?;
             transaction.commit().map_err(failure)?;
-            Ok((task, true))
+            Ok((target, true))
         })
         .await
+    }
+
+    fn insert_task(
+        connection: &Connection,
+        task: &TaskRecord,
+        key: Option<&str>,
+        request: &str,
+    ) -> Result<(), ApiError> {
+        connection
+            .execute(
+                "INSERT INTO tasks(id,idempotency_key,request,data) VALUES(?1,?2,?3,?4)",
+                params![
+                    task.id,
+                    key,
+                    request,
+                    serde_json::to_string(task).map_err(failure)?
+                ],
+            )
+            .map_err(failure)?;
+        Ok(())
     }
 
     pub async fn save_task(&self, mut task: TaskRecord) -> Result<(), ApiError> {
@@ -186,28 +194,34 @@ impl Store {
         let Some(key) = key else {
             return Ok(None);
         };
-        self.run(move |connection| {
-            history::check_removed_key(connection, &key)?;
-            let previous: Option<(String, String)> = connection
-                .query_row(
-                    "SELECT request,data FROM tasks WHERE idempotency_key=?1",
-                    [key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(failure)?;
-            match previous {
-                Some((previous_request, data)) if previous_request == request => {
-                    Ok(Some(serde_json::from_str(&data).map_err(failure)?))
-                }
-                Some(_) => Err(ApiError::new(
-                    "idempotency_conflict",
-                    "The same idempotency key was used with different task parameters",
-                )),
-                None => Ok(None),
+        self.run(move |connection| Self::replay_task(connection, &key, &request))
+            .await
+    }
+
+    fn replay_task(
+        connection: &Connection,
+        key: &str,
+        request: &str,
+    ) -> Result<Option<TaskRecord>, ApiError> {
+        history::check_removed_key(connection, key)?;
+        let previous: Option<(String, String)> = connection
+            .query_row(
+                "SELECT request,data FROM tasks WHERE idempotency_key=?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(failure)?;
+        match previous {
+            Some((previous_request, data)) if previous_request == request => {
+                Ok(Some(serde_json::from_str(&data).map_err(failure)?))
             }
-        })
-        .await
+            Some(_) => Err(ApiError::new(
+                "idempotency_conflict",
+                "The same idempotency key was used with different task parameters",
+            )),
+            None => Ok(None),
+        }
     }
 
     pub async fn latest_session_task(
@@ -218,8 +232,11 @@ impl Store {
         self.run(move |connection| {
             let data: Option<String> = connection
                 .query_row(
-                    "SELECT data FROM tasks WHERE json_extract(data, '$.cli_id') = json_extract(?1, '$') AND json_extract(data, '$.provider_session_id') = ?2 ORDER BY rowid DESC LIMIT 1",
-                    params![serde_json::to_string(&cli_id).map_err(failure)?, session_id],
+                    "SELECT data FROM tasks WHERE json_extract(data, '$.cli_id') = json_extract(?1, '$')
+                     AND json_extract(data, '$.provider_session_id') = ?2
+                     AND COALESCE(json_extract(data, '$.kind'), 'standard') = ?3
+                     ORDER BY rowid DESC LIMIT 1",
+                    params![serde_json::to_string(&cli_id).map_err(failure)?, session_id, TaskKind::Standard.as_str()],
                     |row| row.get(0),
                 )
                 .optional()
@@ -242,17 +259,25 @@ impl Store {
         .await
     }
 
-    pub async fn tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
-        self.records("SELECT data FROM tasks ORDER BY rowid DESC LIMIT 100")
-            .await
+    pub async fn tasks(&self, kind: TaskKind) -> Result<Vec<TaskRecord>, ApiError> {
+        self.records(
+            "SELECT data FROM tasks WHERE COALESCE(json_extract(data, '$.kind'), 'standard') = ?1
+             ORDER BY rowid DESC LIMIT 100",
+            [kind.as_str()],
+        )
+        .await
     }
 
-    pub async fn task_activity(&self) -> Result<Vec<(String, TaskActivitySummary)>, ApiError> {
-        self.run(|connection| {
+    pub async fn task_activity(
+        &self,
+        kind: TaskKind,
+    ) -> Result<Vec<(String, TaskActivitySummary)>, ApiError> {
+        self.run(move |connection| {
             let mut statement = connection
                 .prepare(
                     "SELECT json_extract(data,'$.created_at'), json_object(
                         'id', id,
+                        'kind', COALESCE(json_extract(data,'$.kind'), 'standard'),
                         'session_id', COALESCE(json_extract(data,'$.session_id'), ''),
                         'cli_id', json_extract(data,'$.cli_id'),
                         'agent_id', json_extract(data,'$.agent_id'),
@@ -265,11 +290,12 @@ impl Store {
                         'prompt_preview', data -> '$.prompt'
                     ), json_extract(data,'$.started_at') IS NOT NULL,
                     EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id)
-                    FROM tasks ORDER BY rowid DESC LIMIT 100",
+                    FROM tasks WHERE COALESCE(json_extract(data, '$.kind'), 'standard') = ?1
+                    ORDER BY rowid DESC LIMIT 100",
                 )
                 .map_err(failure)?;
             let rows = statement
-                .query_map([], |row| {
+                .query_map([kind.as_str()], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -301,11 +327,15 @@ impl Store {
         .await
     }
 
-    async fn records(&self, query: &'static str) -> Result<Vec<TaskRecord>, ApiError> {
+    async fn records(
+        &self,
+        query: &'static str,
+        parameters: impl rusqlite::Params + Send + 'static,
+    ) -> Result<Vec<TaskRecord>, ApiError> {
         self.run(move |connection| {
             let mut statement = connection.prepare(query).map_err(failure)?;
             let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map(parameters, |row| row.get::<_, String>(0))
                 .map_err(failure)?;
             rows.map(|row| serde_json::from_str(&row.map_err(failure)?).map_err(failure))
                 .collect()

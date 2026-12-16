@@ -145,6 +145,7 @@ export function demoTimeline(
     for (const [at, state] of events) {
       if (time < at) break
       const task: TaskRecord = {
+        kind: 'standard',
         id: item.id,
         session_id: item.parent ?? item.id,
         cli_id: 'codex',

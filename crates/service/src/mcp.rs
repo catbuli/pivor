@@ -260,22 +260,30 @@ impl PivorMcp {
     }
 
     async fn task_view(&self, id: &str, query: TaskQuery) -> Result<TaskRecord, ApiError> {
+        let kind = Some(TaskKind::Standard);
         match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.task_view(id, query)).await,
-            Backend::Remote(client) => client.task_view(id, &query).await,
+            Backend::Local(manager) => {
+                manager
+                    .with_service_log(manager.task_view(id, query, kind))
+                    .await
+            }
+            Backend::Remote(client) => client.task_view_with_kind(id, &query, kind).await,
         }
     }
 
     async fn wait_task(&self, request: &WaitTaskRequest) -> Result<TaskRecord, ApiError> {
+        let kind = Some(TaskKind::Standard);
         match &self.backend {
             Backend::Local(manager) => {
                 manager
-                    .with_service_log(
-                        manager.wait(&request.task_id, request.timeout_secs.unwrap_or(50)),
-                    )
+                    .with_service_log(manager.wait(
+                        &request.task_id,
+                        request.timeout_secs.unwrap_or(50),
+                        kind,
+                    ))
                     .await
             }
-            Backend::Remote(client) => client.wait(request).await,
+            Backend::Remote(client) => client.wait_with_kind(request, kind).await,
         }
     }
 
@@ -297,10 +305,7 @@ impl PivorMcp {
                     after_sequence: Some(progress.sequence),
                     ..Default::default()
                 };
-                match &self.backend {
-                    Backend::Local(manager) => manager.task_view(&request.task_id, query).await,
-                    Backend::Remote(client) => client.task_view(&request.task_id, &query).await,
-                }
+                self.task_view(&request.task_id, query).await
             };
             let update = tokio::select! {
                 settled = &mut wait => {
@@ -380,7 +385,11 @@ impl PivorMcp {
         Parameters(request): Parameters<ListSessionsRequest>,
     ) -> Result<CallToolResult, McpError> {
         result(match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.sessions(request)).await,
+            Backend::Local(manager) => {
+                manager
+                    .with_service_log(manager.sessions(request, TaskKind::Standard))
+                    .await
+            }
             Backend::Remote(client) => client.sessions(&request).await,
         })
     }
@@ -398,7 +407,11 @@ impl PivorMcp {
         Parameters(request): Parameters<GetSessionRequest>,
     ) -> Result<CallToolResult, McpError> {
         result(match &self.backend {
-            Backend::Local(manager) => manager.with_service_log(manager.session(request)).await,
+            Backend::Local(manager) => {
+                manager
+                    .with_service_log(manager.session(request, TaskKind::Standard))
+                    .await
+            }
             Backend::Remote(client) => client.session(&request).await,
         })
     }
@@ -480,7 +493,7 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Start an independent session for review or continuation. Pass source_task_id (the latest finished turn), a new prompt and exactly one target, agent_id from agent_list or cli_id from cli_list. Agents on the same CLI can hand off to each other. Only the target agent's role instructions are applied, once. include_prompt shares only the source user prompt. No native session ID is needed or transferred. workspace defaults to source, sharing the live working directory including any managed worktree. Choose original explicitly for the original cwd without that worktree. The target can read workspace files and may send content to its provider. With user authorization, opt in to include_prompt (up to 4 KiB of the source turn), include_output (up to 8 KiB) or include_changes (Git base and up to 32 changed paths at execution time, requires source and Git). Sharing the prompt or output includes the source turn’s final state. All three default to false. This session and its resumes default to read_only even for an agent configured to allow edits. Set permission to allow_edits explicitly on each authorized write turn if the target allows it. Use a unique idempotency_key and reuse it on retries. Optional timeout_secs overrides the saved inactivity timeout for this turn (1..=86400 seconds). Omit it to use the saved setting (default 1800 seconds, can be disabled). Other task options follow task_start. Wait for the new task id with wait_command when available or task_wait, then retrieve task_result. Prefer response_mode=compact for a receipt with source_task_id and permission."
+        description = "Start an independent session for review or continuation. Pass source_task_id (the latest finished turn), a new prompt and exactly one target, agent_id from agent_list or cli_id from cli_list. Agents on the same CLI can hand off to each other. Only the target agent's role instructions are applied, once. include_prompt shares only the source user prompt. No native session ID is needed or transferred. workspace defaults to source, sharing the live working directory including any managed worktree. Choose original explicitly for the original cwd without that worktree. The target can read workspace files and may send content to its provider. With user authorization, enable include_prompt for user prompts, include_output for answers, or include_steps for key CLI actions. history_scope defaults to turn. Use session for the first and up to five recent turns through the source, or chain for up to three linked sessions within each hop's sharing settings. session and chain require at least one of include_prompt, include_output or include_steps. Omit the new options for the legacy single-turn preview (4 KiB prompt, 8 KiB output). include_changes adds the Git baseline and up to 32 paths at execution time. include_diff_stats adds tracked line counts and binary markers and requires include_changes. Both Git options require workspace source. Sharing options default to false. This session and its resumes default to read_only even for an agent configured to allow edits. Set permission to allow_edits explicitly on each authorized write turn if the target allows it. Use a unique idempotency_key and reuse it on retries. Optional timeout_secs overrides the saved inactivity timeout for this turn (1..=86400 seconds). Omit it to use the saved setting (default 1800 seconds, can be disabled). Other task options follow task_start. Wait for the new task id with wait_command when available or task_wait, then retrieve task_result. Prefer response_mode=compact for a receipt with source_task_id and permission."
     )]
     async fn task_handoff(
         &self,
@@ -517,6 +530,13 @@ impl PivorMcp {
             response_mode,
             request,
         } = input;
+        if (state.is_some() || answers.is_some())
+            && let Err(error) = self.task_view(&request.task_id, TaskQuery::default()).await
+        {
+            return response_mode
+                .respond(Err(error), View::Wait)
+                .map(Into::into);
+        }
         self.answer_form(&request.task_id, state, answers).await?;
         let mut task = match context.meta.get_progress_token() {
             Some(token) => self.wait_with_progress(&request, token, &context).await,
@@ -575,14 +595,15 @@ impl PivorMcp {
             response_mode,
             request,
         } = input;
+        let kind = Some(TaskKind::Standard);
         response_mode.respond(
             match &self.backend {
                 Backend::Local(manager) => {
                     manager
-                        .with_service_log(manager.cancel(&request.task_id))
+                        .with_service_log(manager.cancel(&request.task_id, kind))
                         .await
                 }
-                Backend::Remote(client) => client.cancel(&request.task_id).await,
+                Backend::Remote(client) => client.cancel_with_kind(&request.task_id, kind).await,
             },
             View::Cancel,
         )

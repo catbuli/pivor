@@ -46,6 +46,14 @@ const providerSlots = {
   zcode: [0.445, 0.88, 0.04],
   hermes: [0.565, 0.06, 0.42],
 } as const
+const summarySlots = {
+  codex: [0.38, 0.44, 0.22],
+  claude: [0.71, 0.38, 0.3],
+  antigravity: [0.78, 0.91, 0.14],
+  deepseek: [0.93, 0.72, 0.22],
+  zcode: [0.57, 0.69, 0.16],
+  hermes: [0.72, 0.1, 0.27],
+} as const
 
 export type NodePlacement = { position: Vector3; radius: number }
 export type PresetOrbit = {
@@ -159,6 +167,8 @@ export function placeParticipants(participants: Participant[]) {
           : callerSlots[callers.indexOf(participant)]
         : kind === 'provider' && cliId
           ? providerSlots[cliId]
+          : kind === 'system' && cliId
+            ? summarySlots[cliId]
           : undefined
     if (!slot) continue
     const [u, v, y] = slot
@@ -172,7 +182,7 @@ export function placeParticipants(participants: Participant[]) {
       (y - ray.ray.origin.y) / ray.ray.direction.y,
       new Vector3(),
     )
-    const diameter = 82 * (0.9 + 0.2 * v) * (kind === 'caller' ? 0.84 : 1)
+    const diameter = 82 * (0.9 + 0.2 * v) * (kind === 'system' ? 0.68 : kind === 'caller' ? 0.84 : 1)
     const depth = -position.clone().applyMatrix4(camera.matrixWorldInverse).z
     slots.set(id, {
       position,
@@ -312,7 +322,15 @@ export function routeCurve(
   v3.copy(to).addScaledVector(new Vector3(0, 1, 0), target.radius * 0.18)
   const { x, z } = v2.copy(to).sub(from).setY(0).normalize()
   const length = from.distanceTo(to)
-  const handoff = route.relation === 'handoff'
+  if (route.summaryFlow === 'original' && route.sourceId === route.targetId) {
+    const radius = source.radius
+    v0.add(new Vector3(-radius * 0.6, 0, 0))
+    v3.add(new Vector3(radius * 0.6, 0, 0))
+    v1.copy(v0).add(new Vector3(-radius * 2.6, radius * 3.5, -radius))
+    v2.copy(v3).add(new Vector3(radius * 2.6, radius * 3.5, -radius))
+    return curve
+  }
+  const handoff = route.relation === 'handoff' || route.relation === 'context_summary'
   const lift = Math.min(handoff ? 2.15 : 0.9, length * (handoff ? 0.43 : 0.2))
   const bend = handoff ? 0.48 : 0.22
   v1.set(x * length * 0.28 - z * bend, lift, z * length * 0.28 + x * bend).add(
@@ -377,7 +395,7 @@ export function laneOffset(
   relation: RunRelation,
   relations: ReadonlySet<RunRelation>,
 ) {
-  const order: RunRelation[] = ['dispatch', 'resume', 'handoff']
+  const order: RunRelation[] = ['dispatch', 'resume', 'handoff', 'context_summary']
   const lanes = order.filter((item) => relations.has(item))
   return (lanes.indexOf(relation) - (lanes.length - 1) / 2) * 16
 }

@@ -1,9 +1,9 @@
 pub(super) mod bundled;
-use super::{invalid_mcp_config, mcp_conflict};
+use super::{EvidencePolicy, TurnEvidence, invalid_mcp_config, mcp_conflict};
 use crate::{clis::ParsedOutput, executables::ExecutableEnvironment};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, ExecutionStep, ExecutionStepKind,
-    ExecutionStepState, PermissionMode, StartTaskRequest,
+    ExecutionStepState, PermissionMode, StartTaskRequest, TaskRecord, TaskState,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -340,6 +340,20 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
         })
         .take(16)
         .collect()
+}
+
+pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    let steps = super::evidence_steps(task, |event| {
+        matches!(event.kind.as_str(), "assistant" | "user")
+    });
+    super::turn_evidence(
+        task,
+        policy,
+        super::output_answer(task, policy, task.state == TaskState::Succeeded),
+        super::action_evidence(steps, true),
+        super::task_diagnostic(task).into_iter().collect(),
+        true,
+    )
 }
 
 pub(super) const DIRECTORIES: super::DirectoryRule =

@@ -7,9 +7,9 @@ import type {
   TaskRecord,
 } from '@/bindings'
 
-export type ParticipantKind = 'caller' | 'provider' | 'preset'
+export type ParticipantKind = 'caller' | 'provider' | 'preset' | 'system'
 export type ParticipantId = `${ParticipantKind}:${string}`
-export type RunRelation = 'dispatch' | 'resume' | 'handoff'
+export type RunRelation = 'dispatch' | 'resume' | 'handoff' | 'context_summary'
 
 export type Participant = {
   id: ParticipantId
@@ -35,6 +35,7 @@ export type TopologyRoute = {
   sourceId: ParticipantId
   targetId: ParticipantId
   relation: RunRelation
+  summaryFlow?: 'bypassed' | 'original'
   taskIds: string[]
 }
 

@@ -18,6 +18,13 @@ export type AgentConfig = {
   instructions: string | null
 }
 
+export type ContextSummaryConfig = {
+  enabled: boolean
+  cli_id: CliId | null
+  model: string | null
+  reasoning_effort: string | null
+}
+
 export type AgentStatus = {
   agent_id: AgentId
   name: string
@@ -74,6 +81,7 @@ export type Settings = {
   revision: number
   clis: Array<CliConfig>
   agents: Array<AgentConfig>
+  context_summary: ContextSummaryConfig
   max_concurrent_tasks: number
   task_inactivity_timeout_secs: number | null
   task_inactivity_warning_secs: number | null
@@ -277,6 +285,33 @@ export type TaskState =
   | 'cancelled'
   | 'interrupted'
 
+export type TaskKind = 'standard' | 'context_summary'
+
+export type ContextSummaryStatus =
+  'pending' | 'summarized' | 'fallback' | 'skipped' | 'aborted'
+
+export type ContextSummaryReason =
+  | 'disabled'
+  | 'unconfigured'
+  | 'below_threshold'
+  | 'unsupported_capability'
+  | 'capacity_unavailable'
+  | 'unavailable'
+  | 'execution_failed'
+  | 'invalid_output'
+  | 'insufficient_reduction'
+  | 'timeout'
+  | 'cancelled'
+  | 'interrupted'
+
+export type ContextSummaryOrigin = {
+  source_task_id: string
+  target_task_id: string
+}
+
+export type QueueWaitReason =
+  'capacity' | 'directory_conflict' | 'context_summary'
+
 export type TaskStreamNotice = {
   kind: 'inactivity'
   cli_id: CliId
@@ -286,9 +321,12 @@ export type TaskStreamNotice = {
 export type TaskStreamEvent = {
   task_id: string
   session_id: string
+  kind: TaskKind
   state: TaskState
   updated_at: string
   sequence: number | null
+  summary_status?: ContextSummaryStatus
+  queue_wait_reason?: QueueWaitReason
   notice?: TaskStreamNotice
 }
 
@@ -344,6 +382,8 @@ export type StartTaskRequest = {
 
 export type HandoffWorkspace = 'source' | 'original'
 
+export type HandoffHistoryScope = 'turn' | 'session' | 'chain'
+
 export type HandoffTaskRequest = {
   source_task_id: string
   cli_id?: CliId
@@ -353,6 +393,9 @@ export type HandoffTaskRequest = {
   include_prompt?: boolean
   include_output?: boolean
   include_changes?: boolean
+  history_scope?: HandoffHistoryScope
+  include_steps?: boolean
+  include_diff_stats?: boolean
   files?: Array<string>
   output_schema?: Record<string, unknown>
   idempotency_key?: string
@@ -373,7 +416,13 @@ export type TaskHandoff = {
   include_prompt: boolean
   include_output: boolean
   include_changes: boolean
+  history_scope: HandoffHistoryScope
+  include_steps: boolean
+  include_diff_stats: boolean
   worktree_owner_session_id?: string
+  summary_task_id?: string
+  summary_status?: ContextSummaryStatus
+  summary_reason?: ContextSummaryReason
 }
 
 export type ResumeTaskRequest = {
@@ -464,7 +513,11 @@ export type OutputValidation =
   | { status: 'missing' }
   | { status: 'truncated' }
 
+export type AnswerSpan = { start: number; end: number }
+
 export type TaskRecord = {
+  kind: TaskKind
+  summary_origin?: ContextSummaryOrigin
   interactive_approval: boolean
   approvals: Array<TaskApproval>
   id: string
@@ -495,8 +548,10 @@ export type TaskRecord = {
   finished_at: string | null
   last_activity_at: string | null
   queue_position: number | null
+  queue_wait_reason?: QueueWaitReason
   provider_session_id: string | null
   output: string
+  answer_span?: AnswerSpan
   validation?: OutputValidation
   output_offset?: number | null
   output_total_bytes?: number | null
@@ -641,6 +696,7 @@ export type UpdateInstallProgress = {
 
 export type TaskActivitySummary = {
   id: string
+  kind: TaskKind
   session_id: string
   cli_id: CliId
   agent_id?: AgentId
@@ -648,6 +704,7 @@ export type TaskActivitySummary = {
   caller?: string | null
   is_resume: boolean
   state: TaskState
+  queue_wait_reason?: QueueWaitReason
   failure_category?: TaskFailureCategory | null
   stop_unconfirmed: boolean
   updated_at: string

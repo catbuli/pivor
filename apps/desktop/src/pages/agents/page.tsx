@@ -1,15 +1,22 @@
 import { useI18n } from '@/i18n'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Bot, Pencil, Plus, Trash2, TriangleAlert } from 'lucide-react'
-import type { AgentConfig, CliId, CliStatus, Settings } from '@/bindings'
+import type {
+  AgentConfig,
+  CliId,
+  CliStatus,
+  ContextSummaryConfig,
+  Settings,
+} from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { CopyButton } from '@/components/shared/copy-button'
 import { Section } from '@/components/shared/section'
+import { AgentEditor, createEmptyAgent } from '@/pages/agents/agent-editor'
 import {
-  AgentEditor,
-  createEmptyAgent,
-} from '@/pages/agents/agent-editor'
+  ContextSummaryEditor,
+  supportsContextSummary,
+} from '@/pages/agents/context-summary-editor'
 import { Button } from '@/ui/components/button'
 import { EmptyState } from '@/ui/components/empty-state'
 import { StatusBadge } from '@/ui/components/status-badge'
@@ -27,12 +34,69 @@ type Editor =
       savedAgent?: AgentConfig
     }
 
-function sameAgent(left?: AgentConfig, right?: AgentConfig) {
+const defaultSummary: ContextSummaryConfig = {
+  enabled: false,
+  cli_id: null,
+  model: null,
+  reasoning_effort: null,
+}
+
+function sameConfig<T extends object>(left?: T, right?: T) {
   if (!left || !right) return left === right
-  const keys = Object.keys(left) as (keyof AgentConfig)[]
+  const keys = Object.keys(left) as (keyof T)[]
   return (
     keys.length === Object.keys(right).length &&
     keys.every((key) => left[key] === right[key])
+  )
+}
+
+function AgentRow({
+  cli,
+  name,
+  badges,
+  description,
+  summary,
+  issue,
+  children,
+}: {
+  cli: CliId | null
+  name: string
+  badges: ReactNode
+  description?: string | null
+  summary: ReactNode
+  issue: string | null
+  children: ReactNode
+}) {
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {cli ? (
+            <CliLogo cli={cli} size="sm" />
+          ) : (
+            <Bot
+              aria-hidden="true"
+              className="size-4.5 shrink-0 text-muted-foreground"
+            />
+          )}
+          <span className="truncate font-medium text-foreground">{name}</span>
+          {badges}
+        </div>
+        {description && (
+          <p className="text-xs text-muted-foreground">{description}</p>
+        )}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          {summary}
+        </div>
+        {issue && (
+          <p className="flex items-center gap-1.5 text-xs text-warning">
+            <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>{issue}</span>
+          </p>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
+    </li>
   )
 }
 
@@ -44,6 +108,7 @@ export function AgentsPage({
   disabled,
   onEnvironmentChanged,
   onChangeAgents,
+  onChangeContextSummary,
 }: {
   settings: Settings
   savedSettings: Settings
@@ -52,12 +117,22 @@ export function AgentsPage({
   disabled: boolean
   onEnvironmentChanged: () => Promise<void>
   onChangeAgents: (updater: (agents: AgentConfig[]) => AgentConfig[]) => void
+  onChangeContextSummary: (summary: ContextSummaryConfig) => void
 }) {
   const { t } = useI18n()
   const [editor, setEditor] = useState<Editor | null>(null)
+  const [summaryInitial, setSummaryInitial] =
+    useState<ContextSummaryConfig | null>(null)
   const [deleting, setDeleting] = useState<AgentConfig | null>(null)
   const addButton = useRef<HTMLButtonElement>(null)
+  const editSummaryButton = useRef<HTMLButtonElement>(null)
   const defaultCli = detectedIds[0] ?? 'codex'
+  const summary = settings.context_summary ?? defaultSummary
+  const summaryCli = settings.clis.find(({ id }) => id === summary.cli_id)
+  const summaryCliStatus = cliStatuses.find(
+    ({ config }) => config.id === summary.cli_id,
+  )
+  const summaryTitle = t('contextSummary.title')
 
   const openCreate = () => {
     setEditor({
@@ -91,12 +166,30 @@ export function AgentsPage({
     if (!bound?.enabled)
       return t('agents.issueCliDisabled', { cli: cliNames[agent.cli_id] })
     if (agent.permission === 'allow_edits' && bound.permission === 'read_only')
-      return t('agents.issuePermissionExceeded', { cli: cliNames[agent.cli_id] })
+      return t('agents.issuePermissionExceeded', {
+        cli: cliNames[agent.cli_id],
+      })
     const status = cliStatuses.find((item) => item.config.id === agent.cli_id)
     if (status && !status.available && !status.startup_checking)
       return t('agents.issueCliUnavailable', { cli: cliNames[agent.cli_id] })
     return null
   }
+
+  const summaryIssue = () => {
+    if (!summary.cli_id) return null
+    const cli = cliNames[summary.cli_id]
+    if (!supportsContextSummary(summary.cli_id, summaryCliStatus))
+      return t('contextSummary.issueUnsupported', { cli })
+    if (!summaryCli?.enabled) return t('agents.issueCliDisabled', { cli })
+    if (
+      summaryCliStatus &&
+      !summaryCliStatus.available &&
+      !summaryCliStatus.startup_checking
+    )
+      return t('agents.issueCliUnavailable', { cli })
+    return null
+  }
+  const summaryWarning = summaryIssue()
 
   const submitAgent = (next: AgentConfig) => {
     if (!editor) return
@@ -107,20 +200,27 @@ export function AgentsPage({
         !target ||
         (editor.savedAgent && !savedTarget) ||
         (savedSettings.revision !== editor.revision &&
-          (!sameAgent(target, editor.agent) ||
-            !sameAgent(savedTarget, editor.savedAgent)))
+          (!sameConfig(target, editor.agent) ||
+            !sameConfig(savedTarget, editor.savedAgent)))
       )
         return t('agents.errorConflict')
 
       onChangeAgents((current) =>
         current.map((item) =>
-          item.id === target.id && sameAgent(item, target) ? next : item,
+          item.id === target.id && sameConfig(item, target) ? next : item,
         ),
       )
     } else {
       onChangeAgents((current) => [...current, next])
     }
     setEditor(null)
+  }
+
+  const submitSummary = (next: ContextSummaryConfig) => {
+    if (!summaryInitial || !sameConfig(summary, summaryInitial))
+      return t('contextSummary.errorConflict')
+    onChangeContextSummary(next)
+    setSummaryInitial(null)
   }
 
   const confirmDelete = () => {
@@ -180,98 +280,155 @@ export function AgentsPage({
               {settings.agents.map((agent) => {
                 const issue = issueForAgent(agent)
                 return (
-                  <li
+                  <AgentRow
                     key={agent.id}
-                    className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CliLogo cli={agent.cli_id} size="sm" />
-                        <span className="truncate font-medium text-foreground">
-                          {agent.name}
-                        </span>
-                        <StatusBadge
-                          tone={
-                            !agent.enabled
-                              ? 'muted'
-                              : issue
-                                ? 'warning'
-                                : 'success'
-                          }
-                        >
-                          {agent.enabled
-                            ? t('agents.stateEnabled')
-                            : t('agents.stateDisabled')}
-                        </StatusBadge>
-                      </div>
-                      {agent.description && (
-                        <p className="text-xs text-muted-foreground">
-                          {agent.description}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                    cli={agent.cli_id}
+                    name={agent.name}
+                    badges={
+                      <StatusBadge
+                        tone={
+                          !agent.enabled
+                            ? 'muted'
+                            : issue
+                              ? 'warning'
+                              : 'success'
+                        }
+                      >
+                        {agent.enabled
+                          ? t('agents.stateEnabled')
+                          : t('agents.stateDisabled')}
+                      </StatusBadge>
+                    }
+                    description={agent.description}
+                    summary={
+                      <>
                         <span>{summaryParts(agent).join(' · ')}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[11px] opacity-80">
                           {agent.id}
                           <CopyButton text={agent.id} label={t('agents.id')} />
                         </span>
-                      </div>
-                      {issue && (
-                        <p className="flex items-center gap-1.5 text-xs text-warning">
-                          <TriangleAlert
-                            aria-hidden="true"
-                            className="size-3.5 shrink-0"
-                          />
-                          <span>{issue}</span>
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Switch
-                        aria-label={t('agents.toggleAgent', {
-                          name: agent.name,
-                        })}
-                        checked={agent.enabled}
-                        disabled={disabled}
-                        onCheckedChange={(enabled) =>
-                          onChangeAgents((current) =>
-                            current.map((item) =>
-                              item.id === agent.id
-                                ? { ...item, enabled }
-                                : item,
-                            ),
-                          )
-                        }
-                      />
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        preset="ghost"
-                        disabled={disabled}
-                        aria-label={t('agents.edit')}
-                        title={t('agents.edit')}
-                        onClick={() => openEdit(agent)}
-                      >
-                        <Pencil className="size-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        preset="ghost"
-                        disabled={disabled}
-                        aria-label={t('agents.delete')}
-                        title={t('agents.delete')}
-                        onClick={() => setDeleting(agent)}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    </div>
-                  </li>
+                      </>
+                    }
+                    issue={issue}
+                  >
+                    <Switch
+                      aria-label={t('agents.toggleAgent', {
+                        name: agent.name,
+                      })}
+                      checked={agent.enabled}
+                      disabled={disabled}
+                      onCheckedChange={(enabled) =>
+                        onChangeAgents((current) =>
+                          current.map((item) =>
+                            item.id === agent.id ? { ...item, enabled } : item,
+                          ),
+                        )
+                      }
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      preset="ghost"
+                      disabled={disabled}
+                      aria-label={t('agents.edit')}
+                      title={t('agents.edit')}
+                      onClick={() => openEdit(agent)}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      preset="ghost"
+                      disabled={disabled}
+                      aria-label={t('agents.delete')}
+                      title={t('agents.delete')}
+                      onClick={() => setDeleting(agent)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </AgentRow>
                 )
               })}
             </ul>
           </SurfaceCard>
         )}
+      </Section>
+
+      <Section title={t('contextSummary.sectionTitle')} icon={Bot}>
+        <SurfaceCard padding="none">
+          <ul>
+            <AgentRow
+              cli={summary.cli_id}
+              name={summaryTitle}
+              badges={
+                <>
+                  <StatusBadge tone="muted">
+                    {t('contextSummary.builtIn')}
+                  </StatusBadge>
+                  <StatusBadge
+                    tone={
+                      !summary.cli_id || !summary.enabled
+                        ? 'muted'
+                        : summaryWarning
+                          ? 'warning'
+                          : 'success'
+                    }
+                  >
+                    {t(
+                      !summary.cli_id
+                        ? 'contextSummary.unbound'
+                        : summary.enabled
+                          ? 'agents.stateEnabled'
+                          : 'agents.stateDisabled',
+                    )}
+                  </StatusBadge>
+                </>
+              }
+              description={t('contextSummary.description')}
+              summary={
+                <span>
+                  {summary.cli_id
+                    ? [
+                        cliNames[summary.cli_id],
+                        summary.model,
+                        summary.reasoning_effort,
+                        t('cli.readOnly'),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : t('contextSummary.unbound')}
+                </span>
+              }
+              issue={summaryWarning}
+            >
+              <Switch
+                aria-label={t('agents.toggleAgent', { name: summaryTitle })}
+                checked={summary.enabled}
+                disabled={
+                  disabled ||
+                  !summaryCli ||
+                  !supportsContextSummary(summaryCli.id, summaryCliStatus)
+                }
+                onCheckedChange={(enabled) =>
+                  onChangeContextSummary({ ...summary, enabled })
+                }
+              />
+              <Button
+                ref={editSummaryButton}
+                type="button"
+                size="icon-sm"
+                preset="ghost"
+                disabled={disabled}
+                aria-label={t('contextSummary.editTitle')}
+                title={t('contextSummary.editTitle')}
+                onClick={() => setSummaryInitial(summary)}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+            </AgentRow>
+          </ul>
+        </SurfaceCard>
       </Section>
 
       {editor && (
@@ -288,6 +445,19 @@ export function AgentsPage({
           onEnvironmentChanged={onEnvironmentChanged}
           onClose={() => setEditor(null)}
           onSubmit={submitAgent}
+        />
+      )}
+
+      {summaryInitial && (
+        <ContextSummaryEditor
+          initial={summaryInitial}
+          clis={settings.clis}
+          cliStatuses={cliStatuses}
+          disabled={disabled}
+          onEnvironmentChanged={onEnvironmentChanged}
+          onClose={() => setSummaryInitial(null)}
+          onCloseAutoFocus={() => editSummaryButton.current?.focus()}
+          onSubmit={submitSummary}
         />
       )}
 

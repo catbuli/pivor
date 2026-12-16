@@ -6,7 +6,7 @@ use axum::{
 };
 use pivor_core::{
     CliId, Discovery, ResumeTaskRequest, SERVICE_COMPAT_VERSION, Settings, StartTaskRequest,
-    TaskState,
+    TaskKind, TaskState,
 };
 use serde_json::{Value, json};
 use std::{convert::Infallible, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
@@ -232,7 +232,7 @@ printf '%s\n' '{"type":"turn.completed"}'
         let error = rpc("prompts/get", params).await;
         assert_eq!(error[0]["error"]["code"], -32602);
     }
-    assert!(manager.tasks().await.unwrap().is_empty());
+    assert!(manager.tasks(TaskKind::Standard).await.unwrap().is_empty());
     let history = store.connection_history().await.unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].event.client_name, "wire-test");
@@ -309,13 +309,13 @@ printf '%s\n' '{"type":"turn.completed"}'
     assert_eq!(captured, schema);
     let schema_path = std::fs::read_to_string(data_dir.join("schema-path.txt")).unwrap();
     assert!(!std::path::Path::new(&schema_path).exists());
-    let previous = manager.tasks().await.unwrap().remove(0);
+    let previous = manager.tasks(TaskKind::Standard).await.unwrap().remove(0);
     let resume: ResumeTaskRequest = serde_json::from_value(json!({
         "task_id":previous.id,"prompt":"Review the notes again","files":["notes.txt"],"output_schema":schema
     })).unwrap();
     let resumed = manager.resume(resume).await.unwrap();
     assert_eq!(
-        manager.wait(&resumed.id, 5).await.unwrap().state,
+        manager.wait(&resumed.id, 5, None).await.unwrap().state,
         TaskState::Succeeded
     );
     assert_eq!(resumed.provider_session_id, previous.provider_session_id);
@@ -344,8 +344,8 @@ printf '%s\n' '{"type":"turn.completed"}'
         messages[1]["result"]["structuredContent"]["state"],
         "queued"
     );
-    manager.cancel(&queued.id).await.unwrap();
-    manager.cancel(&running.id).await.unwrap();
+    manager.cancel(&queued.id, None).await.unwrap();
+    manager.cancel(&running.id, None).await.unwrap();
     let mut settings = manager.settings().await.unwrap();
     settings
         .clis
@@ -372,7 +372,7 @@ printf '%s\n' '{"type":"turn.completed"}'
     let started = manager.start(request).await.unwrap();
     let task_id = started.id.as_str();
     assert_eq!(started.cli_id, CliId::Claude);
-    manager.wait(task_id, 5).await.unwrap();
+    manager.wait(task_id, 5, None).await.unwrap();
     let result = rpc(
         "tools/call",
         json!({"name":"task_result","arguments":{"task_id":task_id}}),
@@ -402,7 +402,7 @@ printf '%s\n' '{"type":"turn.completed"}'
     )
     .unwrap();
     let resumed = manager.resume(resume).await.unwrap();
-    let next = manager.wait(&resumed.id, 5).await.unwrap();
+    let next = manager.wait(&resumed.id, 5, None).await.unwrap();
     assert_eq!(next.state, TaskState::Succeeded);
     assert_eq!(next.provider_session_id.as_deref(), Some("http-claude"));
     assert_eq!(next.parent_task_id.as_deref(), Some(task_id));
@@ -450,7 +450,7 @@ printf '%s\n' '{"type":"turn.completed"}'
     assert_eq!(receipt["permission_source"], "handoff_default");
     assert!(receipt.get("prompt").is_none());
     let reviewed = manager
-        .wait(handoff["id"].as_str().unwrap(), 5)
+        .wait(handoff["id"].as_str().unwrap(), 5, None)
         .await
         .unwrap();
     assert_eq!(reviewed.state, TaskState::Succeeded);

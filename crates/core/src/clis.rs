@@ -1,4 +1,4 @@
-use crate::AgentConfig;
+use crate::{AgentConfig, ContextSummaryConfig};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -103,6 +103,8 @@ pub struct Settings {
     pub revision: u32,
     pub clis: Vec<CliConfig>,
     pub agents: Vec<AgentConfig>,
+    #[serde(default)]
+    pub context_summary: ContextSummaryConfig,
     #[serde(default = "default_concurrency")]
     pub max_concurrent_tasks: u32,
     #[serde(default = "default_task_inactivity_timeout_secs")]
@@ -144,6 +146,7 @@ impl Default for Settings {
                 })
                 .collect(),
             agents: Vec::new(),
+            context_summary: ContextSummaryConfig::default(),
             restrict_workspaces: false,
             max_concurrent_tasks: default_concurrency(),
             task_inactivity_timeout_secs: default_task_inactivity_timeout_secs(),

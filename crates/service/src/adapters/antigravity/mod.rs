@@ -1,10 +1,11 @@
 mod approval;
-use super::merge_json_mcp_config;
+use super::{AnswerKind, EvidencePolicy, TurnEvidence, merge_json_mcp_config};
 use crate::clis::ParsedOutput;
 use crate::executables::ExecutableEnvironment;
 pub(super) use approval::{Antigravity, approval_mode, interactive_command};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
+    TaskRecord, TaskState,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -164,6 +165,39 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
             output.replace_final_answer(text);
         }
     }
+}
+
+pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    let confirmed = task.state == TaskState::Succeeded;
+    let structured = if confirmed && task.answer_span.is_none() && !task.interactive_approval {
+        task.events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "result")
+            .and_then(|event| serde_json::from_str::<Value>(&event.text).ok())
+            .filter(|value| value["result"]["status"] == "SUCCESS")
+            .and_then(|value| {
+                value["result"]
+                    .get("structured_output")
+                    .map(Value::to_string)
+            })
+    } else {
+        None
+    };
+    let answer = structured
+        .and_then(|text| super::answer_evidence(&text, AnswerKind::Structured, false, policy))
+        .or_else(|| super::output_answer(task, policy, confirmed && !task.interactive_approval));
+    let steps = super::evidence_steps(task, |event| {
+        task.interactive_approval && event.kind == "interactive"
+    });
+    super::turn_evidence(
+        task,
+        policy,
+        answer,
+        super::action_evidence(steps, true),
+        super::task_diagnostic(task).into_iter().collect(),
+        task.interactive_approval,
+    )
 }
 
 #[cfg(test)]

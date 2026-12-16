@@ -113,6 +113,16 @@ fn compact(task: &TaskRecord, view: View) -> Value {
     {
         response["queue_position"] = position.into();
     }
+    if let Some(reason) = task.queue_wait_reason {
+        response["queue_wait_reason"] = json!(reason);
+    }
+    if let Some(status) = task
+        .handoff
+        .as_ref()
+        .and_then(|handoff| handoff.summary_status)
+    {
+        response["summary_status"] = json!(status);
+    }
     match view {
         View::Start | View::Resume | View::Handoff => {
             if matches!(view, View::Resume) {

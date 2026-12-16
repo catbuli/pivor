@@ -34,12 +34,17 @@ import type {
 } from './types'
 
 export function participantName(participant?: Participant) {
+  if (participant?.kind === 'system')
+    return translate('contextSummary.node', {
+      cli: participant.cliId ? cliNames[participant.cliId] : '',
+    })
   if (participant?.otherCount)
     return translate('topology.otherCallers', { count: participant.otherCount })
   return participant?.name ?? translate('topology.unknownCaller')
 }
 
 export function ParticipantLogo({ participant }: { participant: Participant }) {
+  if (participant.kind === 'system') return <PresetIcon />
   if (participant.kind === 'preset') return <PresetIcon />
   if (participant.cliId) return <CliLogo cli={participant.cliId} />
   const Icon = participant.kind === 'caller' ? Network : Terminal
@@ -175,7 +180,9 @@ export function runEndpoints(task: TaskRecord, graph: TopologyGraph) {
     )
   const source = route.sourceId.startsWith('caller:')
     ? participantName(origin ?? callerParticipant(task.caller))
-    : origin?.cliId
+    : origin?.kind === 'system'
+      ? participantName(origin)
+      : origin?.cliId
       ? taskIdentityLabel(
           origin.cliId,
           origin.kind === 'preset' ? origin.name : undefined,
@@ -188,7 +195,7 @@ export function runEndpoints(task: TaskRecord, graph: TopologyGraph) {
   return {
     route,
     source,
-    target: taskIdentityLabel(task.cli_id, agentName),
+    target: participant?.kind === 'system' ? participantName(participant) : taskIdentityLabel(task.cli_id, agentName),
     handoffSource,
   }
 }
@@ -457,7 +464,8 @@ export function TopologyInspector({
     new Set(approvals.keys()),
   )
   const isPreset = participant?.kind === 'preset'
-  const settings = demo || isPreset ? undefined : participant?.cliId
+  const isSystem = participant?.kind === 'system'
+  const settings = demo || isPreset || isSystem ? undefined : participant?.cliId
   const execution = cliState(
     participant?.execution?.config,
     participant?.execution?.status,
@@ -486,7 +494,9 @@ export function TopologyInspector({
         <div>
           <h2 title={title}>{title}</h2>
           {participant && <p>{t(`topology.${participant.kind}`)}</p>}
-          {route && <p>{t(`topology.${route.relation}`)}</p>}
+          {route && (
+            <p>{t(route.summaryFlow === 'bypassed' ? 'topology.summaryBypassed' : `topology.${route.relation}`)}</p>
+          )}
         </div>
         <Button
           size="icon-xs"
@@ -500,7 +510,7 @@ export function TopologyInspector({
       </header>
       <div className="topology-inspector-content">
         {isPreset && <PresetInspection participant={participant} />}
-        {participant && !isPreset && !demo && (
+        {participant && !isPreset && !isSystem && !demo && (
           <dl className="topology-inspector-meta">
             <div>
               <dt>{t('topology.execution')}</dt>
@@ -559,7 +569,7 @@ export function TopologyInspector({
               preset="secondary"
               size="sm"
               onClick={() =>
-                onOpenTask({ id: task.id, session_id: task.session_id })
+                onOpenTask({ id: task.id, session_id: task.session_id, kind: task.kind })
               }
             >
               {t('topology.openTask')}

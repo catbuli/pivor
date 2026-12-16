@@ -27,6 +27,8 @@ export function useTaskQuery<T>(
     typeof updates === 'object' && 'sessionId' in updates
       ? updates.sessionId
       : undefined
+  const kind =
+    typeof updates === 'object' && 'kind' in updates ? updates.kind : undefined
 
   useEffect(() => {
     setError('')
@@ -35,7 +37,11 @@ export function useTaskQuery<T>(
     const query = startTaskQueryRefresh(
       load,
       mode ??
-        (taskId !== undefined ? { taskId } : { sessionId: sessionId ?? '' }),
+        (taskId !== undefined
+          ? { taskId }
+          : kind
+            ? { kind }
+            : { sessionId: sessionId ?? '' }),
       {
         onResult: (value) => {
           setResult({ load, value })
@@ -54,7 +60,7 @@ export function useTaskQuery<T>(
       refresh.current = null
       query.stop()
     }
-  }, [load, mode, taskId, sessionId])
+  }, [load, mode, taskId, sessionId, kind])
 
   useEffect(() => {
     if (previousRefreshKey.current !== refreshKey) {

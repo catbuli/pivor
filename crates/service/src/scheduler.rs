@@ -1,10 +1,11 @@
-use pivor_core::PermissionMode;
+use pivor_core::{PermissionMode, QueueWaitReason};
 use std::{collections::HashMap, path::PathBuf};
 
 pub struct ScheduledTask {
     pub id: String,
     pub cwd: PathBuf,
     pub permission: PermissionMode,
+    pub blocked_by: Option<String>,
 }
 
 impl ScheduledTask {
@@ -34,8 +35,25 @@ impl Default for Scheduler {
 }
 
 impl Scheduler {
-    pub fn enqueue(&mut self, task: ScheduledTask) {
-        self.queued.push(task);
+    pub fn enqueue_group(
+        &mut self,
+        mut target: ScheduledTask,
+        prerequisite: Option<ScheduledTask>,
+    ) {
+        target.blocked_by = prerequisite.as_ref().map(|task| task.id.clone());
+        self.queued.extend(prerequisite);
+        self.queued.push(target);
+    }
+
+    pub fn resolve_dependency(&mut self, task_id: &str, dependency_id: &str) -> bool {
+        let Some(task) = self.queued.iter_mut().find(|task| task.id == task_id) else {
+            return false;
+        };
+        if task.blocked_by.as_deref() != Some(dependency_id) {
+            return false;
+        }
+        task.blocked_by = None;
+        true
     }
 
     pub fn uses_worktree(&self, path: &str) -> bool {
@@ -52,16 +70,34 @@ impl Scheduler {
             .map(|position| position as u32 + 1)
     }
 
+    pub fn wait_reason(&self, id: &str) -> Option<QueueWaitReason> {
+        let index = self.queued.iter().position(|task| task.id == id)?;
+        let task = &self.queued[index];
+        if task.blocked_by.is_some() {
+            Some(QueueWaitReason::ContextSummary)
+        } else if self.running.len() >= self.limit as usize {
+            Some(QueueWaitReason::Capacity)
+        } else if self.directory_conflict(index, task) {
+            Some(QueueWaitReason::DirectoryConflict)
+        } else {
+            None
+        }
+    }
+
+    fn directory_conflict(&self, index: usize, task: &ScheduledTask) -> bool {
+        !self.allow_concurrent_directory_writes
+            && (self.running.values().any(|running| task.conflicts(running))
+                || self.queued[..index]
+                    .iter()
+                    .any(|earlier| task.conflicts(earlier)))
+    }
+
     pub fn acquire(&mut self, id: &str) -> bool {
         if self.running.len() >= self.limit as usize {
             return false;
         }
         let position = self.queued.iter().enumerate().position(|(index, task)| {
-            self.allow_concurrent_directory_writes
-                || (!self.running.values().any(|running| task.conflicts(running))
-                    && !self.queued[..index]
-                        .iter()
-                        .any(|earlier| task.conflicts(earlier)))
+            task.blocked_by.is_none() && !self.directory_conflict(index, task)
         });
         let Some(position) = position else {
             return false;

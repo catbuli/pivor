@@ -38,9 +38,10 @@ impl IntoResponse for HttpError {
             "task_not_found" | "session_not_found" | "worktree_not_found" | "agent_not_found" => {
                 StatusCode::NOT_FOUND
             }
-            "workspace_denied" | "permission_escalation_denied" | "worktree_not_owner" => {
-                StatusCode::FORBIDDEN
-            }
+            "workspace_denied"
+            | "permission_escalation_denied"
+            | "worktree_not_owner"
+            | "unsupported_task_kind" => StatusCode::FORBIDDEN,
             "idempotency_conflict"
             | "approval_closed"
             | "config_changed"
@@ -253,7 +254,7 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
     })
 }
 async fn service_status(State(state): State<AppState>) -> ApiResult<ServiceStatus> {
-    let recent_tasks = state.manager.task_activity().await?;
+    let recent_tasks = state.manager.task_activity(TaskKind::Standard).await?;
     let health = health(State(state)).await.0;
     Ok(Json(ServiceStatus {
         health,

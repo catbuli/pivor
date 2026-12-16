@@ -517,6 +517,12 @@
 .topology-stage [data-relation='handoff'] {
   color: var(--stage-handoff);
 }
+.topology-stage [data-relation='context_summary'] {
+  color: var(--stage-resume);
+}
+.topology-stage [data-summary-flow='bypassed'] {
+  color: var(--muted-foreground);
+}
 
 .topology-focus-header,
 .topology-focus-status,

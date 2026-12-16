@@ -1,6 +1,6 @@
-use super::{UnconfirmedExecution, invalid_mcp_config, mcp_conflict};
+use super::{EvidencePolicy, TurnEvidence, UnconfirmedExecution, invalid_mcp_config, mcp_conflict};
 use crate::clis::ParsedOutput;
-use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest};
+use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest, TaskRecord, TaskState};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -119,7 +119,11 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
             );
         }
         if let Some(text) = value["text"].as_str() {
-            output.replace_answer(text);
+            if output.failure.is_none() && !output.execution_unconfirmed {
+                output.replace_final_answer(text);
+            } else {
+                output.replace_answer(text);
+            }
         }
     }
 }
@@ -145,6 +149,18 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<pivor_core::ExecutionSt
         Some(ExecutionStepKind::Message),
         value["text"].as_str(),
     )]
+}
+
+pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
+    let confirmed = task.state == TaskState::Succeeded && task.exit_code == Some(0);
+    super::turn_evidence(
+        task,
+        policy,
+        super::output_answer(task, policy, confirmed),
+        Vec::new(),
+        super::task_diagnostic(task).into_iter().collect(),
+        false,
+    )
 }
 
 pub(super) const DIRECTORIES: super::DirectoryRule =

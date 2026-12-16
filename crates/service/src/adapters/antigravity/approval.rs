@@ -1,4 +1,7 @@
-use crate::{adapters::interaction::*, clis::ParsedOutput};
+use crate::{
+    adapters::{execution_step, first_nonblank, interaction::*},
+    clis::ParsedOutput,
+};
 use pivor_core::*;
 use serde_json::{Value, json};
 use std::{
@@ -207,9 +210,13 @@ impl Antigravity {
             }
             step(
                 output,
-                item,
-                "Approval outside task permissions",
-                ExecutionStepState::Failed,
+                execution_step(
+                    Some(item),
+                    "Approval outside task permissions",
+                    ExecutionStepState::Failed,
+                    tool_kind(tool),
+                    None,
+                ),
             );
             return Ok(Action::Send(deny));
         }
@@ -236,28 +243,36 @@ impl Antigravity {
             }
             Some("tool_call" | "tool_call_update") => {
                 let id = required(&u["toolCallId"])?;
+                let exit_code = u["rawOutput"]["exit_code"].as_i64();
                 let state = match u["status"].as_str() {
-                    Some("completed")
-                        if u["rawOutput"]["exit_code"]
-                            .as_i64()
-                            .is_some_and(|code| code != 0) =>
-                    {
+                    Some("completed") if exit_code.is_some_and(|code| code != 0) => {
                         ExecutionStepState::Failed
                     }
                     Some("completed") => ExecutionStepState::Completed,
                     Some("failed") => ExecutionStepState::Failed,
                     _ => ExecutionStepState::Running,
                 };
-                step(
-                    output,
-                    id,
-                    match u["kind"].as_str() {
-                        Some("edit") => "File change",
-                        Some("execute") => "Command",
-                        _ => "Tool",
-                    },
-                    state,
-                );
+                let kind = tool_kind(u);
+                let input = &u["rawInput"];
+                let (label, detail) = match kind {
+                    Some(ExecutionStepKind::Command) => (
+                        "Command",
+                        first_nonblank([&input["CommandLine"], &input["command"]]),
+                    ),
+                    Some(ExecutionStepKind::FileChange) => (
+                        "File change",
+                        first_nonblank([
+                            &input["Path"],
+                            &input["TargetFile"],
+                            &u["locations"][0]["path"],
+                        ]),
+                    ),
+                    _ => ("Tool", None),
+                };
+                let title = first_nonblank([&u["title"], &u["name"]]).unwrap_or(label);
+                let mut tool_step = execution_step(Some(id), title, state, kind, detail);
+                tool_step.exit_code = exit_code.and_then(|code| i32::try_from(code).ok());
+                step(output, tool_step);
                 Ok(if state == ExecutionStepState::Running {
                     Action::Update
                 } else {
@@ -322,6 +337,19 @@ impl Antigravity {
     }
 }
 
+fn tool_kind(tool: &Value) -> Option<ExecutionStepKind> {
+    use ExecutionStepKind::*;
+    Some(match tool["kind"].as_str()? {
+        "execute" => Command,
+        "edit" | "delete" | "move" => FileChange,
+        "read" => FileRead,
+        "search" | "fetch" => Search,
+        "think" => Message,
+        "other" | "switch_mode" => Tool,
+        _ => return None,
+    })
+}
+
 fn single_option<'a>(options: &'a [Value], kind: &str) -> Option<&'a str> {
     let mut matching = options.iter().filter(|o| o["kind"] == kind);
     let id = matching.next()?["optionId"].as_str()?;
@@ -337,6 +365,64 @@ fn single_option<'a>(options: &'a [Value], kind: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_preserves_known_tool_kinds_and_native_exit_codes() {
+        let config = Settings::default()
+            .clis
+            .into_iter()
+            .find(|config| config.id == CliId::Antigravity)
+            .unwrap();
+        let cwd = Path::new("/workspace");
+        let request: StartTaskRequest =
+            serde_json::from_value(json!({"cli_id":"antigravity","cwd":cwd,"prompt":"run"}))
+                .unwrap();
+        let (mut cli, _) = Antigravity::start(&config, &request, cwd, Some("session"));
+        cli.prompting = true;
+        let mut output = ParsedOutput::default();
+        let updates = [
+            json!({"sessionUpdate":"tool_call","toolCallId":"test","kind":"execute","status":"in_progress","rawInput":{"CommandLine":"cargo test"}}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"test","status":"completed","rawOutput":{"exit_code":2}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"write","kind":"edit","status":"completed","rawInput":{"TargetFile":"src/lib.rs"}}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"unknown","kind":"custom","status":"completed","rawOutput":{"exit_code":"0"}}),
+        ];
+        for update in updates {
+            cli.receive(&json!({"method":"session/update","params":{"sessionId":"session","update":update}}), &mut output).unwrap();
+        }
+        let [start, end, edit, unknown] = output.steps.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(start.kind, Some(ExecutionStepKind::Command));
+        assert_eq!(start.detail.as_deref(), Some("cargo test"));
+        assert_eq!(start.exit_code, None);
+        assert_eq!(end.kind, None);
+        assert_eq!(end.state, ExecutionStepState::Failed);
+        assert_eq!(end.exit_code, Some(2));
+        assert_eq!(edit.kind, Some(ExecutionStepKind::FileChange));
+        assert_eq!(edit.exit_code, None);
+        assert_eq!(unknown.kind, None);
+        assert_eq!(unknown.exit_code, None);
+
+        let task: TaskRecord = serde_json::from_value(json!({
+            "id":"task", "cli_id":"antigravity", "cwd":cwd, "prompt":"run",
+            "state":"succeeded", "created_at":"", "updated_at":"",
+            "interactive_approval":true, "output":"done", "output_truncated":false,
+            "events":[{"sequence":1,"kind":"interactive","text":"","steps":output.steps}]
+        }))
+        .unwrap();
+        let evidence =
+            crate::adapters::handoff_evidence(&task, &crate::adapters::EvidencePolicy::default());
+        assert!(evidence.completeness.tool_trace_available);
+        assert_eq!(
+            evidence.actions[0].kind,
+            crate::adapters::ActionKind::Verification
+        );
+        assert_eq!(evidence.actions[0].exit_code, Some(2));
+        assert_eq!(
+            evidence.actions[0].state,
+            crate::adapters::ActionState::Failed
+        );
+    }
 
     #[test]
     fn only_unambiguous_single_use_options_can_be_selected() {

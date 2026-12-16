@@ -636,14 +636,16 @@ export const TaskRound = memo(function TaskRound({
             )}
           </div>
         </Section>
-        <TaskDiffPanel
-          id={task.id}
-          finished={!isTaskActive(task.state)}
-          worktreeSessionId={task.worktree_path ? task.session_id : null}
-          onOpenOwner={onOpenOwner}
-          offline={offline}
-          sessionActive={sessionActive}
-        />
+        {task.kind !== 'context_summary' && (
+          <TaskDiffPanel
+            id={task.id}
+            finished={!isTaskActive(task.state)}
+            worktreeSessionId={task.worktree_path ? task.session_id : null}
+            onOpenOwner={onOpenOwner}
+            offline={offline}
+            sessionActive={sessionActive}
+          />
+        )}
       </Tabs.Content>
       <Tabs.Content value="progress" className={panelClass}>
         <TaskProgress task={task} />

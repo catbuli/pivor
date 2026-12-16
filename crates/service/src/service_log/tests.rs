@@ -263,7 +263,7 @@ exit 1
         .unwrap();
     let task = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let record = manager.wait(&task.id, 1).await.unwrap();
+            let record = manager.wait(&task.id, 1, None).await.unwrap();
             if record.state.is_terminal() {
                 return record;
             }

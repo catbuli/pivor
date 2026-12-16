@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub const SERVICE_COMPAT_VERSION: u32 = 5;
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 200;
@@ -44,6 +45,7 @@ pub fn typescript_bindings() -> String {
         AgentId::decl(),
         PermissionMode::decl(),
         AgentConfig::decl(),
+        ContextSummaryConfig::decl(),
         AgentStatus::decl(),
         AgentFallbackReason::decl(),
         PermissionSource::decl(),
@@ -82,6 +84,11 @@ pub fn typescript_bindings() -> String {
         InstallMcpRequest::decl(),
         InstallMcpResult::decl(),
         TaskState::decl(),
+        TaskKind::decl(),
+        ContextSummaryStatus::decl(),
+        ContextSummaryReason::decl(),
+        ContextSummaryOrigin::decl(),
+        QueueWaitReason::decl(),
         TaskStreamNotice::decl(),
         TaskStreamEvent::decl(),
         TaskDiffFile::decl(),
@@ -90,6 +97,7 @@ pub fn typescript_bindings() -> String {
         CleanupWorktreeRequest::decl(),
         StartTaskRequest::decl(),
         HandoffWorkspace::decl(),
+        HandoffHistoryScope::decl(),
         HandoffTaskRequest::decl(),
         TaskHandoff::decl(),
         ResumeTaskRequest::decl(),
@@ -105,6 +113,7 @@ pub fn typescript_bindings() -> String {
         ApprovalResponse::decl(),
         TaskApproval::decl(),
         OutputValidation::decl(),
+        AnswerSpan::decl(),
         TaskRecord::decl(),
         ListSessionsRequest::decl(),
         GetSessionRequest::decl(),

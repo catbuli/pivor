@@ -35,13 +35,19 @@ fn candidates(
     protected: &[String],
 ) -> Result<HistoryCandidates, ApiError> {
     let mut statement = connection.prepare("
-WITH eligible AS (
+WITH protected AS (
+  SELECT value AS id FROM json_each(?2)
+  UNION
+  SELECT json_extract(data, '$.handoff.summary_task_id') FROM tasks
+  WHERE json_extract(data, '$.state') NOT IN ('succeeded','failed','cancelled','interrupted')
+    AND json_extract(data, '$.handoff.summary_task_id') IS NOT NULL
+), eligible AS (
   SELECT json_extract(data,'$.session_id') AS session_id
   FROM tasks
   GROUP BY json_extract(data,'$.session_id')
   HAVING SUM(json_extract(data,'$.state') NOT IN ('succeeded','failed','cancelled','interrupted')) = 0
     AND MAX(julianday(COALESCE(json_extract(data,'$.finished_at'), json_extract(data,'$.updated_at')))) < julianday(?1)
-    AND SUM(id IN (SELECT value FROM json_each(?2))) = 0
+    AND SUM(id IN (SELECT id FROM protected)) = 0
     AND SUM(EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id)) = 0
 )
 SELECT id,json_extract(data,'$.session_id'),json_extract(data,'$.worktree_path') FROM tasks

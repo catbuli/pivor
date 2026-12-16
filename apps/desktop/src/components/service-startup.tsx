@@ -117,7 +117,14 @@ export function useServiceStartup(onChanged: () => void) {
   }
 }
 
-export function AffectedTasks({ active }: { active: TaskActivitySummary[] }) {
+export function AffectedTasks({
+  active,
+}: {
+  active: Pick<
+    TaskActivitySummary,
+    'id' | 'cli_id' | 'state' | 'prompt_preview'
+  >[]
+}) {
   const { t } = useI18n()
   return (
     <>

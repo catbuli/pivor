@@ -41,10 +41,22 @@ const aliases = new Map<string, CliId>([
 
 export const providerId = (id: CliId): ParticipantId => `provider:${id}`
 export const presetId = (id: string): ParticipantId => `preset:${id}`
+export const summaryNodeId = (id: CliId): ParticipantId =>
+  `system:context_summary:${id}`
 
 export function relationForTask(task: TaskRecord): RunRelation {
+  if (task.kind === 'context_summary') return 'context_summary'
   if (task.parent_task_id) return 'resume'
   return task.handoff ? 'handoff' : 'dispatch'
+}
+
+export function linkedSummaryIds(records: TaskRecord[]) {
+  return new Set(
+    records.flatMap((task) => {
+      const id = task.handoff?.summary_task_id
+      return id && relationForTask(task) === 'handoff' ? [id] : []
+    }),
+  )
 }
 
 function boundPreset(
@@ -60,6 +72,7 @@ export function executionTarget(
   task: TaskRecord,
   configs?: ReadonlyMap<string, AgentConfig>,
 ) {
+  if (task.kind === 'context_summary') return summaryNodeId(task.cli_id)
   return task.agent_id && !task.agent_fallback_reason
     ? boundPreset(task.agent_id, task.cli_id, configs)
     : providerId(task.cli_id)
@@ -163,6 +176,9 @@ export function topologyGraph(
   for (const [id, preset] of presets) graph.participants.set(id, preset)
 
   const callers = new Map<ParticipantId, Participant>()
+  const businessRecords = records.filter(
+    (task) => task.kind !== 'context_summary',
+  )
   for (const client of clients) {
     if (client.state !== 'installed') continue
     const caller = callerParticipant(client.id)
@@ -177,7 +193,7 @@ export function topologyGraph(
         clients.find((item) => item.id === caller.cliId),
     })
   }
-  for (const task of records) {
+  for (const task of businessRecords) {
     const caller = callerParticipant(task.caller)
     callers.set(caller.id, {
       ...caller,
@@ -187,7 +203,7 @@ export function topologyGraph(
     })
   }
   const runCallers = new Set(
-    records.map(({ caller }) => callerParticipant(caller).id),
+    businessRecords.map(({ caller }) => callerParticipant(caller).id),
   )
   const ordered = [...callers.values()].sort((a, b) => a.id.localeCompare(b.id))
   const overflow = new Set(
@@ -208,18 +224,86 @@ export function topologyGraph(
       otherCount: overflow.size,
     })
 
-  for (const task of records) {
-    const caller = callerParticipant(task.caller).id
-    const { handoffSourceId, route } = runRoute(task, caller, configs)
+  function addRun(
+    task: TaskRecord,
+    route: TopologyRoute,
+    callerId: ParticipantId,
+    handoffSourceId?: ParticipantId,
+  ) {
     const aggregate = graph.routes.get(route.id) ?? route
     aggregate.taskIds.push(task.id)
     graph.routes.set(route.id, aggregate)
     graph.runs.set(task.id, {
       task,
       routeId: route.id,
-      callerId: caller,
+      callerId,
       handoffSourceId,
     })
+  }
+  const summaries = new Map(
+    records
+      .filter((task) => task.kind === 'context_summary')
+      .map((task) => [task.id, task]),
+  )
+  for (const task of businessRecords) {
+    const caller = callerParticipant(task.caller).id
+    const { handoffSourceId, route } = runRoute(task, caller, configs)
+    const handoff = task.handoff
+    const summary =
+      route.relation === 'handoff' && handoff?.summary_task_id
+        ? summaries.get(handoff.summary_task_id)
+        : undefined
+    const status = handoff?.summary_status
+    const original = route.relation === 'handoff' && status === 'fallback'
+    if (
+      summary &&
+      handoffSourceId &&
+      summary.summary_origin?.target_task_id === task.id &&
+      summary.summary_origin.source_task_id === handoff?.source_task_id
+    ) {
+      const id = summaryNodeId(summary.cli_id)
+      graph.participants.set(id, { id, kind: 'system', cliId: summary.cli_id })
+      const bypassed = status !== 'pending' && status !== 'summarized'
+      addRun(
+        summary,
+        {
+          id: JSON.stringify([handoffSourceId, id, 'context_summary', bypassed]),
+          sourceId: handoffSourceId,
+          targetId: id,
+          relation: 'context_summary',
+          taskIds: [],
+          summaryFlow: bypassed ? 'bypassed' : undefined,
+        },
+        caller,
+        handoffSourceId,
+      )
+      if (!bypassed) {
+        addRun(
+          task,
+          {
+            ...route,
+            id: JSON.stringify([id, route.targetId, 'context_summary']),
+            sourceId: id,
+            relation: 'context_summary',
+          },
+          caller,
+          handoffSourceId,
+        )
+        continue
+      }
+    }
+    addRun(
+      task,
+      original
+        ? {
+            ...route,
+            id: JSON.stringify([route.sourceId, route.targetId, route.relation, 'original']),
+            summaryFlow: 'original',
+          }
+        : route,
+      caller,
+      handoffSourceId,
+    )
   }
   return graph
 }
@@ -399,7 +483,14 @@ export function focusedChain(
   const groups = new Map<string, string[]>()
   const links = new Map<string, string[]>()
   for (const { task } of graph.runs.values()) {
-    const keys = [task.id, task.parent_task_id, task.handoff?.source_task_id]
+    const keys = [
+      task.id,
+      task.parent_task_id,
+      task.handoff?.source_task_id,
+      relationForTask(task) === 'handoff' ? task.handoff?.summary_task_id : undefined,
+      task.summary_origin?.source_task_id,
+      task.summary_origin?.target_task_id,
+    ]
       .filter(Boolean)
       .map((id) => `task:${id}`)
     for (const id of [task.session_id, task.handoff?.source_session_id])
@@ -447,7 +538,7 @@ export function executionStates(
   const states = new Map<ParticipantId, NodeState>()
   for (const { task, routeId } of graph.runs.values()) {
     const route = graph.routes.get(routeId)
-    if (!route) continue
+    if (!route || route.summaryFlow === 'bypassed') continue
     const state = task.state
     const status: NodeState = layer.verifying.has(task.id)
       ? 'verifying'
@@ -533,7 +624,9 @@ export function focusQueue(
   approvals: ReadonlySet<string>,
 ) {
   return orderTasks(
-    layer.records.filter(({ id }) => !layer.verifying.has(id)),
+    layer.records.filter(
+      (task) => task.kind !== 'context_summary' && !layer.verifying.has(task.id),
+    ),
     approvals,
   )
 }

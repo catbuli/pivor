@@ -1,20 +1,20 @@
-use super::{Active, TaskManager, execution::ExecutionRequest, handoff, inputs, validation};
-use crate::{executables::ExecutableEnvironment, scheduler::ScheduledTask, service_log, worktree};
+use super::{
+    TaskManager, handoff, inputs,
+    registration::{PreparedTask, TaskPreparation},
+    validation,
+};
+use crate::{executables::ExecutableEnvironment, service_log, worktree};
 use pivor_core::*;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
-use tokio::sync::{Mutex, Notify, oneshot};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::oneshot;
 
 enum Origin {
     New,
     Resume(Box<TaskRecord>),
-    Handoff(Box<TaskRecord>, TaskHandoff),
+    Handoff(Box<TaskRecord>, TaskHandoff, bool),
 }
 
 impl Origin {
@@ -28,7 +28,9 @@ impl Origin {
     fn workspace_source(&self) -> Option<&TaskRecord> {
         match self {
             Self::Resume(task) => Some(task),
-            Self::Handoff(task, info) if info.workspace == HandoffWorkspace::Source => Some(task),
+            Self::Handoff(task, info, _) if info.workspace == HandoffWorkspace::Source => {
+                Some(task)
+            }
             _ => None,
         }
     }
@@ -37,7 +39,7 @@ impl Origin {
         match self {
             Self::New => None,
             Self::Resume(task) => task.handoff.as_ref(),
-            Self::Handoff(_, info) => Some(info),
+            Self::Handoff(_, info, _) => Some(info),
         }
     }
 }
@@ -66,16 +68,27 @@ fn canonical_dispatch(
     serde_json::to_string(&value).map_err(crate::internal)
 }
 
-struct ResolvedTaskInput {
-    cli_id: CliId,
-    agent_id: Option<AgentId>,
-    agent_name: Option<String>,
+pub(super) struct ResolvedTaskInput {
+    pub cli_id: CliId,
+    pub agent_id: Option<AgentId>,
+    pub agent_name: Option<String>,
     agent_permission: Option<PermissionMode>,
-    agent_fallback_reason: Option<AgentFallbackReason>,
-    instructions: Option<String>,
+    pub agent_fallback_reason: Option<AgentFallbackReason>,
+    pub instructions: Option<String>,
 }
 
 impl ResolvedTaskInput {
+    pub(super) fn context_summary(cli_id: CliId) -> Self {
+        Self {
+            cli_id,
+            agent_id: None,
+            agent_name: None,
+            agent_permission: None,
+            agent_fallback_reason: None,
+            instructions: None,
+        }
+    }
+
     fn resolve(
         request: &mut StartTaskRequest,
         origin: &Origin,
@@ -195,6 +208,8 @@ fn resolve_permissions(
 }
 
 struct Submission {
+    handoff_context: Option<handoff::PreparedHandoffContext>,
+    summary: Option<Result<handoff::summary::PreparedSummary, ContextSummaryReason>>,
     input: ResolvedTaskInput,
     permission_context: PermissionContext,
     request: StartTaskRequest,
@@ -241,6 +256,18 @@ impl TaskManager {
         key: Option<&str>,
         canonical_request: &str,
     ) -> Result<Option<TaskRecord>, ApiError> {
+        if key.is_none() {
+            return Ok(None);
+        }
+        let _guard = self.0.starts.lock().await;
+        self.replay_registered(key, canonical_request).await
+    }
+
+    async fn replay_registered(
+        &self,
+        key: Option<&str>,
+        canonical_request: &str,
+    ) -> Result<Option<TaskRecord>, ApiError> {
         let Some(key) = key else {
             return Ok(None);
         };
@@ -250,7 +277,9 @@ impl TaskManager {
             .idempotent_task(Some(key.to_owned()), canonical_request.to_owned())
             .await?
         {
-            let task = self.task(&record.id).await?;
+            let task = self
+                .task_of_kind(&record.id, Some(TaskKind::Standard))
+                .await?;
             return Ok(Some(task));
         }
         Ok(None)
@@ -272,6 +301,9 @@ impl TaskManager {
         }
         let source = self.handoff_source(&request.source_task_id).await?;
         let info = handoff::details(&source, &request)?;
+        let enhanced = request.history_scope.is_some()
+            || request.include_steps.is_some()
+            || request.include_diff_stats.is_some();
         self.start_with_session(
             StartTaskRequest {
                 cli_id: request.cli_id,
@@ -288,7 +320,7 @@ impl TaskManager {
                 permission: request.permission,
                 caller: request.caller,
             },
-            Origin::Handoff(Box::new(source), info),
+            Origin::Handoff(Box::new(source), info, enhanced),
             Some(canonical),
         )
         .await
@@ -332,7 +364,7 @@ impl TaskManager {
     }
 
     async fn resumable_task(&self, task_id: &str) -> Result<TaskRecord, ApiError> {
-        let previous = self.task(task_id).await?;
+        let previous = self.task_of_kind(task_id, Some(TaskKind::Standard)).await?;
         if previous.state == TaskState::Interrupted
             && let Some(policy) = crate::adapters::unconfirmed_execution(previous.cli_id)
         {
@@ -407,7 +439,7 @@ impl TaskManager {
                 "Model and reasoning effort must be 1 to 256 bytes long and contain no control characters",
             ));
         }
-        if request.prompt.trim().is_empty() || request.prompt.len() > MAX_OUTPUT_BYTES {
+        if request.prompt.trim().is_empty() || request.prompt.len() > MAX_INPUT_BYTES {
             return Err(ApiError::new(
                 "invalid_request",
                 "The task prompt must be between 1 byte and 64 KiB",
@@ -646,13 +678,37 @@ impl TaskManager {
             .await?;
         }
         config.executable = executable.to_string_lossy().into_owned();
-        if self.active_count().await >= 32 {
-            return Err(ApiError::new(
-                "queue_full",
-                "The limit of 32 queued and running tasks has been reached",
-            ));
-        }
+        let handoff_context = match &origin {
+            Origin::Handoff(source, info, enhanced) => Some(
+                handoff::prepare_context(
+                    self,
+                    source,
+                    info,
+                    *enhanced,
+                    settings.context_summary.enabled,
+                )
+                .await?,
+            ),
+            _ => None,
+        };
+        let summary = if let Some(context) = &handoff_context {
+            Some(
+                handoff::summary::prepare_summary(
+                    context,
+                    &settings,
+                    &environment,
+                    &self.0.data_dir,
+                    self.summary_timeout(),
+                    inputs::handoff_budget(&request, input.instructions.as_deref())?,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
         let submission = Submission {
+            handoff_context,
+            summary,
             input,
             permission_context,
             request,
@@ -690,6 +746,8 @@ impl TaskManager {
             return Err(Self::stopping_error());
         }
         let Submission {
+            handoff_context,
+            summary,
             input,
             permission_context,
             mut request,
@@ -797,6 +855,7 @@ impl TaskManager {
                 &settings,
                 &origin,
                 worktree_revision,
+                handoff_context.as_ref(),
             )
             .await;
         let existing = match checked {
@@ -816,152 +875,32 @@ impl TaskManager {
             }
             return Ok(self.dispatch_receipt(record, false));
         }
-        let now = crate::now();
-        request.caller = request.caller.and_then(|value| {
-            let trimmed: String = value
-                .trim()
-                .chars()
-                .filter(|character| !character.is_control())
-                .take(64)
-                .collect();
-            (!trimmed.is_empty()).then_some(trimmed)
-        });
-        let previous = origin.previous_turn();
-        let record = TaskRecord {
-            interactive_approval: config.interactive_approval,
-            approvals: Vec::new(),
-            session_id: previous
-                .map(|task| task.session_id.clone())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| id.clone()),
+        let target = PreparedTask::new(TaskPreparation {
             id,
-            parent_task_id: previous.map(|task| task.id.clone()),
+            previous: origin.previous_turn(),
             handoff: origin.handoff().cloned(),
-            permission: Some(config.permission),
-            permission_context: Some(permission_context),
-            execution_cwd: Some(execution_cwd.to_string_lossy().into_owned()),
-            cli_id: input.cli_id,
-            agent_id: input.agent_id,
-            agent_name: input.agent_name,
-            agent_fallback_reason: input.agent_fallback_reason,
-            caller: request.caller.clone(),
-            cwd: request.cwd.clone(),
             worktree_path,
             worktree_branch,
-            prompt: request.prompt.clone(),
-            files: request.files.clone(),
-            model: config.model.clone(),
-            reasoning_effort: request.reasoning_effort.clone(),
-            resolved_model: None,
-            resolved_reasoning_effort: None,
-            state: TaskState::Queued,
-            created_at: now.clone(),
-            updated_at: now,
-            started_at: None,
-            finished_at: None,
-            last_activity_at: None,
-            queue_position: None,
-            provider_session_id: previous.and_then(|task| task.provider_session_id.clone()),
-            output: String::new(),
-            validation: None,
-            output_offset: None,
-            output_total_bytes: None,
-            output_next_offset: None,
-            error: None,
-            failure: None,
-            exit_code: None,
-            output_truncated: false,
-            output_source_truncated: None,
-            output_storage_shortfall: None,
-            events: Vec::new(),
-            dispatch_created: None,
-            wait_command: None,
-        };
-        let source_context = match origin {
-            Origin::Handoff(source, info) => handoff::source_context(&source, &info),
-            _ => None,
-        };
-        let inserted = self
-            .0
-            .store
-            .insert(record, request.idempotency_key.clone(), canonical_request)
-            .await;
-        let record = match inserted {
-            Ok((record, true)) => record,
-            result => {
-                drop(guard);
-                if let Some(tree) = prepared {
-                    discard(tree).await.map_err(crate::internal)?;
-                }
-                let (record, _) = result?;
-                let task = self.task(&record.id).await?;
-                return Ok(self.dispatch_receipt(task, false));
-            }
-        };
-        let (decisions, responses) = tokio::sync::mpsc::channel(4);
-        let active = Arc::new(Active {
-            decisions,
+            permission_context,
+            input,
+            config,
+            request,
+            execution_cwd,
+            environment,
             validator,
-            record: Mutex::new(record.clone()),
-            cancel: CancellationToken::new(),
-            changed: Notify::new(),
-            persistence_failed: AtomicBool::new(false),
+            handoff_context,
+            settings: &settings,
         });
-        self.0
-            .active
-            .lock()
-            .await
-            .insert(record.id.clone(), active.clone());
+        let plan = self.submission_plan(target, summary, &settings);
+        let registered = self.register_plan(plan, canonical_request, &settings).await;
+        drop(guard);
+        if !matches!(registered, Ok((_, true)))
+            && let Some(tree) = prepared
         {
-            let mut scheduler = self.0.scheduler.lock().await;
-            scheduler.limit = settings.max_concurrent_tasks;
-            scheduler.allow_concurrent_directory_writes =
-                settings.allow_concurrent_directory_writes;
-            scheduler.enqueue(ScheduledTask {
-                id: record.id.clone(),
-                cwd: execution_cwd.clone(),
-                permission: config.permission,
-            });
-            service_log::record(
-                ServiceLogLevel::Info,
-                "service/task",
-                "Task queued",
-                Some(service_log::task_detail(&record)),
-            );
-            self.publish(&record, None);
+            discard(tree).await.map_err(crate::internal)?;
         }
-        request.timeout_secs = request
-            .timeout_secs
-            .or(settings.task_inactivity_timeout_secs);
-        let warning_secs = settings.task_inactivity_warning_secs.filter(|warning| {
-            request
-                .timeout_secs
-                .is_none_or(|timeout| *warning < timeout)
-        });
-        let (registered, ready) = oneshot::channel();
-        let manager = self.clone();
-        tokio::spawn(service_log::CURRENT.scope(self.0.log.clone(), async move {
-            let result = manager
-                .execute(
-                    &active,
-                    &config,
-                    ExecutionRequest {
-                        task: request,
-                        instructions: input.instructions,
-                        warning_secs,
-                        responses,
-                        source_context,
-                    },
-                    &execution_cwd,
-                    &environment,
-                    registered,
-                )
-                .await;
-            manager.finish_execution(&active, result).await;
-        }));
-        let _ = ready.await;
-        let task = self.task(&record.id).await?;
-        Ok(self.dispatch_receipt(task, true))
+        let (record, created) = registered?;
+        Ok(self.dispatch_receipt(record, created))
     }
 
     async fn recheck_submission(
@@ -971,12 +910,13 @@ impl TaskManager {
         settings: &Settings,
         origin: &Origin,
         worktree_revision: u64,
+        handoff_context: Option<&handoff::PreparedHandoffContext>,
     ) -> Result<Option<TaskRecord>, ApiError> {
         if !self.accepting_tasks() {
             return Err(Self::stopping_error());
         }
         if let Some(task) = self
-            .replay(request.idempotency_key.as_deref(), canonical_request)
+            .replay_registered(request.idempotency_key.as_deref(), canonical_request)
             .await?
         {
             return Ok(Some(task));
@@ -995,8 +935,11 @@ impl TaskManager {
             Origin::Resume(previous) => {
                 self.resumable_task(&previous.id).await?;
             }
-            Origin::Handoff(source, _) => {
+            Origin::Handoff(source, _, _) => {
                 self.handoff_source(&source.id).await?;
+                if let Some(context) = handoff_context {
+                    context.recheck_upstream(self, &source.session_id).await?;
+                }
             }
         }
         if origin
@@ -1007,12 +950,6 @@ impl TaskManager {
             return Err(ApiError::new(
                 "worktree_changed",
                 "A session worktree changed while preparing this task. Retry after checking its current state",
-            ));
-        }
-        if self.active_count().await >= 32 {
-            return Err(ApiError::new(
-                "queue_full",
-                "The limit of 32 queued and running tasks has been reached",
             ));
         }
         Ok(None)

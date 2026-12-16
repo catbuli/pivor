@@ -694,6 +694,10 @@ impl ServiceClient {
     pub async fn tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
         self.get("/tasks").await
     }
+    pub async fn tasks_by_kind(&self, kind: TaskKind) -> Result<Vec<TaskRecord>, ApiError> {
+        self.get(&task_kind_route("/tasks".into(), Some(kind)))
+            .await
+    }
     pub async fn active_tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
         self.get("/tasks?active=true").await
     }
@@ -717,12 +721,27 @@ impl ServiceClient {
         self.get("/connections/history").await
     }
     pub async fn sessions(&self, request: &ListSessionsRequest) -> Result<SessionList, ApiError> {
-        self.get_query("/sessions", request).await
+        self.sessions_by_kind(request, TaskKind::Standard).await
+    }
+    pub async fn sessions_by_kind(
+        &self,
+        request: &ListSessionsRequest,
+        kind: TaskKind,
+    ) -> Result<SessionList, ApiError> {
+        self.get_query(&task_kind_route("/sessions".into(), Some(kind)), request)
+            .await
     }
     pub async fn session(&self, request: &GetSessionRequest) -> Result<SessionDetail, ApiError> {
+        self.session_by_kind(request, TaskKind::Standard).await
+    }
+    pub async fn session_by_kind(
+        &self,
+        request: &GetSessionRequest,
+        kind: TaskKind,
+    ) -> Result<SessionDetail, ApiError> {
         let id = valid_session_id(&request.session_id)?;
         self.get_query(
-            &format!("/sessions/{id}"),
+            &task_kind_route(format!("/sessions/{id}"), Some(kind)),
             &SessionPageRequest {
                 cursor: request.cursor.clone(),
                 limit: request.limit,
@@ -757,8 +776,19 @@ impl ServiceClient {
         self.get(&format!("/tasks/{}/diff", valid_id(id)?)).await
     }
     pub async fn task_view(&self, id: &str, query: &TaskQuery) -> Result<TaskRecord, ApiError> {
-        self.get_query(&format!("/tasks/{}", valid_id(id)?), query)
-            .await
+        self.task_view_with_kind(id, query, None).await
+    }
+    pub async fn task_view_with_kind(
+        &self,
+        id: &str,
+        query: &TaskQuery,
+        kind: Option<TaskKind>,
+    ) -> Result<TaskRecord, ApiError> {
+        self.get_query(
+            &task_kind_route(format!("/tasks/{}", valid_id(id)?), kind),
+            query,
+        )
+        .await
     }
     pub async fn resume(&self, request: &ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
         self.post_with_timeout(
@@ -790,16 +820,30 @@ impl ServiceClient {
     }
 
     pub async fn cancel(&self, id: &str) -> Result<TaskRecord, ApiError> {
+        self.cancel_with_kind(id, None).await
+    }
+    pub async fn cancel_with_kind(
+        &self,
+        id: &str,
+        kind: Option<TaskKind>,
+    ) -> Result<TaskRecord, ApiError> {
         self.request::<TaskRecord, ()>(
             reqwest::Method::POST,
-            &format!("/tasks/{}/cancel", valid_id(id)?),
+            &task_kind_route(format!("/tasks/{}/cancel", valid_id(id)?), kind),
             None,
         )
         .await
     }
     pub async fn wait(&self, request: &WaitTaskRequest) -> Result<TaskRecord, ApiError> {
+        self.wait_with_kind(request, None).await
+    }
+    pub async fn wait_with_kind(
+        &self,
+        request: &WaitTaskRequest,
+        kind: Option<TaskKind>,
+    ) -> Result<TaskRecord, ApiError> {
         self.post_with_timeout(
-            &format!("/tasks/{}/wait", valid_id(&request.task_id)?),
+            &task_kind_route(format!("/tasks/{}/wait", valid_id(&request.task_id)?), kind),
             request,
             Duration::from_secs(70),
         )
@@ -850,6 +894,14 @@ impl ServiceClient {
         )
         .await
     }
+}
+
+fn task_kind_route(mut route: String, kind: Option<TaskKind>) -> String {
+    if let Some(kind) = kind {
+        route.push_str("?kind=");
+        route.push_str(kind.as_str());
+    }
+    route
 }
 
 fn valid_session_id(id: &str) -> Result<&str, ApiError> {

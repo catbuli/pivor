@@ -2,11 +2,12 @@ import { useI18n } from '@/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, Folder } from 'lucide-react'
 import { Tabs } from 'radix-ui'
-import { api } from '@/api'
+import { api, errorMessage } from '@/api'
 import type {
   CliAccountAuth,
   CliId,
   SessionSummary,
+  TaskKind,
   TaskRecord,
 } from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
@@ -29,8 +30,11 @@ import {
   shortPath,
   taskIdentityLabel,
   taskPermission,
+  taskProgressLabel,
+  summaryStatusLabel,
 } from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
+import { useToast } from '@/lib/use-toast'
 import { cn } from '@/lib/utils'
 
 const pageSize = 20
@@ -42,8 +46,117 @@ const tabs = [
   { id: 'metadata', label: 'session.metadata' },
 ] as const
 
+function RelatedTaskButton({
+  id,
+  label,
+  offline,
+  missing,
+  onOpen,
+}: {
+  id: string
+  label: string
+  offline: boolean
+  missing: string
+  onOpen: (task: TaskRecord) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const open = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      onOpen(await api.task(id))
+    } catch (error) {
+      setError(
+        (error as { code?: string })?.code === 'task_not_found'
+          ? missing
+          : errorMessage(error),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <Button
+        type="button"
+        size="xs"
+        preset="link"
+        className="px-0"
+        title={id}
+        disabled={offline || busy}
+        onClick={() => void open()}
+      >
+        {label}
+        <ArrowUpRight aria-hidden="true" />
+      </Button>
+      {error && <span role="status">{error}</span>}
+    </>
+  )
+}
+
+function HandoffSummary({
+  task,
+  offline,
+  onOpen,
+  onSkipped,
+}: {
+  task: TaskRecord
+  offline: boolean
+  onOpen: (task: TaskRecord) => void
+  onSkipped: () => void
+}) {
+  const { t } = useI18n()
+  const [requested, setRequested] = useState(false)
+  const notify = useToast()
+  const handoff = task.handoff
+  const id = handoff?.summary_task_id
+  const status = handoff?.summary_status
+  if (!status) return null
+  const skip = async () => {
+    if (!id) return
+    setRequested(true)
+    try {
+      await api.cancel(id)
+      onSkipped()
+    } catch (error) {
+      setRequested(false)
+      notify({ tone: 'error', message: errorMessage(error) })
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span>{t('contextSummary.title')}</span>
+      <span role="status">
+        {summaryStatusLabel(status, handoff?.summary_reason)}
+      </span>
+      {id && (
+        <RelatedTaskButton
+          id={id}
+          label={t('contextSummary.view')}
+          missing={t('contextSummary.missing')}
+          offline={offline}
+          onOpen={onOpen}
+        />
+      )}
+      {id && status === 'pending' && task.state === 'queued' && (
+        <Button
+          type="button"
+          size="xs"
+          preset="outline"
+          disabled={offline || requested}
+          onClick={() => void skip()}
+        >
+          {t(requested ? 'contextSummary.skipping' : 'contextSummary.skip')}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 export function TaskSessionDetail({
   sessionId,
+  kind,
   initialTaskId,
   initialAlert,
   refreshKey,
@@ -59,6 +172,7 @@ export function TaskSessionDetail({
   onReturn,
 }: TaskActions & {
   sessionId: string
+  kind: TaskKind
   initialTaskId?: string
   initialAlert?: DashboardAlert
   refreshKey: number
@@ -67,7 +181,12 @@ export function TaskSessionDetail({
   accountAuthForCli: (id: CliId) => CliAccountAuth | null
   onOpenCliAccount: (id: CliId) => void
   onSession?: (session: SessionSummary) => void
-  onOpenRelated: (task: TaskRecord, sessionId: string, taskId?: string) => void
+  onOpenRelated: (
+    task: TaskRecord,
+    sessionId: string,
+    taskId?: string,
+    kind?: TaskKind,
+  ) => void
   onReturn?: () => void
 }) {
   const { t } = useI18n()
@@ -84,7 +203,7 @@ export function TaskSessionDetail({
   const load = useCallback(async () => {
     let path = cursors ?? located.current
     const fetchPage = (cursor: string | null) =>
-      api.session({ session_id: sessionId, cursor, limit: pageSize })
+      api.session({ session_id: sessionId, cursor, limit: pageSize }, kind)
     let detail = await fetchPage(path.at(-1) ?? null)
     if (!cursors && !pinnedTurn.current) {
       while (
@@ -98,7 +217,7 @@ export function TaskSessionDetail({
       }
     }
     return { detail, path }
-  }, [sessionId, initialTaskId, cursors])
+  }, [sessionId, kind, initialTaskId, cursors])
   const { value, previousValue, error, loading, retry } = useTaskQuery(
     load,
     refreshKey,
@@ -125,6 +244,7 @@ export function TaskSessionDetail({
   const permissionNotice = task && permissionChange(task)
   const fallbackNotice = agentFallbackNotice(task?.agent_fallback_reason)
   const handoff = task?.handoff
+  const summaryOrigin = task?.summary_origin
   const ownerId = handoff?.worktree_owner_session_id
   const readError = error || taskQuery.error
   const missingRelated =
@@ -220,7 +340,12 @@ export function TaskSessionDetail({
             >
               {title}
             </h2>
-            {state && <TaskStatus state={state} />}
+            {state && (
+              <TaskStatus
+                state={state}
+                label={task ? taskProgressLabel(task) : undefined}
+              />
+            )}
             {task && isTaskActive(task.state) && (
               <TaskCancelButton
                 task={task}
@@ -337,6 +462,50 @@ export function TaskSessionDetail({
               <p className="wrap-anywhere select-text">
                 {handoffContext(handoff)}
               </p>
+              <HandoffSummary
+                key={task.id}
+                task={task}
+                offline={offline}
+                onOpen={(related) =>
+                  onOpenRelated(
+                    task,
+                    related.session_id,
+                    related.id,
+                    related.kind,
+                  )
+                }
+                onSkipped={taskQuery.retry}
+              />
+            </div>
+          )}
+          {task && summaryOrigin && (
+            <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+              {[
+                {
+                  id: summaryOrigin.source_task_id,
+                  label: t('contextSummary.sourceTask'),
+                },
+                {
+                  id: summaryOrigin.target_task_id,
+                  label: t('contextSummary.targetTask'),
+                },
+              ].map(({ id, label }) => (
+                <RelatedTaskButton
+                  key={id}
+                  id={id}
+                  label={label}
+                  offline={offline}
+                  missing={t('handoff.unavailable')}
+                  onOpen={(related) =>
+                    onOpenRelated(
+                      task,
+                      related.session_id,
+                      related.id,
+                      related.kind,
+                    )
+                  }
+                />
+              ))}
             </div>
           )}
         </header>
@@ -385,7 +554,15 @@ export function TaskSessionDetail({
                 (loading && !value) ||
                 (!!selectedId && taskQuery.loading && !task)
               }
-              error={missingRelated ? t('handoff.unavailable') : readError}
+              error={
+                missingRelated
+                  ? t(
+                      kind === 'context_summary'
+                        ? 'contextSummary.missing'
+                        : 'handoff.unavailable',
+                    )
+                  : readError
+              }
               label={t(error || !value ? 'session.label' : 'session.turnLabel')}
               onRetry={error ? retry : taskQuery.retry}
             />

@@ -17,7 +17,7 @@ Pivor is not another AI chat window. It is a local-first dispatcher for coding A
 
 - **Unified MCP Entry Point** supports stdio and Streamable HTTP, compact responses, and structured `output_schema` validation. It provides 12 tools and 3 collaboration prompt templates.
 - **Named Agent Presets** save model, reasoning effort, permission, worktree preferences, and role instructions for an installed CLI. Delegate by name or role from your primary client to apply the preset.
-- **Cross-Agent Handoff** sends a completed turn to a named Agent or CLI for independent review or further work in the same workspace or worktree. It starts read-only, preserves provenance, and can share the prior prompt, output, or changed paths.
+- **Cross-Agent Handoff** sends a completed turn to a named Agent or CLI for independent review or further work in the same workspace or worktree. It starts read-only and can share the source turn, source session, or authorized upstream history, with optional execution steps and Git change statistics.
 - **Detached Rust Background Service**: Closing the desktop window or disconnecting a client does not interrupt running tasks. Includes concurrent scheduling, same-directory write protection, inactivity warnings and automatic stops, paginated output reading, and orphaned process cleanup.
 - **Native Session Resume & Cross-Chat Search** continues conversations using each CLI's native session ID. Search past sessions by directory, CLI, named Agent, or keyword even after switching chats.
 - **Git Worktree Isolation & Human Approval**: Automatically or manually isolate write tasks in a dedicated Git worktree and `pivor/*` branch with desktop diff inspection and cleanup. Optional per-CLI approval lets you review edit operations in your conversation or the desktop app.
@@ -122,6 +122,12 @@ CLIs with a read-only mode use it by default. To allow file edits, select the ta
 - `Ask Claude Code to review the changes in the Codex worktree in read-only mode. Leave out the Codex answer.`
 
 ---
+
+## Handoff context
+
+`task_handoff` defaults to `history_scope: turn`. Use `session` or `chain` with at least one of `include_prompt`, `include_output`, and `include_steps`. Upstream history is limited by the permissions of every prior handoff. Use `include_diff_stats: true` with `include_changes: true` in the source workspace to collect relative paths and line counts when execution starts.
+
+**Agents → Built-in Agents → Context summary** is off by default. When enabled, eligible history selected for sharing is sent to your chosen executor for compression. A failed or cancelled summary automatically falls back to the original handoff context. Task History shows the summary status and the linked system task. While the target is waiting, select **Skip summary and proceed** to use the original context.
 
 ## MCP Tools & CLI
 

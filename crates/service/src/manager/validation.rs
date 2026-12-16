@@ -30,12 +30,7 @@ pub(super) fn check(
     if stop_reason.is_some() || !output.completed {
         return OutputValidation::Missing;
     }
-    let Some(answer) = output
-        .final_answer
-        .as_ref()
-        .map(|range| &output.answer[range.clone()])
-        .filter(|answer| !answer.trim().is_empty())
-    else {
+    let Some(answer) = final_text(output).filter(|answer| !answer.trim().is_empty()) else {
         return OutputValidation::Missing;
     };
     let Ok(value) = serde_json::from_str::<Value>(answer) else {
@@ -51,6 +46,30 @@ pub(super) fn check(
             reason: error.kind().keyword().into(),
         },
     }
+}
+
+pub(super) fn final_text(output: &ParsedOutput) -> Option<&str> {
+    output
+        .final_answer
+        .as_ref()
+        .and_then(|range| output.answer.get(range.clone()))
+}
+
+pub(super) fn summary_output(output: &ParsedOutput, validation: &mut OutputValidation) -> String {
+    let answer = final_text(output).unwrap_or_default();
+    if answer.len() > super::handoff::summary::MAX_SUMMARY_OUTPUT_BYTES {
+        *validation = OutputValidation::Truncated;
+    }
+    if *validation == OutputValidation::Valid {
+        if let Some(output) = super::handoff::summary::normalize_output(answer) {
+            return output;
+        }
+        *validation = OutputValidation::Invalid {
+            path: String::new(),
+            reason: "invalid_context_summary".into(),
+        };
+    }
+    String::new()
 }
 
 fn short_path(path: &str) -> String {

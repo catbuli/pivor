@@ -17,7 +17,7 @@ Pivor 不是又一个 AI 聊天窗口，而是一个纯本地运行的 Agent CLI
 
 - **统一 MCP 入口**支持 stdio 与 Streamable HTTP、精简返回模式和结构化 `output_schema` 校验，提供 12 个工具和 3 个协作 Prompt 模板。
 - **具名 Agent 预设**可为已安装的 CLI 保存常用模型、推理强度、权限、Worktree 偏好和角色指令。在原客户端按名称或角色委派即可应用预设。
-- **跨 Agent 交接**可将已完成回合交给指定 Agent 或 CLI，在同一工作区或 Worktree 中独立复核或继续执行。交接默认只读，保留来源链路，按需附带指令、输出或变更清单。
+- **跨 Agent 交接**可将已完成回合交给指定 Agent 或 CLI，在同一工作区或 Worktree 中独立复核或继续执行。交接默认只读，按需共享当前回合、来源会话或获授权的多跳历史，可附带关键步骤和 Git 变更统计。
 - **独立 Rust 后台**：关闭桌面窗口或断开客户端连接不中断运行中的任务；支持多任务并发、同目录写冲突保护、无响应提醒与自动终止、大输出分页读取及异常进程回收。
 - **原生会话续接与跨聊天检索**基于各 CLI 原生会话 ID 续接上下文，换了主聊天也能按目录、CLI、具名 Agent 或关键词找回历史会话。
 - **Git Worktree 隔离与人工审批**：可为写任务自动或按需创建独立 Worktree 与 `pivor/*` 分支，在桌面端查看差异、复制合并命令与清理；支持按 CLI 开启写操作人工审批，在原会话或桌面端逐次确认。
@@ -124,6 +124,12 @@ pivor connect --client codex      # 为指定客户端安装（codex / antigravi
 - `让 Claude Code 在刚才 Codex 的 Worktree 里只读复核改动，别转发 Codex 的回答`
 
 ---
+
+## 交接上下文
+
+`task_handoff` 默认使用 `history_scope: turn`。选用 `session` 或 `chain` 时，至少开启 `include_prompt`、`include_output`、`include_steps` 中的一项，并且多跳历史受每次上游交接授权的约束。`include_diff_stats: true` 需配合来源工作区和 `include_changes: true`，出队时采集相对路径和行数。
+
+桌面「Agent → 系统内置 Agent → 上下文整理」默认关闭。启用后，符合条件的已授权历史会发送给所选执行端压缩。整理失败或取消时，目标任务自动使用原始交接上下文。任务记录可查看整理状态和关联的系统任务，也可在等待期间选择「跳过整理，立即执行」。
 
 ## MCP 工具与常用 CLI
 

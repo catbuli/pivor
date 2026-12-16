@@ -113,7 +113,11 @@ fn read_summary(mut git: Git<'_>, worktree: bool) -> io::Result<TaskDiffSummary>
         let stats: HashMap<_, _> = fields(&stats).filter_map(parse_numstat).collect();
         let mut entries = fields(&statuses);
         while let Some((status, path)) = entries.next().zip(entries.next()) {
-            let (additions, deletions) = stats.get(path).copied().unwrap_or_default();
+            let (additions, deletions) = stats
+                .get(path)
+                .copied()
+                .and_then(Numstat::lines)
+                .unwrap_or_default();
             files.push(diff_file(path, status, additions, deletions));
         }
         append_output(
@@ -134,7 +138,7 @@ fn read_summary(mut git: Git<'_>, worktree: bool) -> io::Result<TaskDiffSummary>
                 .args(["--no-index", "--numstat", "--", "/dev/null"])
                 .arg(&name);
             let stats = output(&mut args, true)?;
-            if let Some((_, lines)) = parse_numstat(&stats) {
+            if let Some(lines) = parse_numstat(&stats).and_then(|(_, stats)| stats.lines()) {
                 counts = lines;
             }
             append_output(
@@ -173,12 +177,37 @@ impl Git<'_> {
     }
 }
 
-fn parse_numstat(line: &[u8]) -> Option<(&[u8], (u32, u32))> {
+#[derive(Clone, Copy)]
+pub(crate) enum Numstat {
+    Text { additions: u32, deletions: u32 },
+    Binary,
+}
+
+impl Numstat {
+    fn lines(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Text {
+                additions,
+                deletions,
+            } => Some((additions, deletions)),
+            Self::Binary => None,
+        }
+    }
+}
+
+pub(crate) fn parse_numstat(line: &[u8]) -> Option<(&[u8], Numstat)> {
     let mut columns = line.splitn(3, |byte| *byte == b'\t');
     let count = |value| std::str::from_utf8(value).ok()?.parse::<u32>().ok();
-    let additions = count(columns.next()?).unwrap_or_default();
-    let deletions = count(columns.next()?).unwrap_or_default();
-    Some((columns.next()?, (additions, deletions)))
+    let additions = columns.next()?;
+    let deletions = columns.next()?;
+    let stats = match (additions, deletions) {
+        (b"-", b"-") => Numstat::Binary,
+        _ => Numstat::Text {
+            additions: count(additions)?,
+            deletions: count(deletions)?,
+        },
+    };
+    Some((columns.next()?, stats))
 }
 
 fn diff_file(path: &[u8], status: &[u8], additions: u32, deletions: u32) -> TaskDiffFile {

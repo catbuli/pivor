@@ -1,6 +1,6 @@
 use super::*;
 
-fn review(source: &TaskRecord) -> HandoffTaskRequest {
+pub(super) fn review(source: &TaskRecord) -> HandoffTaskRequest {
     serde_json::from_value(json!({
         "source_task_id": source.id,
         "cli_id": "claude",
@@ -9,7 +9,7 @@ fn review(source: &TaskRecord) -> HandoffTaskRequest {
     .unwrap()
 }
 
-async fn start(harness: &Harness, prompt: &str) -> TaskRecord {
+pub(super) async fn start(harness: &Harness, prompt: &str) -> TaskRecord {
     let task = harness
         .client
         .start(&harness.request(prompt))
@@ -18,14 +18,14 @@ async fn start(harness: &Harness, prompt: &str) -> TaskRecord {
     harness.finished(&task.id).await
 }
 
-async fn handoff(harness: &Harness, request: &HandoffTaskRequest) -> TaskRecord {
+pub(super) async fn handoff(harness: &Harness, request: &HandoffTaskRequest) -> TaskRecord {
     let task = harness.client.handoff(request).await.unwrap();
     let task = harness.finished(&task.id).await;
     assert_eq!(task.state, TaskState::Succeeded, "{:?}", task.error);
     task
 }
 
-async fn rejected(client: &ServiceClient, request: &HandoffTaskRequest, code: &str) {
+pub(super) async fn rejected(client: &ServiceClient, request: &HandoffTaskRequest, code: &str) {
     assert_eq!(client.handoff(request).await.unwrap_err().code, code);
 }
 

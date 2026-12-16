@@ -4,7 +4,7 @@ use pivor_core::{CleanupWorktreeRequest, TaskRecord};
 use super::*;
 use crate::{manager::TaskManager, service_log::ServiceLog, storage::Store};
 use pivor_core::{
-    CleanupHistoryRequest, GetSessionRequest, PreviewHistoryCleanupRequest, TaskState,
+    CleanupHistoryRequest, GetSessionRequest, PreviewHistoryCleanupRequest, TaskKind, TaskState,
 };
 use std::process::Stdio;
 use std::sync::Arc;
@@ -271,11 +271,14 @@ async fn dirty_cleanup_requires_force_and_preserves_history() {
     assert!(!cleaned.exists);
     assert_eq!(cleaned.ahead_commits, Some(0));
     let session = manager
-        .session(GetSessionRequest {
-            session_id: SESSION_ID.into(),
-            cursor: None,
-            limit: None,
-        })
+        .session(
+            GetSessionRequest {
+                session_id: SESSION_ID.into(),
+                cursor: None,
+                limit: None,
+            },
+            TaskKind::Standard,
+        )
         .await
         .unwrap();
     assert_eq!(session.tasks.len(), 1);

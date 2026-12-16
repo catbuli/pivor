@@ -19,6 +19,7 @@ const badgeAnchors = {
   dispatch: { fraction: 0.3, offset: 22 },
   resume: { fraction: 0.53, offset: -20 },
   handoff: { fraction: 0.68, offset: 16 },
+  context_summary: { fraction: 0.53, offset: 18 },
 } satisfies Record<RunRelation, { fraction: number; offset: number }>
 
 function clampRect(box: Rect, width: number, height: number): Rect {

@@ -4,6 +4,64 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    #[default]
+    Standard,
+    ContextSummary,
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::ContextSummary => "context_summary",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextSummaryStatus {
+    Pending,
+    Summarized,
+    Fallback,
+    Skipped,
+    Aborted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextSummaryReason {
+    Disabled,
+    Unconfigured,
+    BelowThreshold,
+    UnsupportedCapability,
+    CapacityUnavailable,
+    Unavailable,
+    ExecutionFailed,
+    InvalidOutput,
+    InsufficientReduction,
+    Timeout,
+    Cancelled,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ContextSummaryOrigin {
+    pub source_task_id: String,
+    pub target_task_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueWaitReason {
+    Capacity,
+    DirectoryConflict,
+    ContextSummary,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
@@ -37,9 +95,17 @@ pub enum TaskStreamNotice {
 pub struct TaskStreamEvent {
     pub task_id: String,
     pub session_id: String,
+    #[serde(default)]
+    pub kind: TaskKind,
     pub state: TaskState,
     pub updated_at: String,
     pub sequence: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_status: Option<ContextSummaryStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queue_wait_reason: Option<QueueWaitReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notice: Option<TaskStreamNotice>,
@@ -88,6 +154,7 @@ pub struct CleanupWorktreeRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
 pub struct StartTaskRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -127,6 +194,15 @@ pub enum HandoffWorkspace {
     Original,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffHistoryScope {
+    #[default]
+    Turn,
+    Session,
+    Chain,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffTaskRequest {
@@ -146,6 +222,15 @@ pub struct HandoffTaskRequest {
     pub include_output: Option<bool>,
     #[ts(optional)]
     pub include_changes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub history_scope: Option<HandoffHistoryScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub include_steps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub include_diff_stats: Option<bool>,
     #[ts(optional)]
     pub files: Option<Vec<String>>,
     #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
@@ -182,9 +267,24 @@ pub struct TaskHandoff {
     pub include_prompt: bool,
     pub include_output: bool,
     pub include_changes: bool,
+    #[serde(default)]
+    pub history_scope: HandoffHistoryScope,
+    #[serde(default)]
+    pub include_steps: bool,
+    #[serde(default)]
+    pub include_diff_stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub worktree_owner_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_status: Option<ContextSummaryStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_reason: Option<ContextSummaryReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -365,8 +465,19 @@ pub enum OutputValidation {
     Truncated,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct AnswerSpan {
+    pub start: u32,
+    pub end: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TaskRecord {
+    #[serde(default)]
+    pub kind: TaskKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_origin: Option<ContextSummaryOrigin>,
     #[serde(default)]
     pub interactive_approval: bool,
     #[serde(default)]
@@ -429,8 +540,14 @@ pub struct TaskRecord {
     pub last_activity_at: Option<String>,
     #[serde(default)]
     pub queue_position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queue_wait_reason: Option<QueueWaitReason>,
     pub provider_session_id: Option<String>,
     pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub answer_span: Option<AnswerSpan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub validation: Option<OutputValidation>,
@@ -552,6 +669,9 @@ mod tests {
             "events": []
         });
         let mut record: TaskRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(record.kind, TaskKind::Standard);
+        assert_eq!(record.summary_origin, None);
+        assert_eq!(record.queue_wait_reason, None);
         assert_eq!(record.resolved_model, None);
         assert_eq!(record.resolved_reasoning_effort, None);
         let serialized = serde_json::to_value(&record).unwrap();
@@ -567,6 +687,60 @@ mod tests {
         assert_eq!(record.reasoning_effort.as_deref(), Some("low"));
         assert_eq!(record.resolved_model.as_deref(), Some("actual"));
         assert_eq!(record.resolved_reasoning_effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn legacy_handoffs_omit_summary_fields_until_assigned() {
+        let mut handoff: TaskHandoff = serde_json::from_value(json!({
+            "source_task_id": "source", "source_session_id": "session", "source_cli_id": "codex",
+            "workspace": "source", "include_prompt": true, "include_output": false,
+            "include_changes": false
+        }))
+        .unwrap();
+        assert_eq!(handoff.summary_task_id, None);
+        assert_eq!(handoff.summary_status, None);
+        assert_eq!(handoff.summary_reason, None);
+        let legacy = serde_json::to_value(&handoff).unwrap();
+        for field in ["summary_task_id", "summary_status", "summary_reason"] {
+            assert!(legacy.get(field).is_none());
+        }
+        handoff.summary_task_id = Some("summary".into());
+        handoff.summary_status = Some(ContextSummaryStatus::Fallback);
+        handoff.summary_reason = Some(ContextSummaryReason::InvalidOutput);
+        let stored = serde_json::to_value(&handoff).unwrap();
+        assert_eq!(stored["summary_status"], "fallback");
+        assert_eq!(stored["summary_reason"], "invalid_output");
+        let restored: TaskHandoff = serde_json::from_value(stored).unwrap();
+        assert_eq!(restored.summary_task_id, handoff.summary_task_id);
+        assert_eq!(restored.summary_status, handoff.summary_status);
+        assert_eq!(restored.summary_reason, handoff.summary_reason);
+    }
+
+    #[test]
+    fn answer_span_round_trips_and_legacy_records_omit_it() {
+        let mut record: TaskRecord = serde_json::from_value(json!({
+            "id": "task", "cli_id": "codex", "cwd": "/workspace", "prompt": "run",
+            "state": "succeeded", "created_at": "", "updated_at": "",
+            "output": "检查\n完成", "output_truncated": false, "events": []
+        }))
+        .unwrap();
+        assert_eq!(record.answer_span, None);
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("answer_span")
+                .is_none()
+        );
+        let span = AnswerSpan { start: 7, end: 13 };
+        record.answer_span = Some(span);
+        let stored = serde_json::to_value(record).unwrap();
+        assert_eq!(stored["answer_span"], json!({"start":7,"end":13}));
+        let restored: TaskRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(restored.answer_span, Some(span));
+        assert_eq!(
+            &restored.output[span.start as usize..span.end as usize],
+            "完成"
+        );
     }
 }
 

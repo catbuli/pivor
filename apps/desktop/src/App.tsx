@@ -91,12 +91,15 @@ export function App() {
     taskError: tasks.error,
     retryTasks: tasks.retry,
   }
+  const businessTasks =
+    tasks.value?.filter((task) => task.kind !== 'context_summary') ?? null
   const [cancelling, setCancelling] = useState<string | null>(null)
   const invalidateNavigation = useRef<(() => void) | null>(null)
   const openTaskKey = useRef(0)
   const [openTask, setOpenTask] = useState<{
     sessionId: string
     taskId?: string
+    kind?: TaskTarget['kind']
     alert?: DashboardAlert
     key: number
   } | null>(null)
@@ -254,9 +257,7 @@ export function App() {
   }
   const disabled = saving || !!connectionError
   const activeCount =
-    tasks.value && !tasks.error
-      ? tasks.value.filter(({ state }) => isTaskActive(state)).length
-      : (snapshot?.health.active_tasks ?? 0)
+    businessTasks?.filter(({ state }) => isTaskActive(state)).length ?? 0
   const servicePage = page === 'settings' && settingsTab === 'service'
   const aboutPage = page === 'settings' && settingsTab === 'about'
   const selectedCli = form?.clis.find((cli) => cli.id === cliId)
@@ -304,6 +305,7 @@ export function App() {
         ? {
             sessionId: task.session_id,
             taskId: task.id,
+            kind: task.kind,
             alert: task.alert,
             key: ++openTaskKey.current,
           }
@@ -314,7 +316,8 @@ export function App() {
     () =>
       startTaskUpdates((event) => {
         const notice = event.notice
-        if (notice?.kind !== 'inactivity') return
+        if (notice?.kind !== 'inactivity' || event.kind === 'context_summary')
+          return
         notify({
           tone: 'warning',
           target: cliNames[notice.cli_id],
@@ -580,6 +583,7 @@ export function App() {
                   <DashboardPage
                     snapshot={snapshot}
                     {...activeTaskProps}
+                    tasks={businessTasks}
                     settings={form}
                     connections={connections}
                     detectedIds={detectedIds}
@@ -602,6 +606,12 @@ export function App() {
                     disabled={disabled}
                     onEnvironmentChanged={connections.syncEnvironment}
                     onChangeAgents={setAgents}
+                    onChangeContextSummary={(summary) =>
+                      setForm(
+                        (current) =>
+                          current && { ...current, context_summary: summary },
+                      )
+                    }
                   />
                 ) : selectedCli ? (
                   <CliPage

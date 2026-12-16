@@ -24,8 +24,11 @@ const {
   taskPermission,
   permissionChange,
   permissionSource,
+  summaryStatusLabel,
+  taskProgressLabel,
   worktreeDetail,
 } = await load('../src/lib/task-labels.ts')
+const { eventRefreshDelay } = await load('../src/lib/task-updates.ts')
 const { setLocale, getLocale } = await load('../src/i18n/locale.ts')
 const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
 const { checkExecutable, scanExecutables } = await load(
@@ -93,6 +96,7 @@ const {
   markTaskDeparture,
   reconcileTaskList,
   taskLayer,
+  withSummarySnapshots,
 } = await load('../src/pages/topology/use-topology.ts')
 const { demoEpoch, motionForTask, transitionProgress } = await load(
   '../src/pages/topology/motion.ts',
@@ -717,6 +721,82 @@ const round = (number, fields = {}) => ({
   parent_task_id: null,
   ...fields,
 })
+
+test('context summary state labels and task refreshes distinguish the queued target from the system task', () => {
+  setLocale('en')
+  assert.equal(
+    taskProgressLabel({ state: 'queued', queue_wait_reason: 'context_summary' }),
+    'Summarizing context',
+  )
+  assert.equal(
+    taskProgressLabel({ state: 'queued', handoff: { summary_status: 'pending' } }),
+    'Summarizing context',
+  )
+  assert.equal(summaryStatusLabel('fallback', 'cancelled'), 'Used original context · Summary cancelled')
+  const event = { kind: 'context_summary', task_id: 'summary', state: 'cancelled', sequence: null }
+  assert.equal(eventRefreshDelay({ kind: 'standard' }, event), null)
+  assert.equal(eventRefreshDelay({ kind: 'context_summary' }, event), 200)
+  const target = { ...event, kind: 'standard', task_id: 'target', state: 'queued', summary_status: 'fallback' }
+  assert.equal(eventRefreshDelay({ taskId: 'target' }, target), 200)
+  assert.equal(eventRefreshDelay({ kind: 'standard' }, { ...target, kind: undefined }), 200)
+  assert.equal(eventRefreshDelay({ kind: 'standard' }, { ...target, sequence: 1 }), null)
+})
+
+test('topology retains a linked summary snapshot, renders the bypass, and avoids repeated summary edges on resume', () => {
+  const source = round(1, { cli_id: 'codex', state: 'succeeded', session_id: 'source' })
+  const summary = round(2, {
+    kind: 'context_summary',
+    cli_id: 'claude',
+    state: 'succeeded',
+    session_id: 'summary',
+    summary_origin: { source_task_id: source.id, target_task_id: 'round-3' },
+  })
+  const target = round(3, {
+    cli_id: 'zcode',
+    session_id: 'target',
+    handoff: {
+      source_task_id: source.id,
+      source_session_id: source.session_id,
+      source_cli_id: source.cli_id,
+      summary_task_id: summary.id,
+      summary_status: 'summarized',
+    },
+  })
+  const snapshots = new Map([[summary.id, { task: summary }]])
+  const base = { records: [source, target], motion: new Map(), verifying: new Set() }
+  const layer = withSummarySnapshots(base, snapshots)
+  const graph = topologyGraph(layer.records, null, [])
+  const systemId = 'system:context_summary:claude'
+  assert.equal(graph.participants.get(systemId).kind, 'system')
+  assert.ok(placeParticipants([...graph.participants.values()]).placements.has(systemId))
+  const inbound = graph.routes.get(graph.runs.get(summary.id).routeId)
+  const outbound = graph.routes.get(graph.runs.get(target.id).routeId)
+  assert.deepEqual(
+    [inbound, outbound].map(({ sourceId, targetId, relation }) => [sourceId, targetId, relation]),
+    [
+      ['provider:codex', systemId, 'context_summary'],
+      [systemId, 'provider:zcode', 'context_summary'],
+    ],
+  )
+  const chain = focusedChain(graph, { kind: 'task', id: target.id }, true)
+  assert.ok(chain.routes.has(inbound.id) && chain.routes.has(outbound.id))
+
+  const failed = { ...summary, state: 'cancelled' }
+  const fallback = { ...target, handoff: { ...target.handoff, summary_status: 'fallback' } }
+  const bypass = topologyGraph([source, fallback, failed], null, [])
+  const route = bypass.routes.get(bypass.runs.get(target.id).routeId)
+  assert.deepEqual([route.sourceId, route.targetId, route.relation, route.summaryFlow], ['provider:codex', 'provider:zcode', 'handoff', 'original'])
+  const bypassed = bypass.routes.get(bypass.runs.get(summary.id).routeId)
+  assert.equal(bypassed.summaryFlow, 'bypassed')
+  assert.equal(executionStates(bypass, layer, new Set()).has(systemId), false)
+  assert.ok(focusedChain(bypass, { kind: 'task', id: summary.id }, true).routes.has(route.id))
+
+  const resume = round(4, { ...target, id: 'round-4', parent_task_id: target.id })
+  const continued = withSummarySnapshots({ ...base, records: [resume] }, snapshots)
+  const resumed = topologyGraph(continued.records, null, [])
+  assert.equal(continued.records.length, 1)
+  assert.deepEqual([...resumed.routes.values()].map(({ relation }) => relation), ['resume'])
+})
 const terminalRound = (task, state, at) => {
   const live = reconcileTaskList(emptyObservations(), [task], at - 50, false)
   return confirmTaskResult(
@@ -1305,6 +1385,27 @@ test('the dashboard prioritizes unconfirmed stops and expires failures after 24 
   assert.deepEqual(dashboardAlerts(recent, [], [], now + day), [
     cleanup,
     pending,
+  ])
+})
+
+test('summary tasks neither raise nor suppress business failure alerts', () => {
+  const now = Date.parse('2026-01-02T12:00:00Z')
+  const business = {
+    ...task,
+    kind: 'standard',
+    state: 'failed',
+    updated_at: new Date(now - 1000).toISOString(),
+  }
+  const summary = {
+    ...business,
+    id: 'summary',
+    kind: 'context_summary',
+    stop_unconfirmed: true,
+    updated_at: new Date(now).toISOString(),
+  }
+  assert.deepEqual(dashboardAlerts([summary], [], [], now), [])
+  assert.deepEqual(dashboardAlerts([summary, business], [summary], [], now), [
+    business,
   ])
 })
 

@@ -1,11 +1,74 @@
 use super::TaskManager;
-use pivor_core::{ApiError, CliId, MAX_LOG_BYTES, MAX_OUTPUT_BYTES, TaskQuery, TaskRecord};
-use std::{io::ErrorKind, path::PathBuf};
-use tokio::io::AsyncReadExt;
+use pivor_core::{
+    ApiError, CliId, MAX_LOG_BYTES, MAX_OUTPUT_BYTES, TaskKind, TaskQuery, TaskRecord,
+};
+use std::{io::ErrorKind, ops::Range, path::PathBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+
+const OUTPUT_OMISSION: &str = "\n[… output omitted …]\n";
+
+pub(super) struct HandoffOutput {
+    pub text: String,
+    pub clipped: bool,
+}
+
+fn output_split(limit: usize) -> (usize, usize) {
+    let available = limit.saturating_sub(OUTPUT_OMISSION.len());
+    (available / 4, available - available / 4)
+}
+
+pub(super) fn clip_handoff_output(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    if limit <= OUTPUT_OMISSION.len() {
+        return String::new();
+    }
+    let (head, tail) = output_split(limit);
+    format!(
+        "{}{OUTPUT_OMISSION}{}",
+        &text[..text.floor_char_boundary(head)],
+        &text[text.ceil_char_boundary(text.len() - tail)..]
+    )
+}
+
+async fn output_window(
+    file: &mut tokio::fs::File,
+    range: Range<u64>,
+    trim_start: bool,
+    trim_end: bool,
+) -> Option<String> {
+    file.seek(SeekFrom::Start(range.start)).await.ok()?;
+    let mut bytes = vec![0; (range.end - range.start) as usize];
+    file.read_exact(&mut bytes).await.ok()?;
+    let start = if trim_start {
+        bytes
+            .iter()
+            .take_while(|byte| **byte & 0xc0 == 0x80)
+            .count()
+    } else {
+        0
+    };
+    if start > 3 {
+        return None;
+    }
+    let bytes = &bytes[start..];
+    let end = match std::str::from_utf8(bytes) {
+        Ok(_) => bytes.len(),
+        Err(error) if trim_end && error.error_len().is_none() => error.valid_up_to(),
+        Err(_) => return None,
+    };
+    String::from_utf8(bytes[..end].to_vec()).ok()
+}
 
 impl TaskManager {
-    pub async fn task_view(&self, id: &str, query: TaskQuery) -> Result<TaskRecord, ApiError> {
-        let mut record = self.task(id).await?;
+    pub async fn task_view(
+        &self,
+        id: &str,
+        query: TaskQuery,
+        kind: Option<TaskKind>,
+    ) -> Result<TaskRecord, ApiError> {
+        let mut record = self.task_of_kind(id, kind).await?;
         if record.cli_id == CliId::Zcode
             && record.state.is_terminal()
             && (record.resolved_model.is_none() || record.resolved_reasoning_effort.is_none())
@@ -67,6 +130,54 @@ impl TaskManager {
             .data_dir
             .join("logs")
             .join(format!("{id}.output.txt"))
+    }
+
+    pub(super) async fn read_handoff_output(
+        &self,
+        task: &TaskRecord,
+        limit: usize,
+    ) -> Option<HandoffOutput> {
+        uuid::Uuid::parse_str(&task.id).ok()?;
+        let path = self.output_path(&task.id);
+        if !tokio::fs::symlink_metadata(&path).await.ok()?.is_file() {
+            return None;
+        }
+        let mut file = tokio::fs::File::open(path).await.ok()?;
+        let metadata = file.metadata().await.ok()?;
+        let total = metadata.len();
+        if !metadata.is_file()
+            || total > MAX_LOG_BYTES as u64
+            || task
+                .output_total_bytes
+                .is_some_and(|expected| expected != total)
+            || total <= task.output.len() as u64
+        {
+            return None;
+        }
+        let prefix = task.output.floor_char_boundary(64);
+        if output_window(&mut file, 0..prefix as u64, false, false).await? != task.output[..prefix]
+        {
+            return None;
+        }
+        let (start, end) = task.answer_span.map_or((0, total), |span| {
+            (u64::from(span.start), u64::from(span.end))
+        });
+        if start >= end || end > total {
+            return None;
+        }
+        if end - start <= limit as u64 {
+            return Some(HandoffOutput {
+                text: output_window(&mut file, start..end, false, false).await?,
+                clipped: false,
+            });
+        }
+        let (head, tail) = output_split(limit);
+        let head = output_window(&mut file, start..start + head as u64, false, true).await?;
+        let tail = output_window(&mut file, end - tail as u64..end, true, false).await?;
+        Some(HandoffOutput {
+            text: format!("{head}{OUTPUT_OMISSION}{tail}"),
+            clipped: true,
+        })
     }
 
     async fn read_task_output(&self, id: &str) -> Result<Option<String>, ApiError> {

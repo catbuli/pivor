@@ -148,6 +148,7 @@ async fn stored_output_preserves_long_protocol_lines_and_utf8_page_boundaries() 
                     offset: Some(start),
                     limit: None,
                 },
+                None,
             )
             .await
             .unwrap();
