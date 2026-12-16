@@ -266,7 +266,9 @@ export function TopologyPage({
     approvalContext.current = { demo, freshList, layer, details }
   })
 
+  const demoAvailable = import.meta.env.DEV
   function changeDemo(enabled: boolean) {
+    if (enabled && !demoAvailable) return
     setFocusView({ selection: null })
     setHovered(null)
     setRetainedTask(undefined)
@@ -343,6 +345,7 @@ export function TopologyPage({
         counts={demo || tasks ? counts : null}
         stale={!demo && (!!taskError || offline)}
         demo={demo}
+        demoAvailable={demoAvailable}
         realWaiting={realWaiting}
         filter={selection?.kind === 'filter' ? selection.id : undefined}
         onFilter={(id) => select({ kind: 'filter', id })}

@@ -12,6 +12,7 @@ export function TopologyHud({
   counts,
   stale,
   demo,
+  demoAvailable,
   realWaiting,
   filter,
   onFilter,
@@ -21,6 +22,7 @@ export function TopologyHud({
   counts: ReturnType<typeof taskCounts> | null
   stale: boolean
   demo: boolean
+  demoAvailable: boolean
   realWaiting: number
   filter?: TaskFilter
   onFilter: (filter: TaskFilter) => void
@@ -43,15 +45,17 @@ export function TopologyHud({
               {t('topology.realWaiting', { count: realWaiting })}
             </button>
           )}
-          <Button
-            size="sm"
-            preset={demo ? 'secondary' : 'ghost'}
-            aria-pressed={demo}
-            onClick={() => onDemoChange(!demo)}
-          >
-            <Play strokeWidth={1.75} />
-            {t(demo ? 'topology.returnLive' : 'topology.demo')}
-          </Button>
+          {demoAvailable && (
+            <Button
+              size="sm"
+              preset={demo ? 'secondary' : 'ghost'}
+              aria-pressed={demo}
+              onClick={() => onDemoChange(!demo)}
+            >
+              <Play strokeWidth={1.75} />
+              {t(demo ? 'topology.returnLive' : 'topology.demo')}
+            </Button>
+          )}
           <Button
             size="sm"
             preset="ghost"
