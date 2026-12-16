@@ -6,8 +6,14 @@ import {
   Vector2,
   Vector3,
   MathUtils,
+  type Camera,
 } from 'three'
-import type { Participant, ParticipantId, TopologyRoute } from './types'
+import type {
+  Participant,
+  ParticipantId,
+  RunRelation,
+  TopologyRoute,
+} from './types'
 
 export const cameraDistance = 18
 export const cameraFov = 32
@@ -19,6 +25,12 @@ export const viewDirection = new Vector3(
 )
 const viewUp = new Vector3(0, viewDirection.z, -viewDirection.y)
 const viewSlope = Math.tan(MathUtils.degToRad(cameraFov / 2))
+const fullTurn = Math.PI * 2
+const orbitBrakeMs = 240
+const orbitWaitMs = 600
+const orbitRampMs = 480
+export const presetOrbitPeriod = 36000
+export const presetOrbitStart = MathUtils.degToRad(210)
 
 const callerSlots = [
   [0.15, 0.32, 0.18],
@@ -36,6 +48,97 @@ const providerSlots = {
 } as const
 
 export type NodePlacement = { position: Vector3; radius: number }
+export type PresetOrbit = {
+  members: ParticipantId[]
+}
+export type OrbitMotion = {
+  angle: number
+  speed: number
+  paused?: boolean
+  elapsed?: number
+  initialSpeed?: number
+}
+
+export function orbitAxes(
+  parentRadiusPx: number,
+  parentNameWidth: number,
+  count: number,
+) {
+  const r = Math.max(18, parentRadiusPx)
+  const spacingRadius = 26 / Math.sin(Math.PI / Math.max(2, count))
+  const b0 = Math.ceil(Math.max(56, 0.78 * r + 46, spacingRadius))
+  const a0 = Math.ceil(Math.max(72, 1.2 * b0))
+  const scale = Math.max(
+    1,
+    Math.hypot((r + 22) / a0, (0.68 * r + 22) / b0),
+    Math.hypot((parentNameWidth / 2 + 22) / a0, (0.78 * r + 45) / b0),
+  )
+  return { a: Math.ceil(a0 * scale), b: Math.ceil(b0 * scale) }
+}
+
+export function orbitPoint(
+  center: ScreenCoordinate,
+  axes: ReturnType<typeof orbitAxes>,
+  angle: number,
+  planeY: number,
+  camera: Camera,
+  width: number,
+  height: number,
+  ray: Raycaster,
+  point: Vector3,
+) {
+  const x = center.x + Math.cos(angle) * axes.a
+  const y = center.y + Math.sin(angle) * axes.b
+  ray.setFromCamera(
+    new Vector2((2 * x) / width - 1, 1 - (2 * y) / height),
+    camera,
+  )
+  return ray.ray.at((planeY - ray.ray.origin.y) / ray.ray.direction.y, point)
+}
+
+export function advanceOrbit(
+  motion: OrbitMotion,
+  elapsed: number,
+  paused: boolean,
+): boolean {
+  if (!paused && motion.paused && motion.speed > 0) {
+    const remaining = orbitBrakeMs - (motion.elapsed ?? 0)
+    if (elapsed <= remaining) paused = true
+    else {
+      advanceOrbit(motion, remaining, true)
+      elapsed -= remaining
+    }
+  }
+  if (motion.paused !== paused) {
+    motion.paused = paused
+    motion.initialSpeed = motion.speed
+    motion.elapsed = 0
+  }
+  const from = motion.elapsed ?? 0
+  const to = from + elapsed
+  const initial = motion.initialSpeed ?? motion.speed
+  const target = paused ? 0 : 1
+  const delay = paused || initial === 1 ? 0 : orbitWaitMs
+  const duration = paused ? orbitBrakeMs : orbitRampMs
+  const phase = (time: number) =>
+    MathUtils.clamp((time - delay) / duration, 0, 1)
+  const integral = (time: number) => {
+    const t = phase(time)
+    return (
+      initial * time +
+      (target - initial) *
+        (duration * (t ** 3 - 0.5 * t ** 4) +
+          Math.max(0, time - delay - duration))
+    )
+  }
+  const t = phase(to)
+  motion.speed = MathUtils.lerp(initial, target, t * t * (3 - 2 * t))
+  motion.elapsed = Math.min(to, delay + duration)
+  const distance = integral(to) - integral(from)
+  motion.angle =
+    (motion.angle + (fullTurn * distance) / presetOrbitPeriod) % fullTurn
+  return distance > 0 || (!paused && motion.speed < 1)
+}
 
 export function placeParticipants(participants: Participant[]) {
   const width = 1000
@@ -51,7 +154,9 @@ export function placeParticipants(participants: Participant[]) {
     const { id, kind, cliId } = participant
     const slot =
       kind === 'caller'
-        ? callerSlots[callers.indexOf(participant)]
+        ? callers.length > 4
+          ? [0.13, callers.indexOf(participant) / (callers.length - 1), 0.16]
+          : callerSlots[callers.indexOf(participant)]
         : kind === 'provider' && cliId
           ? providerSlots[cliId]
           : undefined
@@ -74,44 +179,25 @@ export function placeParticipants(participants: Participant[]) {
       radius: (diameter * depth * viewSlope) / height,
     })
   }
-  const presets = participants
-    .filter(({ parentId }) => !!parentId)
-    .sort((a, b) => a.id.localeCompare(b.id))
-  for (const { id, parentId } of presets) {
-    const parent = parentId && slots.get(parentId)
-    if (parent) slots.set(id, placePreset(parent, slots))
+  const groups = new Map<ParticipantId, ParticipantId[]>()
+  for (const { id, parentId } of participants) {
+    if (!parentId || !slots.has(parentId)) continue
+    const group = groups.get(parentId) ?? []
+    group.push(id)
+    groups.set(parentId, group)
   }
-  return slots
-}
-
-function placePreset(
-  parent: NodePlacement,
-  occupied: ReadonlyMap<ParticipantId, NodePlacement>,
-): NodePlacement {
-  const radius = parent.radius * 0.7
-  const direction = Math.atan2(parent.position.z, parent.position.x - 1.5)
-  const spacing = radius * 2.65
-  const position = new Vector3()
-  for (let orbit = (parent.radius + radius) * 1.5; ; orbit += spacing) {
-    const step = 2 * Math.asin(spacing / (2 * orbit))
-    const count = Math.floor(1.45 / step)
-    for (let index = 0; index <= count * 2; index++) {
-      const offset = Math.ceil(index / 2) * (index % 2 ? 1 : -1)
-      const angle = direction + offset * step
-      position
-        .copy(parent.position)
-        .add(new Vector3(Math.cos(angle) * orbit, 0, Math.sin(angle) * orbit))
-      const clear = [...occupied.values()].every(
-        (node) =>
-          Math.hypot(
-            position.x - node.position.x,
-            (position.z - node.position.z) * 0.8,
-          ) >=
-          (radius + node.radius) * 1.15,
-      )
-      if (clear) return { position, radius }
-    }
+  const orbits = new Map<ParticipantId, PresetOrbit>()
+  for (const [parentId, members] of groups) {
+    const parent = slots.get(parentId)
+    if (!parent) continue
+    orbits.set(parentId, { members: members.sort() })
+    for (const id of members)
+      slots.set(id, {
+        position: parent.position.clone(),
+        radius: parent.radius * 0.2,
+      })
   }
+  return { placements: slots, orbits }
 }
 
 export function fitParticipants(
@@ -119,6 +205,7 @@ export function fitParticipants(
   width: number,
   height: number,
   bottomInset = 0,
+  margins: ReadonlyMap<NodePlacement, { x: number; y: number }> = new Map(),
 ) {
   const nodes = [...placements]
   const bounds = new Box3().setFromPoints(nodes.map(({ position }) => position))
@@ -128,12 +215,21 @@ export function fitParticipants(
   const visibleHeight = Math.max(1, height - bottomInset)
   const horizontalPadding = Math.min(76, width * 0.22)
   const verticalPadding = Math.min(58, visibleHeight * 0.24)
-  const horizontalSlope = (viewSlope * (width - horizontalPadding * 2)) / height
-  const verticalSlope =
-    (viewSlope * (visibleHeight - verticalPadding * 2)) / height
   const corner = new Vector3()
   let distance = 3
-  for (const { position, radius } of nodes) {
+  for (const node of nodes) {
+    const { position, radius } = node
+    const margin = margins.get(node)
+    const horizontalSpace = Math.max(
+      width * 0.14,
+      width / 2 - (margin?.x ?? horizontalPadding),
+    )
+    const verticalSpace = Math.max(
+      visibleHeight * 0.2,
+      visibleHeight / 2 - (margin?.y ?? verticalPadding),
+    )
+    const horizontalSlope = (2 * viewSlope * horizontalSpace) / height
+    const verticalSlope = (2 * viewSlope * verticalSpace) / height
     const footprint = radius * 1.24
     const depth = corner.copy(position).sub(center).dot(viewDirection)
     distance = Math.max(distance, depth + (radius * height) / (112 * viewSlope))
@@ -156,57 +252,164 @@ export function fitParticipants(
   return { center, distance }
 }
 
+export function inspectorPanTarget(
+  camera: PerspectiveCamera,
+  viewport: { width: number; height: number },
+  inspector: { left: number; top: number; bottom: number },
+  anchors: readonly {
+    position: Vector3
+    depthPosition?: Vector3
+    halfWidth: number
+    halfHeight: number
+  }[],
+  target: Vector3,
+  center: Vector3,
+  radius: number,
+) {
+  const { width, height } = viewport
+  const safeRight = inspector.left - 24
+  if (safeRight <= 0) return
+  let distance = 0
+  const projected = new Vector3()
+  for (const { position, depthPosition, halfWidth, halfHeight } of anchors) {
+    if (halfWidth * 2 > safeRight) continue
+    projected.copy(position).project(camera)
+    const x = ((projected.x + 1) * width) / 2
+    const y = ((1 - projected.y) * height) / 2
+    if (y + halfHeight <= inspector.top || y - halfHeight >= inspector.bottom)
+      continue
+    const depth = -projected
+      .copy(depthPosition ?? position)
+      .applyMatrix4(camera.matrixWorldInverse).z
+    if (depth <= 0) continue
+    const overlap = x + halfWidth - safeRight
+    distance = Math.max(
+      distance,
+      (2 * overlap * depth) / (width * camera.projectionMatrix.elements[0]),
+    )
+  }
+  if (distance <= 0) return
+  const right = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
+  const offset = target.clone().sub(center)
+  const along = offset.dot(right)
+  const remaining =
+    Math.sqrt(Math.max(0, radius ** 2 - (offset.lengthSq() - along ** 2))) -
+    along
+  const step = Math.min(remaining, distance)
+  if (step > 1e-6) return target.clone().addScaledVector(right, step)
+}
+
 export function routeCurve(
   route: TopologyRoute,
   source: NodePlacement,
   target: NodePlacement,
+  curve = new CubicBezierCurve3(),
 ) {
   const from = source.position
   const to = target.position
-  const a = source.radius
-  const b = target.radius
-  if (route.sourceId === route.targetId) {
-    return new CubicBezierCurve3(
-      from.clone().add(new Vector3(a * 0.87, a * 0.18, -a * 0.42)),
-      from.clone().add(new Vector3(a * 3.1, a * 0.9, -a * 1.7)),
-      from.clone().add(new Vector3(a * 3, a * 0.65, a * 2.1)),
-      from.clone().add(new Vector3(a * 0.91, a * 0.18, a * 0.37)),
-    )
-  }
-  const direction = to.clone().sub(from).setY(0).normalize()
-  const launch = route.sourceId.startsWith('caller:')
-    ? new Vector3(1, 0, 0)
-    : direction
-  const start = from
-    .clone()
-    .addScaledVector(launch, a)
-    .add(new Vector3(0, a * 0.18, 0))
-  const end = to
-    .clone()
-    .addScaledVector(direction, -b)
-    .add(new Vector3(0, b * 0.18, 0))
+  const { v0, v1, v2, v3 } = curve
+  v0.copy(from).addScaledVector(new Vector3(0, 1, 0), source.radius * 0.18)
+  v3.copy(to).addScaledVector(new Vector3(0, 1, 0), target.radius * 0.18)
+  const { x, z } = v2.copy(to).sub(from).setY(0).normalize()
   const length = from.distanceTo(to)
   const handoff = route.relation === 'handoff'
-  const lift = new Vector3(
-    0,
-    Math.min(handoff ? 2.15 : 0.9, length * (handoff ? 0.43 : 0.2)),
-    0,
+  const lift = Math.min(handoff ? 2.15 : 0.9, length * (handoff ? 0.43 : 0.2))
+  const bend = handoff ? 0.48 : 0.22
+  v1.set(x * length * 0.28 - z * bend, lift, z * length * 0.28 + x * bend).add(
+    v0,
   )
-  const bend = new Vector3(-direction.z, 0, direction.x).multiplyScalar(
-    handoff ? 0.48 : 0.22,
-  )
-  return new CubicBezierCurve3(
-    start,
-    start
-      .clone()
-      .addScaledVector(launch, length * 0.28)
-      .add(bend)
-      .add(lift),
-    end
-      .clone()
-      .addScaledVector(direction, -length * 0.27)
-      .add(bend)
-      .add(lift),
-    end,
-  )
+  v2.set(
+    -x * length * 0.27 - z * bend,
+    lift,
+    -z * length * 0.27 + x * bend,
+  ).add(v3)
+  return curve
+}
+
+export type ScreenCoordinate = { x: number; y: number }
+export type ScreenOutline = (point: ScreenCoordinate) => number
+
+export function agentOutline(center: ScreenCoordinate): ScreenOutline {
+  return (point) => {
+    const x = Math.abs(point.x - center.x) - 6.5
+    const y = Math.abs(point.y - center.y) - 6.5
+    return (
+      Math.hypot(Math.max(0, x), Math.max(0, y)) +
+      Math.min(0, Math.max(x, y)) -
+      3
+    )
+  }
+}
+
+function cross(a: ScreenCoordinate, b: ScreenCoordinate, c: ScreenCoordinate) {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+export function projectedOutline(points: ScreenCoordinate[]): ScreenOutline {
+  const sorted = points.sort((a, b) => a.x - b.x || a.y - b.y)
+  const chain = (ordered: ScreenCoordinate[]) => {
+    const result: ScreenCoordinate[] = []
+    for (const point of ordered) {
+      while (
+        result.length >= 2 &&
+        cross(result.at(-2)!, result.at(-1)!, point) <= 0
+      )
+        result.pop()
+      result.push(point)
+    }
+    return result.slice(0, -1)
+  }
+  const vertices = [...chain(sorted), ...chain(sorted.reverse())]
+  const segments = vertices.flatMap((from, index) => {
+    const to = vertices[(index + 1) % vertices.length]
+    const length = Math.hypot(to.x - from.x, to.y - from.y)
+    return length ? [{ from, to, length }] : []
+  })
+  return (point) => {
+    let distance = -Infinity
+    for (const { from, to, length } of segments)
+      distance = Math.max(distance, -cross(from, to, point) / length)
+    return distance
+  }
+}
+
+export function laneOffset(
+  relation: RunRelation,
+  relations: ReadonlySet<RunRelation>,
+) {
+  const order: RunRelation[] = ['dispatch', 'resume', 'handoff']
+  const lanes = order.filter((item) => relations.has(item))
+  return (lanes.indexOf(relation) - (lanes.length - 1) / 2) * 16
+}
+
+export function pathOffset(t: number, pixels: number) {
+  return 4 * t * (1 - t) * pixels
+}
+
+export function routeDetourWeight(parentY: number, agentY: number) {
+  return MathUtils.smoothstep(parentY - agentY, -16, 16)
+}
+
+export function clipPath(
+  count: number,
+  sample: (t: number) => ScreenCoordinate,
+  start: ScreenOutline,
+  end: ScreenOutline,
+) {
+  const edge = (outline: ScreenOutline, direction: number, origin: number) => {
+    if (outline(sample(origin)) >= 0) return origin
+    for (let index = 1; index <= count; index++) {
+      let outer = origin + (direction * index) / count
+      if (outline(sample(outer)) < 0) continue
+      let inner = origin + (direction * (index - 1)) / count
+      for (let iteration = 0; iteration < 16; iteration++) {
+        const mid = (inner + outer) / 2
+        if (outline(sample(mid)) < 0) inner = mid
+        else outer = mid
+      }
+      return outer
+    }
+    return origin + direction
+  }
+  return { from: edge(start, 1, 0), to: edge(end, -1, 1) }
 }

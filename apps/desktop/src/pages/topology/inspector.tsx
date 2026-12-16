@@ -1,12 +1,5 @@
-import { useLayoutEffect, useRef } from 'react'
-import {
-  ArrowRight,
-  ArrowUpRight,
-  Bot,
-  Network,
-  Terminal,
-  X,
-} from 'lucide-react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { ArrowRight, ArrowUpRight, Network, Terminal, X } from 'lucide-react'
 import type { CliId, TaskApproval, TaskRecord } from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { translate, useI18n } from '@/i18n'
@@ -30,6 +23,8 @@ import {
   runRoute,
   taskTitle,
 } from './model'
+import { PresetIcon } from './preset-icon'
+import type { useTopologyTurn } from './use-topology'
 import type {
   Participant,
   TaskLayer,
@@ -45,7 +40,7 @@ export function participantName(participant?: Participant) {
 }
 
 export function ParticipantLogo({ participant }: { participant: Participant }) {
-  if (participant.kind === 'preset') return <Bot aria-hidden="true" />
+  if (participant.kind === 'preset') return <PresetIcon />
   if (participant.cliId) return <CliLogo cli={participant.cliId} />
   const Icon = participant.kind === 'caller' ? Network : Terminal
   return <Icon aria-hidden="true" />
@@ -129,10 +124,12 @@ export function RunRows({
   records,
   layer,
   select,
+  hover,
 }: {
   records: TaskRecord[]
   layer: TaskLayer
   select: (selection: TopologySelection) => void
+  hover: (selection: TopologySelection) => void
 }) {
   const { t } = useI18n()
   if (!records.length)
@@ -144,6 +141,8 @@ export function RunRows({
           <button
             type="button"
             onClick={() => select({ kind: 'task', id: task.id })}
+            onPointerEnter={() => hover({ kind: 'task', id: task.id })}
+            onPointerLeave={() => hover(null)}
           >
             <CliLogo cli={task.cli_id} />
             <span>
@@ -162,7 +161,44 @@ export function RunRows({
   )
 }
 
+export function runEndpoints(task: TaskRecord, graph: TopologyGraph) {
+  const route =
+    graph.routes.get(graph.runs.get(task.id)?.routeId ?? '') ??
+    runRoute(task).route
+  const handoff = task.handoff
+  const origin = graph.participants.get(route.sourceId)
+  const handoffSource =
+    handoff &&
+    taskIdentityLabel(
+      handoff.source_cli_id,
+      handoff.source_agent_name || handoff.source_agent_id,
+    )
+  const source = route.sourceId.startsWith('caller:')
+    ? participantName(origin ?? callerParticipant(task.caller))
+    : origin?.cliId
+      ? taskIdentityLabel(
+          origin.cliId,
+          origin.kind === 'preset' ? origin.name : undefined,
+        )
+      : (handoffSource ?? participantName(origin))
+  const participant = graph.participants.get(route.targetId)
+  const agentName = route.targetId.startsWith('preset:')
+    ? participant?.name || task.agent_name || task.agent_id
+    : undefined
+  return {
+    route,
+    source,
+    target: taskIdentityLabel(task.cli_id, agentName),
+    handoffSource,
+  }
+}
+
+type SessionTurn = Partial<ReturnType<typeof useTopologyTurn>>
+
 export function TaskInspection({
+  graph,
+  sessionTurn,
+  onPreviousRound,
   task,
   verifying,
   error,
@@ -172,6 +208,9 @@ export function TaskInspection({
   onRetry,
   onApproval,
 }: {
+  graph: TopologyGraph
+  sessionTurn: SessionTurn
+  onPreviousRound: (task: TaskRecord) => void
   task: TaskRecord
   verifying: boolean
   error?: string
@@ -183,39 +222,56 @@ export function TaskInspection({
 }) {
   const { t } = useI18n()
   const { timeline } = taskTimeline(task.events ?? [], task.cli_id)
-  const { route } = runRoute(task)
-  const caller = participantName(callerParticipant(task.caller))
+  const { route, source, target, handoffSource } = runEndpoints(task, graph)
   const fallbackNotice = agentFallbackNotice(task.agent_fallback_reason)
-  const identity = taskIdentityLabel(
-    task.cli_id,
-    fallbackNotice ? undefined : task.agent_name || task.agent_id,
-  )
-  const handoff = task.handoff
-  const handoffSource =
-    handoff &&
-    taskIdentityLabel(
-      handoff.source_cli_id,
-      handoff.source_agent_name || handoff.source_agent_id,
-    )
-  const relation = t(`topology.${route.relation}`)
-  const source =
-    route.relation === 'resume'
-      ? identity
-      : route.relation === 'handoff' && handoffSource
-        ? handoffSource
-        : caller
-  const meta = [
-    [t('round.caller'), caller],
-    [t('topology.relation'), `${relation} · ${source} → ${identity}`],
+  const meta: [string, ReactNode][] = [
+    [t('topology.relation'), t(`topology.${route.relation}`)],
+    [t('topology.callSource'), source],
+    [t('topology.actualExecution'), target],
+    [
+      t('topology.sessionMode'),
+      t(
+        route.relation === 'resume'
+          ? 'topology.reuseSession'
+          : 'topology.newSession',
+      ),
+    ],
+    [
+      t('topology.sessionTurn'),
+      sessionTurn.turn === undefined
+        ? t(sessionTurn.loading ? 'common.loading' : 'round.notRecorded')
+        : t('topology.turnNumber', { count: sessionTurn.turn }),
+    ],
     ...(task.parent_task_id
-      ? [[t('topology.parentTask'), task.parent_task_id]]
-      : []),
-    ...(handoff
       ? [
           [
-            t('topology.handoffSource'),
-            `${handoffSource} · ${handoff.source_task_id}`,
-          ],
+            t('topology.parentTask'),
+            <button
+              type="button"
+              className="topology-previous-round"
+              onClick={() => onPreviousRound(task)}
+            >
+              <span>{task.parent_task_id}</span>
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </button>,
+          ] as [string, ReactNode],
+        ]
+      : []),
+    [t('topology.pivorSession'), task.session_id],
+    [
+      t('topology.nativeSession'),
+      task.provider_session_id || t('round.notRecorded'),
+    ],
+    ...(handoffSource && task.handoff
+      ? [
+          [
+            t(
+              route.relation === 'resume'
+                ? 'topology.historicalHandoff'
+                : 'topology.handoffSource',
+            ),
+            `${handoffSource} · ${task.handoff.source_task_id}`,
+          ] as [string, ReactNode],
         ]
       : []),
     [
@@ -234,10 +290,15 @@ export function TaskInspection({
     ],
     [t('topology.workspace'), task.cwd],
     ...(task.worktree_path
-      ? [[t('round.worktreePath'), task.worktree_path]]
+      ? [[t('round.worktreePath'), task.worktree_path] as [string, ReactNode]]
       : []),
     ...(task.worktree_branch
-      ? [[t('round.worktreeBranch'), task.worktree_branch]]
+      ? [
+          [t('round.worktreeBranch'), task.worktree_branch] as [
+            string,
+            ReactNode,
+          ],
+        ]
       : []),
   ]
   return (
@@ -285,6 +346,14 @@ export function TaskInspection({
           </div>
         ))}
       </dl>
+      {sessionTurn.error && (
+        <div className="topology-detail-error" role="status">
+          <p>{t('topology.sessionError', { error: sessionTurn.error })}</p>
+          <Button preset="secondary" size="xs" onClick={sessionTurn.retry}>
+            {t('common.retry')}
+          </Button>
+        </div>
+      )}
       <section className="topology-run-steps">
         <h3>{t('progress.title')}</h3>
         {error && (
@@ -324,10 +393,13 @@ export function TopologyInspector({
   selection,
   task,
   detailError,
+  sessionTurn,
+  onPreviousRound,
   approvals,
   now,
   demo,
   select,
+  hover,
   onOpenTask,
   onSelectCli,
   onOpenAgents,
@@ -339,10 +411,13 @@ export function TopologyInspector({
   selection: NonNullable<TopologySelection>
   task?: TaskRecord
   detailError?: string
+  sessionTurn: SessionTurn
+  onPreviousRound: (task: TaskRecord) => void
   approvals: ReadonlyMap<string, TaskApproval[]>
   now: number
   demo: boolean
   select: (selection: TopologySelection) => void
+  hover: (selection: TopologySelection) => void
   onOpenTask: (task: TaskTarget) => void
   onSelectCli: (id: CliId) => void
   onOpenAgents: () => void
@@ -445,6 +520,9 @@ export function TopologyInspector({
         )}
         {task ? (
           <TaskInspection
+            graph={graph}
+            sessionTurn={sessionTurn}
+            onPreviousRound={onPreviousRound}
             task={task}
             verifying={layer.verifying.has(task.id)}
             error={detailError}
@@ -455,7 +533,7 @@ export function TopologyInspector({
             onApproval={onApproval}
           />
         ) : (
-          <RunRows records={records} layer={layer} select={select} />
+          <RunRows records={records} layer={layer} select={select} hover={hover} />
         )}
       </div>
       {(isPreset || settings || (task && !demo)) && (

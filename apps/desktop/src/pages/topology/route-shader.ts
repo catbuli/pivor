@@ -39,6 +39,7 @@ const ribbonFragment = `
   uniform float minProgress;
   uniform float maxProgress;
   uniform float breakWidth;
+  uniform float pathLength;
   uniform float headOne;
   uniform float headTwo;
   uniform float tailLength;
@@ -52,10 +53,10 @@ const ribbonFragment = `
     return exp(-d * d);
   }
 
-  vec4 flow(float head) {
+  vec4 flow(float head, float decay) {
     if (head < 0.0) return vec4(0.0);
     float d = head - pathDistance;
-    float tail = exp(-max(d, 0.0) / tailLength) * (1.0 - smoothstep(0.0, 3.0, -d));
+    float tail = exp(-max(d, 0.0) / decay) * (1.0 - smoothstep(0.0, 3.0, -d));
     float beam = mix(gaussian(across / 1.35),
       gaussian((abs(across) - 2.6) / 0.85), doubleTail);
     float core = gaussian(d / 5.0) * gaussian(across / 1.2);
@@ -72,9 +73,10 @@ const ribbonFragment = `
       (breakWidth > 0.0 && abs(pathDistance - breakDistance) < breakWidth * 0.5)) discard;
     float alongDash = mod(pathDistance, 10.0);
     float dash = dashGap > 0.0 ? 1.0 - smoothstep(10.0 - dashGap - 0.65, 10.0 - dashGap + 0.15, alongDash) : 1.0;
+    dash = mix(dash, 1.0, 1.0 - smoothstep(2.0, 5.0, min(pathDistance, pathLength - pathDistance)));
     float body = (1.0 - smoothstep(width * 0.5 - 0.4, width * 0.5 + 0.55, abs(across))) * dash;
     float glow = gaussian(across / (glowWidth * 0.26)) * (1.0 - smoothstep(glowWidth * 0.45, glowWidth * 0.5, abs(across))) * glowOpacity * dash;
-    vec4 beam = (flow(headOne) + flow(headTwo)) * flowStrength;
+    vec4 beam = (flow(headOne, tailLength) + flow(headTwo, 18.0) * 0.55) * flowStrength;
     float alpha = max(max(body, glow), beam.a);
     vec3 color = (bodyColor * max(body, glow) * (1.0 - clamp(beam.a, 0.0, 1.0)) + beam.rgb) / max(alpha, 0.001);
     gl_FragColor = vec4(color, clamp(alpha, 0.0, 1.0) * opacity);
@@ -121,7 +123,7 @@ const markerFragment = `
     float mask;
     if (glyph < 0.5) {
       float d = stroke(vec2(local.x, abs(local.y)), vec2(0.0), vec2(-6.2916, 3.0686));
-      mask = 1.0 - smoothstep(0.45, 1.15, d);
+      mask = (1.0 - smoothstep(0.45, 1.15, d)) * step(local.x, 0.0);
     } else if (glyph < 1.5) {
       float d = abs(abs(local.x) + abs(local.y) - 3.5) * 0.7071;
       mask = 1.0 - smoothstep(0.36, 1.04, d);
@@ -135,6 +137,11 @@ const markerFragment = `
       float d = stroke(local, vec2(-5.2), vec2(5.2));
       d = min(d, stroke(local, vec2(-5.2, 5.2), vec2(5.2, -5.2)));
       mask = 1.0 - smoothstep(0.65, 1.30, d);
+    } else if (glyph > 5.5) {
+      vec2 p = vec2(local.x, abs(local.y));
+      float d = min(stroke(p, vec2(-1.0, 0.0), vec2(-4.5, 3.0)),
+        stroke(p, vec2(4.0, 0.0), vec2(0.5, 3.0)));
+      mask = 1.0 - smoothstep(0.35, 1.05, d);
     } else {
       float d = length(local);
       mask = max(1.0 - smoothstep(0.7, 1.55, d), exp(-d * d / 6.0) * 0.45);
@@ -165,6 +172,7 @@ export function ribbonMaterial() {
       minProgress: { value: 0 },
       maxProgress: { value: 1 },
       breakWidth: { value: 0 },
+      pathLength: { value: 0 },
       headOne: { value: -1 },
       headTwo: { value: -1 },
       tailLength: { value: 26 },

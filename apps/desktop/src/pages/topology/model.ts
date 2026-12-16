@@ -1,10 +1,16 @@
 import type { Snapshot } from '@/api'
-import type { CliId, McpClientStatus, TaskRecord } from '@/bindings'
+import type {
+  AgentConfig,
+  CliId,
+  McpClientStatus,
+  TaskRecord,
+} from '@/bindings'
 import { cliIds, cliNames } from '@/lib/cli-labels'
 import { isTaskActive } from '@/lib/task-labels'
-import { focusHoldMs, terminalState } from './motion'
+import { terminalState } from './motion'
 import type {
   EdgeVisualModel,
+  NodeState,
   Participant,
   ParticipantId,
   RunRelation,
@@ -13,6 +19,7 @@ import type {
   TaskFilter,
   TaskLayer,
   TopologyGraph,
+  TopologyRoute,
   TopologySelection,
 } from './types'
 
@@ -35,23 +42,45 @@ const aliases = new Map<string, CliId>([
 export const providerId = (id: CliId): ParticipantId => `provider:${id}`
 export const presetId = (id: string): ParticipantId => `preset:${id}`
 
-function topologyPresets(records: TaskRecord[], snapshot: Snapshot | null) {
-  const presets = new Map<ParticipantId, Participant>()
-  const configs = new Map(
-    (snapshot?.settings.agents ?? []).map((agent) => [agent.id, agent]),
-  )
+export function relationForTask(task: TaskRecord): RunRelation {
+  if (task.parent_task_id) return 'resume'
+  return task.handoff ? 'handoff' : 'dispatch'
+}
 
+function boundPreset(
+  id: string,
+  cli: CliId,
+  configs?: ReadonlyMap<string, AgentConfig>,
+) {
+  const config = configs?.get(id)
+  return presetId(config && config.cli_id !== cli ? `${id}@${cli}` : id)
+}
+
+export function executionTarget(
+  task: TaskRecord,
+  configs?: ReadonlyMap<string, AgentConfig>,
+) {
+  return task.agent_id && !task.agent_fallback_reason
+    ? boundPreset(task.agent_id, task.cli_id, configs)
+    : providerId(task.cli_id)
+}
+
+function topologyPresets(
+  records: TaskRecord[],
+  configs: ReadonlyMap<string, AgentConfig>,
+) {
+  const presets = new Map<ParticipantId, Participant>()
   function add(id: string, cliId: CliId, name?: string) {
-    const key = presetId(id)
+    const key = boundPreset(id, cliId, configs)
     if (presets.has(key)) return
-    const preset = configs.get(id)
-    const boundCli = preset?.cli_id ?? cliId
+    const config = configs.get(id)
+    const preset = config?.cli_id === cliId ? config : undefined
     presets.set(key, {
       id: key,
       kind: 'preset',
-      name: preset?.name || name || id,
-      cliId: boundCli,
-      parentId: providerId(boundCli),
+      name: preset?.name || name || config?.name || id,
+      cliId,
+      parentId: providerId(cliId),
       preset,
     })
   }
@@ -59,12 +88,14 @@ function topologyPresets(records: TaskRecord[], snapshot: Snapshot | null) {
   for (const agent of configs.values())
     if (agent.enabled) add(agent.id, agent.cli_id)
   for (const task of records) {
-    if (task.agent_id) add(task.agent_id, task.cli_id, task.agent_name)
-    if (task.handoff?.source_agent_id)
+    if (task.agent_id && executionTarget(task, configs).startsWith('preset:'))
+      add(task.agent_id, task.cli_id, task.agent_name)
+    const handoff = task.handoff
+    if (relationForTask(task) === 'handoff' && handoff?.source_agent_id)
       add(
-        task.handoff.source_agent_id,
-        task.handoff.source_cli_id,
-        task.handoff.source_agent_name,
+        handoff.source_agent_id,
+        handoff.source_cli_id,
+        handoff.source_agent_name,
       )
   }
   return presets
@@ -91,6 +122,7 @@ export function topologyGraph(
   snapshot: Snapshot | null,
   clients: McpClientStatus[],
   callerSeeds: string[] = [],
+  agents = snapshot?.settings.agents ?? [],
 ): TopologyGraph {
   const graph: TopologyGraph = {
     participants: new Map(),
@@ -98,12 +130,13 @@ export function topologyGraph(
     runs: new Map(),
   }
   const activeProviders = new Set<CliId>()
-  const presets = topologyPresets(records, snapshot)
+  const configs = new Map(agents.map((agent) => [agent.id, agent]))
+  const presets = topologyPresets(records, configs)
   for (const { cliId } of presets.values())
     if (cliId) activeProviders.add(cliId)
   for (const task of records) {
     activeProviders.add(task.cli_id)
-    if (!task.parent_task_id && task.handoff)
+    if (relationForTask(task) === 'handoff' && task.handoff)
       activeProviders.add(task.handoff.source_cli_id)
   }
   for (const cliId of cliIds) {
@@ -153,19 +186,17 @@ export function topologyGraph(
         clients.find((item) => item.id === caller.cliId),
     })
   }
-  const activeCallers = new Set(
-    records
-      .filter(({ state }) => isTaskActive(state))
-      .map(({ caller }) => callerParticipant(caller).id),
+  const runCallers = new Set(
+    records.map(({ caller }) => callerParticipant(caller).id),
   )
-  const ordered = [...callers.values()].sort(
-    (a, b) =>
-      (callers.size > 4
-        ? Number(activeCallers.has(b.id)) - Number(activeCallers.has(a.id))
-        : 0) || a.id.localeCompare(b.id),
-  )
+  const ordered = [...callers.values()].sort((a, b) => a.id.localeCompare(b.id))
   const overflow = new Set(
-    ordered.length > 4 ? ordered.slice(3).map(({ id }) => id) : [],
+    ordered.length > 4
+      ? ordered
+          .filter(({ id }) => !runCallers.has(id))
+          .slice(Math.max(0, 3 - runCallers.size))
+          .map(({ id }) => id)
+      : [],
   )
   for (const caller of ordered)
     if (!overflow.has(caller.id)) graph.participants.set(caller.id, caller)
@@ -178,9 +209,8 @@ export function topologyGraph(
     })
 
   for (const task of records) {
-    const origin = callerParticipant(task.caller).id
-    const caller = overflow.has(origin) ? otherId : origin
-    const { handoffSourceId, route } = runRoute(task, caller)
+    const caller = callerParticipant(task.caller).id
+    const { handoffSourceId, route } = runRoute(task, caller, configs)
     const aggregate = graph.routes.get(route.id) ?? route
     aggregate.taskIds.push(task.id)
     graph.routes.set(route.id, aggregate)
@@ -197,24 +227,18 @@ export function topologyGraph(
 export function runRoute(
   task: TaskRecord,
   callerId = callerParticipant(task.caller).id,
+  configs?: ReadonlyMap<string, AgentConfig>,
 ) {
-  const targetId =
-    task.agent_id && !task.agent_fallback_reason
-      ? presetId(task.agent_id)
-      : providerId(task.cli_id)
+  const targetId = executionTarget(task, configs)
   const handoff = task.handoff
   const handoffSourceId =
     handoff &&
     (handoff.source_agent_id
-      ? presetId(handoff.source_agent_id)
+      ? boundPreset(handoff.source_agent_id, handoff.source_cli_id, configs)
       : providerId(handoff.source_cli_id))
-  const relation: RunRelation = task.parent_task_id
-    ? 'resume'
-    : handoffSourceId
-      ? 'handoff'
-      : 'dispatch'
+  const relation = relationForTask(task)
   const sourceId =
-    relation === 'resume' ? targetId : (handoffSourceId ?? callerId)
+    relation === 'handoff' && handoffSourceId ? handoffSourceId : callerId
   return {
     handoffSourceId,
     route: {
@@ -321,18 +345,165 @@ export function matchesSelection(
   if (selection.kind === 'task') return id === selection.id
   if (selection.kind === 'route') return run.routeId === selection.id
   const route = graph.routes.get(run.routeId)
+  if (!route) return false
+  if (route.sourceId === selection.id || route.targetId === selection.id)
+    return true
+  if (selection.id.startsWith('preset:')) return false
   return (
     run.callerId === selection.id ||
-    route?.sourceId === selection.id ||
-    route?.targetId === selection.id ||
-    providerId(run.task.cli_id) === selection.id ||
-    (!!route &&
-      (graph.participants.get(route.sourceId)?.parentId === selection.id ||
-        graph.participants.get(route.targetId)?.parentId === selection.id)) ||
-    (selection.id.startsWith('preset:') &&
-      (run.handoffSourceId === selection.id ||
-        (!!run.task.agent_id && presetId(run.task.agent_id) === selection.id)))
+    graph.participants.get(route.sourceId)?.parentId === selection.id ||
+    graph.participants.get(route.targetId)?.parentId === selection.id
   )
+}
+
+function routeTouches(
+  graph: TopologyGraph,
+  route: TopologyRoute,
+  participant: ParticipantId,
+) {
+  return [route.sourceId, route.targetId].some(
+    (id) => id === participant || graph.participants.get(id)?.parentId === participant,
+  )
+}
+
+export function focusedChain(
+  graph: TopologyGraph,
+  focus: TopologySelection,
+  hasActiveRoutes: boolean,
+) {
+  if (!focus || focus.kind === 'filter') return
+  const routes = new Set<string>()
+  const participants = new Set<ParticipantId>()
+  const addParticipant = (id: ParticipantId) => {
+    participants.add(id)
+    const parent = graph.participants.get(id)?.parentId
+    if (parent) participants.add(parent)
+  }
+  const seeds: string[] = []
+  if (focus.kind === 'participant') {
+    if (!graph.participants.has(focus.id)) return
+    addParticipant(focus.id)
+    for (const route of graph.routes.values())
+      if (routeTouches(graph, route, focus.id))
+        seeds.push(...route.taskIds)
+    if (!seeds.length && !hasActiveRoutes) return
+  } else if (focus.kind === 'route') {
+    const route = graph.routes.get(focus.id)
+    if (!route) return
+    seeds.push(...route.taskIds)
+  } else {
+    if (!graph.runs.has(focus.id)) return
+    seeds.push(focus.id)
+  }
+
+  const groups = new Map<string, string[]>()
+  const links = new Map<string, string[]>()
+  for (const { task } of graph.runs.values()) {
+    const keys = [task.id, task.parent_task_id, task.handoff?.source_task_id]
+      .filter(Boolean)
+      .map((id) => `task:${id}`)
+    for (const id of [task.session_id, task.handoff?.source_session_id])
+      if (id) keys.push(`session:${id}`)
+    links.set(task.id, keys)
+    for (const key of keys) {
+      const group = groups.get(key) ?? []
+      group.push(task.id)
+      groups.set(key, group)
+    }
+  }
+  const pending = new Set(seeds)
+  for (const id of pending) {
+    const run = graph.runs.get(id)
+    const route = run && graph.routes.get(run.routeId)
+    if (!route) continue
+    routes.add(route.id)
+    addParticipant(route.sourceId)
+    addParticipant(route.targetId)
+    for (const key of links.get(id) ?? []) {
+      for (const related of groups.get(key) ?? []) pending.add(related)
+      groups.delete(key)
+    }
+  }
+  return { participants, routes }
+}
+
+const nodePriority: NodeState[] = [
+  'approval',
+  'waiting',
+  'running',
+  'cancelling',
+  'queued',
+  'verifying',
+  'failed',
+  'succeeded',
+  'idle',
+]
+
+export function executionStates(
+  graph: TopologyGraph,
+  layer: TaskLayer,
+  approvals: ReadonlySet<string>,
+) {
+  const states = new Map<ParticipantId, NodeState>()
+  for (const { task, routeId } of graph.runs.values()) {
+    const route = graph.routes.get(routeId)
+    if (!route) continue
+    const state = task.state
+    const status: NodeState = layer.verifying.has(task.id)
+      ? 'verifying'
+      : state === 'waiting_input'
+        ? approvals.has(task.id)
+          ? 'approval'
+          : 'waiting'
+        : state === 'starting'
+          ? 'running'
+          : state === 'interrupted'
+            ? 'failed'
+            : state === 'cancelled'
+              ? 'idle'
+              : state
+    const current = states.get(route.targetId) ?? 'idle'
+    if (nodePriority.indexOf(status) < nodePriority.indexOf(current))
+      states.set(route.targetId, status)
+  }
+  return states
+}
+
+export function visibleParticipants(
+  graph: TopologyGraph,
+  limit: number,
+  expanded: ReadonlySet<ParticipantId>,
+  selection: TopologySelection,
+) {
+  const engaged = new Set(
+    [...graph.routes.values()].flatMap(({ sourceId, targetId }) => [
+      sourceId,
+      targetId,
+    ]),
+  )
+  if (selection?.kind === 'participant') engaged.add(selection.id)
+  const visible: Participant[] = []
+  const collapsed = new Map<ParticipantId, number>()
+  const counts = new Map<ParticipantId, number>()
+  for (const { id, parentId } of graph.participants.values())
+    if (parentId && engaged.has(id))
+      counts.set(parentId, (counts.get(parentId) ?? 0) + 1)
+  for (const participant of graph.participants.values()) {
+    const { id, parentId } = participant
+    const count = parentId ? (counts.get(parentId) ?? 0) : 0
+    if (
+      parentId &&
+      !engaged.has(id) &&
+      !expanded.has(parentId) &&
+      count >= limit
+    ) {
+      collapsed.set(parentId, (collapsed.get(parentId) ?? 0) + 1)
+    } else {
+      visible.push(participant)
+      if (parentId && !engaged.has(id)) counts.set(parentId, count + 1)
+    }
+  }
+  return { visible, collapsed }
 }
 
 function priority(task: TaskRecord, approvals: ReadonlySet<string>) {
@@ -357,43 +528,41 @@ export function orderTasks(
   )
 }
 
-export type Focus = { id: string; since: number }
-
-export function focusTask(
-  graph: TopologyGraph,
+export function focusQueue(
   layer: TaskLayer,
-  selection: TopologySelection,
-  now: number,
-  approvals: ReadonlySet<string> = new Set(),
-  current?: Focus,
-): Focus | undefined {
-  const candidates = orderTasks(
-    layer.records.filter(
-      (task) =>
-        !layer.verifying.has(task.id) &&
-        matchesSelection(graph, task.id, selection) &&
-        (selection || (task.state !== 'queued' && task.state !== 'cancelled')),
-    ),
+  approvals: ReadonlySet<string>,
+) {
+  return orderTasks(
+    layer.records.filter(({ id }) => !layer.verifying.has(id)),
     approvals,
   )
-  const best = candidates[0]
-  if (!best) return undefined
-  const held = current && candidates.find(({ id }) => id === current.id)
-  if (
-    held &&
-    current &&
-    current.since <= now &&
-    (held.id === best.id ||
-      (now - current.since < focusHoldMs && priority(best, approvals) >= 2))
-  )
-    return current
-  return { id: best.id, since: now }
+}
+
+export function focusIndex(
+  queue: TaskRecord[],
+  graph: TopologyGraph,
+  selection: TopologySelection,
+  pagedId?: string,
+) {
+  const paged = queue.findIndex(({ id }) => id === pagedId)
+  if (paged >= 0) return paged
+  const related = queue.findIndex(({ id }) => {
+    if (selection?.kind !== 'participant')
+      return matchesSelection(graph, id, selection)
+    const route = graph.routes.get(graph.runs.get(id)?.routeId ?? '')
+    return route && routeTouches(graph, route, selection.id)
+  })
+  return Math.max(0, related)
+}
+
+export function turnFocusPage(queue: TaskRecord[], index: number, step: -1 | 1) {
+  if (!queue.length) return
+  return queue[(index + step + queue.length) % queue.length]?.id
 }
 
 export function routePresentation(
   tasks: TaskRecord[],
   layer: TaskLayer,
-  focusTaskId?: string,
 ): RoutePresentation {
   const active = tasks.filter(
     (task) => !layer.verifying.has(task.id) && isTaskActive(task.state),
@@ -405,13 +574,14 @@ export function routePresentation(
   const waitingCount = count('waiting_input')
   const queuedCount = count('queued')
   const cancellingCount = count('cancelling')
-  const terminal = tasks
-    .filter((task) => terminalState(task.state))
+  const feedback = tasks
+    .filter((task) => !layer.verifying.has(task.id) && terminalState(task.state))
     .sort(
       (a, b) =>
         (layer.motion.get(b.id)?.finishedAt ?? -Infinity) -
         (layer.motion.get(a.id)?.finishedAt ?? -Infinity),
-    )[0]
+    )
+  const terminal = feedback[0]
   const verifying = tasks.some(({ id }) => layer.verifying.has(id))
   const primaryState: RouteState = running
     ? 'running'
@@ -447,7 +617,7 @@ export function routePresentation(
     queuedCount,
     cancellingCount,
     activeTaskIds: active.map(({ id }) => id),
-    focusTaskId,
+    feedbackCount: feedback.length,
     transition,
   }
 }
@@ -456,27 +626,26 @@ export function edgeModels(
   graph: TopologyGraph,
   layer: TaskLayer,
   selection: TopologySelection,
-  focusId?: string,
+  chain?: ReturnType<typeof focusedChain>,
 ): EdgeVisualModel[] {
   return [...graph.routes.values()].map((route) => {
     const tasks = route.taskIds.flatMap((id) => {
       const run = graph.runs.get(id)
       return run ? [run.task] : []
     })
-    const related = route.taskIds.some((id) =>
-      matchesSelection(graph, id, selection),
-    )
-    const emphasis =
-      !selection || (selection.kind === 'filter' && related)
-        ? 'normal'
-        : related
-          ? 'selected'
-          : 'muted'
-    const focusTaskId =
-      focusId && route.taskIds.includes(focusId) ? focusId : undefined
+    const filtered = selection?.kind === 'filter'
+    const related = filtered &&
+      route.taskIds.some((id) => matchesSelection(graph, id, selection))
+    const emphasis = chain
+          ? chain.routes.has(route.id)
+            ? 'selected'
+            : 'muted'
+          : filtered && !related
+            ? 'muted'
+            : 'normal'
     return {
       route,
-      presentation: routePresentation(tasks, layer, focusTaskId),
+      presentation: routePresentation(tasks, layer),
       emphasis,
     }
   })

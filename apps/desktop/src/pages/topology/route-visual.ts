@@ -4,13 +4,24 @@ import {
   Color,
   DynamicDrawUsage,
   Group,
+  MathUtils,
   Mesh,
   Vector2,
+  Vector3,
+  type Camera,
   type CubicBezierCurve3,
 } from 'three'
 import {
+  clipPath,
+  pathOffset,
+  routeCurve,
+  type NodePlacement,
+  type ScreenOutline,
+} from './layout'
+import {
   clamp01,
   easeOut,
+  FocusOpacity,
   stableHash,
   terminalState,
   transitionProgress,
@@ -22,6 +33,10 @@ import type { EdgeVisualModel, RouteState } from './types'
 
 const sampleCount = 80
 const maxMarkers = 16
+const detourOffsets = Array.from({ length: 6 }, (_, index) => [
+  16 * (index + 1),
+  -16 * (index + 1),
+]).flat()
 const glyph = {
   arrow: 0,
   hollow: 1,
@@ -29,6 +44,7 @@ const glyph = {
   pause: 3,
   failure: 4,
   spark: 5,
+  doubleArrow: 6,
 } as const
 export type ScreenPoint = { x: number; y: number; visible: boolean }
 
@@ -119,8 +135,13 @@ class Markers {
 }
 
 export class RouteVisual {
+  private readonly focusOpacity = new FocusOpacity()
   readonly group = new Group()
-  readonly points: ReturnType<CubicBezierCurve3['getSpacedPoints']>
+  private readonly points = Array.from(
+    { length: sampleCount + 1 },
+    () => new Vector3(),
+  )
+  private readonly samples = this.points.map(() => new Vector3())
   private readonly distances = new Float32Array(sampleCount + 1)
   private readonly geometry = new BufferGeometry()
   private readonly material = ribbonMaterial()
@@ -129,7 +150,11 @@ export class RouteVisual {
   private readonly phase: number
   private readonly cycle: number
   private readonly travelSpan: number
-  private screen: ScreenPoint[] = []
+  private readonly screen: ScreenPoint[] = this.points.map(() => ({
+    x: 0,
+    y: 0,
+    visible: false,
+  }))
   private width = 1
   private height = 1
   private length = 1
@@ -137,12 +162,19 @@ export class RouteVisual {
   private min = 0
   private max = 1
   private gap = 0
+  private detour?: number
+  private preferredDetour = 0
+  private targetDetour = 0
+  private projected = false
+
+  get detourMoving() {
+    return this.detour !== undefined && this.detour !== this.targetDetour
+  }
 
   constructor(
     public model: EdgeVisualModel,
-    curve: CubicBezierCurve3,
+    private readonly curve: CubicBezierCurve3,
   ) {
-    this.points = curve.getSpacedPoints(sampleCount)
     const hash = stableHash(model.route.id)
     const speed = 220 + (hash % 61)
     const interval = 180 + (hash % 241)
@@ -153,35 +185,23 @@ export class RouteVisual {
     )
     this.travelSpan = worldTravel
     this.cycle = worldTravel + interval
-    const positions: number[] = []
-    const before: number[] = []
-    const after: number[] = []
     const sides: number[] = []
     const indices: number[] = []
-    this.points.forEach((point, index) => {
-      for (const side of [-1, 1]) {
-        positions.push(...point.toArray())
-        before.push(...this.points[Math.max(0, index - 1)].toArray())
-        after.push(...this.points[Math.min(sampleCount, index + 1)].toArray())
-        sides.push(side)
-      }
+    this.points.forEach((_, index) => {
+      sides.push(-1, 1)
       const first = index * 2
       if (index)
         indices.push(first - 2, first - 1, first, first - 1, first + 1, first)
     })
     this.geometry.setIndex(indices)
-    this.geometry.setAttribute(
-      'position',
-      new BufferAttribute(new Float32Array(positions), 3),
-    )
-    this.geometry.setAttribute(
-      'before',
-      new BufferAttribute(new Float32Array(before), 3),
-    )
-    this.geometry.setAttribute(
-      'after',
-      new BufferAttribute(new Float32Array(after), 3),
-    )
+    for (const name of ['position', 'before', 'after'])
+      this.geometry.setAttribute(
+        name,
+        new BufferAttribute(
+          new Float32Array(this.points.length * 6),
+          3,
+        ).setUsage(DynamicDrawUsage),
+      )
     this.geometry.setAttribute(
       'side',
       new BufferAttribute(new Float32Array(sides), 1),
@@ -207,28 +227,140 @@ export class RouteVisual {
     this.group.add(this.ribbon, this.markers.mesh)
   }
 
+  updateEndpoints(source: NodePlacement, target: NodePlacement) {
+    routeCurve(this.model.route, source, target, this.curve)
+  }
+
   project(
-    project: (point: RouteVisual['points'][number]) => ScreenPoint,
+    camera: Camera,
     width: number,
     height: number,
+    source: ScreenOutline,
+    target: ScreenOutline,
+    obstacles: ScreenOutline[],
+    lane: number,
+    avoidance: number,
+    delta: number,
   ) {
     this.width = width
     this.height = height
-    this.screen = this.points.map(project)
+    this.samples.forEach((point, index) => {
+      this.curve.getPoint(index / sampleCount, point).project(camera)
+      point.x = ((point.x + 1) * width) / 2
+      point.y = ((1 - point.y) * height) / 2
+    })
+    const first = this.samples[0]
+    const last = this.samples[sampleCount]
+    const normal = new Vector2(first.y - last.y, last.x - first.x).normalize()
+    const point = new Vector3()
+    const sample = (t: number, offset: number) => {
+      const index = Math.min(sampleCount - 1, Math.floor(t * sampleCount))
+      point.lerpVectors(
+        this.samples[index],
+        this.samples[index + 1],
+        t * sampleCount - index,
+      )
+      const shift = pathOffset(t, offset + lane)
+      point.x += normal.x * shift
+      point.y += normal.y * shift
+      return point
+    }
+    const sourceEdge: ScreenOutline = (point) =>
+      source(point) -
+      (this.model.route.sourceId.startsWith('preset:') ? 0 : 0.35)
+    const targetEdge: ScreenOutline = (point) =>
+      target(point) -
+      (this.model.route.targetId.startsWith('preset:') ? 0 : 0.35)
+    const bounds = (offset: number) =>
+      clipPath(sampleCount, (t) => sample(t, offset), sourceEdge, targetEdge)
+    if (avoidance > 0 && obstacles.length) {
+      const options = new Set([
+        this.preferredDetour,
+        0,
+        ...detourOffsets,
+      ])
+      let best = Infinity
+      for (const offset of options) {
+        const { from, to } = bounds(offset)
+        if (from >= to) continue
+        let cost = 0
+        for (let index = 0; index <= sampleCount; index++) {
+          const point = sample(
+            from + ((to - from) * index) / sampleCount,
+            offset,
+          )
+          for (const outline of obstacles)
+            cost += Math.max(0, 2 - outline(point))
+          if (point.x < 0 || point.x > width || point.y < 0 || point.y > height)
+            cost += 12
+          if (cost >= best) break
+        }
+        if (cost < best) {
+          this.preferredDetour = offset
+          best = cost
+        }
+        if (best === 0) break
+      }
+    } else {
+      this.preferredDetour = 0
+    }
+    const desired = this.preferredDetour * avoidance
+    this.targetDetour = desired
+    const previous = this.detour ?? desired
+    const difference = desired - previous
+    const maxStep = 0.08 * delta
+    const step = difference * (1 - Math.exp(-delta / 80))
+    const detour =
+      Math.abs(difference) <= Math.min(0.025, maxStep)
+        ? desired
+        : previous + MathUtils.clamp(step, -maxStep, maxStep)
+    this.detour = detour
+    const { from, to } = bounds(detour)
+    this.projected =
+      this.model.route.sourceId !== this.model.route.targetId && from < to
+    this.group.visible = this.projected
+    if (!this.projected) return
+
+    const { position, before, after, arcDistance } = this.geometry.attributes
     let length = 0
-    this.screen.forEach((point, index) => {
+    this.screen.forEach((screen, index) => {
+      const point = sample(
+        from + ((to - from) * index) / sampleCount,
+        detour,
+      )
+      screen.x = point.x
+      screen.y = point.y
+      screen.visible =
+        point.x >= 0 &&
+        point.x <= width &&
+        point.y >= 0 &&
+        point.y <= height &&
+        Math.abs(point.z) <= 1
       const previous = this.screen[index - 1]
       if (previous)
-        length += Math.hypot(point.x - previous.x, point.y - previous.y)
+        length += Math.hypot(screen.x - previous.x, screen.y - previous.y)
       this.distances[index] = length
+      arcDistance.setX(index * 2, length)
+      arcDistance.setX(index * 2 + 1, length)
+      this.points[index]
+        .set((2 * point.x) / width - 1, 1 - (2 * point.y) / height, point.z)
+        .unproject(camera)
     })
+    this.points.forEach((point, index) => {
+      const previous = this.points[Math.max(0, index - 1)]
+      const next = this.points[Math.min(sampleCount, index + 1)]
+      for (let vertex = index * 2; vertex <= index * 2 + 1; vertex++) {
+        position.setXYZ(vertex, point.x, point.y, point.z)
+        before.setXYZ(vertex, previous.x, previous.y, previous.z)
+        after.setXYZ(vertex, next.x, next.y, next.z)
+      }
+    })
+    position.needsUpdate =
+      before.needsUpdate =
+      after.needsUpdate =
+      arcDistance.needsUpdate =
+        true
     this.length = Math.max(length, 1)
-    const { arcDistance } = this.geometry.attributes
-    this.distances.forEach((value, index) => {
-      arcDistance.setX(index * 2, value)
-      arcDistance.setX(index * 2 + 1, value)
-    })
-    arcDistance.needsUpdate = true
     this.material.uniforms.viewport.value.set(width, height)
   }
 
@@ -267,6 +399,7 @@ export class RouteVisual {
         x,
         y,
         visible:
+          this.projected &&
           (a.visible || b.visible) &&
           x >= 0 &&
           y >= 0 &&
@@ -277,16 +410,8 @@ export class RouteVisual {
     }
   }
 
-  leaderAnchor(fraction: number) {
-    if (this.alpha < 0.06 || this.max <= this.min) return
-    const point = this.anchor(
-      Math.min(this.max, Math.max(this.min, fraction)),
-    ).point
-    return point.visible ? point : undefined
-  }
-
   hit(x: number, y: number, limit: number) {
-    if (this.alpha < 0.06) return limit
+    if (!this.projected || this.alpha < 0.06) return limit
     const breakDistance = this.distanceAt(0.72)
     for (let index = 1; index < this.screen.length; index++) {
       const a = this.screen[index - 1]
@@ -316,25 +441,26 @@ export class RouteVisual {
     streamTime: number,
     reduced: boolean,
     palette: TopologyPalette,
+    elapsed = 16,
+    reduceOpacityMotion = reduced,
   ) {
     const { route, presentation, emphasis } = this.model
     const {
       primaryState: state,
       transition,
-      runningCount,
       waitingCount,
       activeTaskIds,
     } = presentation
     const running = state === 'running' || state === 'starting'
     const handoff = route.relation === 'handoff'
+    const resume = route.relation === 'resume'
+    const relationColor = palette[route.relation]
     const terminal = terminalState(state)
     const color = (value: RouteState) =>
       value === 'running' || value === 'starting'
-        ? handoff
-          ? palette.handoff
-          : palette.running
+        ? relationColor
         : value === 'verifying'
-          ? palette.running
+          ? relationColor
           : value === 'cancelling'
             ? palette.cancelled
             : palette[value]
@@ -343,7 +469,12 @@ export class RouteVisual {
     const motion = reduced ? undefined : kind
     const age = transition ? Math.max(0, now - transition.at) : 0
     const themeCore = handoff ? palette.handoffCore : palette.core
-    const muted = emphasis === 'muted' ? 0.24 : 1
+    const fading = this.focusOpacity.advance(
+      emphasis === 'muted',
+      elapsed,
+      reduceOpacityMotion,
+    )
+    const opacity = this.focusOpacity.value
     const cycle = this.cycle
     const travel = (offset: number) => {
       const elapsed = ((offset % cycle) + cycle) % cycle
@@ -356,21 +487,19 @@ export class RouteVisual {
           ? 0
           : transition?.kind === 'handoff'
             ? 1100
-            : undefined
+            : transition?.kind === 'resumeStart'
+              ? 600
+              : undefined
     const clock =
       launched !== undefined && activeTaskIds.length === 1
         ? Math.max(0, age - launched)
         : streamTime + this.phase
     let head = running && !reduced ? travel(clock) : -1
-    let second =
-      running && runningCount >= 2 && !reduced
-        ? travel(clock + cycle * 0.5)
-        : -1
     let min = 0
     let max = 1
     let fade = state === 'verifying' ? 0.35 : 1
     let stroke = color(state)
-    let stream = handoff ? palette.handoff : palette.stream
+    let stream = relationColor
     let core = themeCore
     let dash = state === 'queued' || state === 'interrupted' ? 5 : 0
     let source: NodeFeedback | undefined
@@ -389,7 +518,7 @@ export class RouteVisual {
       const { point, tangent } = this.anchor(fraction, normal)
       point.x += tangent.x * tangentOffset
       point.y += tangent.y * tangentOffset
-      this.markers.add(point, tangent, style, tint, muted * strength)
+      this.markers.add(point, tangent, style, tint, opacity * strength)
     }
     const particles = (
       count: number,
@@ -412,19 +541,23 @@ export class RouteVisual {
       }
     }
 
-    if ((motion === 'dispatch' || motion === 'handoff') && running) {
+    if (
+      (motion === 'dispatch' ||
+        motion === 'handoff' ||
+        motion === 'resumeStart') &&
+      running
+    ) {
       const transfer = motion === 'handoff'
       const growth = easeOut((progress - 0.18) / (transfer ? 0.67 : 0.63))
       const flying = clamp01((progress - 0.2) / 0.66)
-      if (activeTaskIds.length === 1) {
-        max = transfer ? Math.max(growth, flying) : growth
-        head = transfer && flying > 0 ? flying : -1
-        second = -1
-      }
+      if (activeTaskIds.length === 1) max = Math.max(growth, flying)
+      if (transfer || motion === 'resumeStart')
+        head = flying > 0 ? this.fractionAtDistance(this.length * flying) : -1
+      else if (activeTaskIds.length === 1) head = -1
       if (progress < 0.46)
         source = {
           radius: transfer ? 1.26 - progress * 0.59 : 1.04 + progress * 0.13,
-          strength: (1 - progress / 0.46) * muted,
+          strength: (1 - progress / 0.46) * opacity,
           color: stream,
         }
       if (!transfer && progress > 0.15 && progress < 0.62) {
@@ -437,14 +570,17 @@ export class RouteVisual {
         target = {
           radius:
             1 + (transfer ? 0.35 : 0.22) * clamp01((progress - 0.71) / 0.23),
-          strength: (1 - progress) * 3.1 * muted,
+          strength: (1 - progress) * 3.1 * opacity,
           color: stream,
         }
     } else if (motion === 'dequeue' && running && activeTaskIds.length === 1) {
       dash = 5 * (1 - easeOut(progress))
       head = (progress * 340) / this.travelSpan
     } else if (state === 'waiting') {
-      const p = motion === 'pause' ? 0.5 + easeOut(progress) * 0.18 : 0.68
+      const p = this.fractionAtDistance(
+        this.length *
+          (motion === 'pause' ? 0.5 + easeOut(progress) * 0.18 : 0.68),
+      )
       head = p
       stream = core = palette.waiting
       mark(
@@ -453,21 +589,18 @@ export class RouteVisual {
         palette.waiting,
         motion === 'pause' ? easeOut(progress) : 1,
       )
-    } else if (
-      transition?.kind === 'resume' &&
-      running &&
-      runningCount === 1 &&
-      !reduced
-    ) {
+    } else if (transition?.kind === 'unpause' && running && !reduced) {
       head =
-        motion === 'resume'
-          ? 0.68 + 0.32 * progress ** 1.8
+        motion === 'unpause'
+          ? this.fractionAtDistance(
+              this.length * (0.68 + 0.32 * progress ** 1.8),
+            )
           : travel(age - 420 + this.travelSpan)
     }
 
     if (running && waitingCount)
       mark(
-        this.fractionAtDistance(this.length - 6),
+        this.fractionAtDistance(this.length - 14),
         glyph.pause,
         palette.waiting,
         1,
@@ -487,7 +620,7 @@ export class RouteVisual {
         target = {
           radius: 1 + fallout * 0.58,
           secondRadius: 1 + fallout * 0.35,
-          strength: strength * muted,
+          strength: strength * opacity,
           color: palette.succeeded,
         }
         mark(1, glyph.spark, palette.succeeded, strength)
@@ -499,7 +632,7 @@ export class RouteVisual {
       target = {
         radius: 1 + fallout * 0.58,
         secondRadius: 1 + fallout * 0.35,
-        strength: strength * muted,
+        strength: strength * opacity,
         color: palette.succeeded,
       }
       mark(1, glyph.spark, palette.succeeded, strength)
@@ -531,23 +664,22 @@ export class RouteVisual {
     )
       fade = (1 - progress) / 0.13
 
-    const arrow =
-      this.length > 12 ? this.fractionAtDistance(this.length - 12) : -1
-    if (arrow > min && arrow <= max && state !== 'cancelled')
-      mark(arrow, glyph.arrow, stroke, fade)
-    if (handoff && motion !== 'handoff' && 0.38 >= min && 0.38 <= max)
+    if (min < 1 && max === 1 && state !== 'cancelled')
+      mark(1, glyph.arrow, stroke, fade)
+    const resumeMark = this.fractionAtDistance(this.length * 0.42)
+    if (resume && resumeMark >= min && resumeMark <= max)
+      mark(resumeMark, glyph.doubleArrow, relationColor, fade)
+    const handoffMark = this.fractionAtDistance(this.length * 0.38)
+    if (handoff && handoffMark >= min && handoffMark <= max)
       mark(
-        0.38,
+        handoffMark,
         glyph.hollow,
         state === 'verifying' ? palette.handoff : stroke,
         fade,
       )
 
     this.markers.sync(this.width, this.height)
-    const alpha = fade * muted
-    const leaderMoved =
-      min !== this.min || max !== this.max || alpha < 0.06 !== this.alpha < 0.06
-    this.alpha = alpha
+    this.alpha = fade * opacity
     this.min = min
     this.max = max
     this.gap = gap
@@ -565,14 +697,18 @@ export class RouteVisual {
     uniforms.maxProgress.value = max
     uniforms.breakWidth.value = gap
     uniforms.headOne.value = this.distanceAt(head)
-    uniforms.headTwo.value = this.distanceAt(second)
+    uniforms.tailLength.value = resume ? 22 : 26
+    const second = this.distanceAt(head) - 14
+    uniforms.headTwo.value =
+      resume && running && !reduced && second > 0 ? second : -1
+    uniforms.pathLength.value = this.length
     uniforms.doubleTail.value = motion === 'handoff' ? 1 : 0
     uniforms.flowStrength.value = state === 'verifying' ? 0 : 1
 
     return {
       source,
       target,
-      leaderMoved,
+      fading,
       moving:
         !reduced &&
         (running ||

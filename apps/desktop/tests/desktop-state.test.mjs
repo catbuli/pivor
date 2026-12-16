@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { PerspectiveCamera, Vector3 } from 'three'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { PerspectiveCamera, Raycaster, Vector3 } from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { register } from 'tsx/esm/api'
 
 const loader = register({
@@ -45,26 +48,57 @@ const {
 const { cliLoginError } = await load('../src/lib/cli-login-errors.ts')
 const {
   callerParticipant,
-  focusTask,
+  executionStates,
+  executionTarget,
+  focusedChain,
+  focusIndex,
+  focusQueue,
+  relationForTask,
+  visibleParticipants,
   matchesSelection,
   pendingApprovals,
   routePresentation,
   topologyCounts,
   topologyGraph,
+  turnFocusPage,
 } = await load('../src/pages/topology/model.ts')
-const { cameraFov, fitParticipants, placeParticipants, viewDirection } =
-  await load('../src/pages/topology/layout.ts')
+const { layoutLabels } = await load('../src/pages/topology/labels.ts')
+const {
+  advanceOrbit,
+  agentOutline,
+  clipPath,
+  laneOffset,
+  orbitAxes,
+  pathOffset,
+  presetOrbitStart,
+  projectedOutline,
+  cameraFov,
+  fitParticipants,
+  inspectorPanTarget,
+  orbitPoint,
+  placeParticipants,
+  presetOrbitPeriod,
+  routeCurve,
+  routeDetourWeight,
+  viewDirection,
+} = await load('../src/pages/topology/layout.ts')
+const { ParticipantLogo } = await load('../src/pages/topology/inspector.tsx')
+const { PresetIcon } = await load('../src/pages/topology/preset-icon.tsx')
+const { RouteVisual } = await load('../src/pages/topology/route-visual.ts')
+const { TopologyScene } = await load('../src/pages/topology/scene.ts')
 const {
   confirmTaskResult,
   emptyObservations,
+  findSessionTurn,
   markTaskDeparture,
   reconcileTaskList,
   taskLayer,
 } = await load('../src/pages/topology/use-topology.ts')
-const { demoEpoch, motionForTask } = await load(
+const { demoEpoch, motionForTask, transitionProgress } = await load(
   '../src/pages/topology/motion.ts',
 )
-const { demoTimeline } = await load('../src/pages/topology/demo.ts')
+const { demoAgents, demoTimeline } = await load('../src/pages/topology/demo.ts')
+const { palettes } = await load('../src/pages/topology/palette.ts')
 await loader.unregister()
 
 test('account settings require the current CLI entry to report authorization', () => {
@@ -121,7 +155,7 @@ test('topology distinguishes caller aliases, aggregated dispatches, handoff and 
     [
       ['dispatch', 'caller:antigravity', ['first', 'parallel']],
       ['handoff', 'provider:claude', ['handed']],
-      ['resume', 'provider:codex', ['resumed']],
+      ['resume', 'caller:antigravity', ['resumed']],
     ],
   )
   assert.equal(graph.runs.get('resumed').callerId, 'caller:antigravity')
@@ -134,7 +168,7 @@ test('topology distinguishes caller aliases, aggregated dispatches, handoff and 
       targetId,
       relation,
     ]),
-    [['provider:codex', 'provider:codex', 'resume']],
+    [['caller:antigravity', 'provider:codex', 'resume']],
   )
   assert.equal(graph.participants.get('provider:codex').execution.ready, false)
   assert.equal(graph.participants.get('provider:codex').mcp.state, 'installed')
@@ -183,21 +217,313 @@ test('topology places enabled and referenced Agent presets around their bound CL
     true,
   )
 
-  const slots = placeParticipants([...graph.participants.values()])
-  const parent = slots.get('provider:codex')
-  const satellite = slots.get('preset:review')
-  assert.equal(satellite.radius, parent.radius * 0.7)
-  assert.ok(satellite.position.distanceTo(parent.position) < parent.radius * 3)
-  for (const [id, placement] of slots) {
-    if (!id.startsWith('preset:')) continue
-    for (const [otherId, other] of slots) {
-      if (id === otherId) continue
-      assert.ok(
-        placement.position.distanceTo(other.position) >
-          placement.radius + other.radius,
-      )
-    }
+  const { placements, orbits } = placeParticipants([
+    ...graph.participants.values(),
+  ])
+  const parent = placements.get('provider:codex')
+  const orbit = orbits.get('provider:codex')
+  assert.equal(orbits.size, 1)
+  assert.equal(orbit.members.length, 10)
+  for (const id of orbit.members) assert.ok(placements.get(id).radius > 0)
+  for (const limit of [5, 8, 10]) {
+    const { visible, collapsed } = visibleParticipants(
+      graph,
+      limit,
+      new Set(),
+      null,
+    )
+    assert.equal(visible.filter(({ kind }) => kind === 'preset').length, limit)
+    assert.ok(visible.some(({ id }) => id === 'preset:inactive'))
+    assert.equal(collapsed.get('provider:codex') ?? 0, 10 - limit)
   }
+  const expanded = visibleParticipants(
+    graph,
+    5,
+    new Set(['provider:codex']),
+    null,
+  )
+  assert.equal(
+    expanded.visible.filter(({ kind }) => kind === 'preset').length,
+    10,
+  )
+})
+
+test('topology orbits ease into a pause and resume from the same phase', () => {
+  const motion = { angle: 0, speed: 1 }
+  for (let elapsed = 0; elapsed < presetOrbitPeriod / 4; elapsed += 16)
+    assert.equal(
+      advanceOrbit(motion, Math.min(16, presetOrbitPeriod / 4 - elapsed), false),
+      true,
+    )
+  assert.ok(Math.abs(motion.angle - Math.PI / 2) < 1e-10)
+  assert.equal(advanceOrbit(motion, 16, true), true)
+  assert.ok(motion.speed > 0 && motion.speed < 1)
+  for (let frame = 0; frame < 30; frame++) advanceOrbit(motion, 16, true)
+  const stopped = motion.angle
+  assert.equal(advanceOrbit(motion, 16, true), false)
+  assert.equal(motion.angle, stopped)
+  assert.equal(advanceOrbit(motion, 600, false), true)
+  assert.equal(motion.angle, stopped)
+  assert.equal(motion.speed, 0)
+  advanceOrbit(motion, 240, false)
+  assert.equal(motion.speed, 0.5)
+  assert.ok(motion.angle > stopped)
+  advanceOrbit(motion, 240, false)
+  assert.equal(motion.speed, 1)
+
+  const briefHover = { angle: 0, speed: 1 }
+  advanceOrbit(briefHover, 60, true)
+  advanceOrbit(briefHover, 180, false)
+  assert.equal(briefHover.speed, 0)
+  const phaseAfterBraking = briefHover.angle
+  advanceOrbit(briefHover, 600, false)
+  assert.equal(briefHover.angle, phaseAfterBraking)
+  assert.equal(briefHover.speed, 0)
+})
+
+test('topology keeps Agent groups orbiting during tasks, handoffs and camera drags', () => {
+  const parent = 'provider:codex'
+  const agent = 'preset:worker'
+  const orbit = { angle: 0, speed: 1, members: [agent] }
+  const nodes = [
+    { participant: { id: parent, kind: 'provider' }, selected: true },
+    { participant: { id: agent, kind: 'preset' }, state: 'running' },
+  ]
+  const scene = {
+    input: {
+      nodes,
+      edges: [
+        {
+          route: {
+            sourceId: 'caller:codex',
+            targetId: agent,
+            relation: 'dispatch',
+          },
+        },
+        {
+          route: {
+            sourceId: agent,
+            targetId: 'preset:reviewer',
+            relation: 'handoff',
+          },
+        },
+      ],
+    },
+    orbits: new Map([[parent, orbit]]),
+    interacting: true,
+    focused: parent,
+    reduced: { matches: false },
+    placeOrbitMembers(id, projectedOrbit, radius) {
+      assert.equal(id, parent)
+      assert.equal(projectedOrbit, orbit)
+      assert.equal(radius, 30)
+    },
+  }
+  const radii = new Map([[parent, 30]])
+  const advance = (elapsed, playing = true) =>
+    TopologyScene.prototype.advanceOrbits.call(scene, elapsed, playing, radii)
+  assert.equal(advance(1000), true)
+  assert.ok(Math.abs(orbit.angle - Math.PI / 18) < 1e-12)
+  assert.equal(scene.projectRoutes, true)
+
+  for (const hold of [
+    () => {
+      scene.hovered = parent
+    },
+    () => {
+      scene.hovered = agent
+    },
+    () => {
+      scene.focused = agent
+    },
+    () => {
+      nodes[1].selected = true
+    },
+    () => {
+      scene.input.scrubbing = true
+    },
+  ]) {
+    hold()
+    advance(240)
+    assert.equal(orbit.speed, 0)
+    const stopped = orbit.angle
+    assert.equal(advance(1000), false)
+    assert.equal(orbit.angle, stopped)
+    scene.hovered = undefined
+    scene.focused = undefined
+    nodes[1].selected = false
+    scene.input.scrubbing = false
+    advance(600)
+    assert.equal(orbit.angle, stopped)
+    assert.equal(advance(480), true)
+    assert.ok(orbit.angle > stopped)
+  }
+
+  advance(240, false)
+  const paused = orbit.angle
+  assert.equal(advance(300, false), false)
+  assert.equal(orbit.angle, paused)
+  scene.reduced.matches = true
+  assert.equal(advance(2000), false)
+  assert.equal(orbit.angle, paused)
+})
+
+test('topology clamps screen-space pan around the graph and resets smoothly', () => {
+  const camera = new PerspectiveCamera(cameraFov, 900 / 600)
+  camera.position.copy(viewDirection).multiplyScalar(18)
+  const controls = new OrbitControls(camera)
+  controls.domElement = { clientHeight: 600 }
+  controls.enableDamping = true
+  const placements = new Map([
+    ['caller:claude', { position: new Vector3(-2, 0, 4), radius: 1 }],
+    ['provider:codex', { position: new Vector3(6, 0, 0), radius: 1 }],
+  ])
+  const scene = {
+    controls,
+    camera,
+    width: 900,
+    height: 600,
+    bottomInset: 0,
+    placements,
+    orbits: new Map(),
+    reduced: { matches: false },
+    cameraChanged() {},
+  }
+  const fit = (reset) => TopologyScene.prototype.fitCamera.call(scene, reset)
+  fit()
+  const center = new Vector3(2, 0, 2)
+  assert.ok(controls.cursor.equals(center))
+  assert.ok(controls.target.equals(center))
+  const offset = camera.position.clone().sub(center)
+  controls.pan(60, 30)
+  assert.ok(controls.target.distanceTo(center) < 1)
+  assert.ok(controls.target.y > 0)
+  for (let frame = 0; frame < 8; frame++) controls.pan(500, 500)
+  assert.ok(Math.abs(controls.target.distanceTo(center) - 9) < 1e-12)
+  assert.ok(
+    camera.position.clone().sub(controls.target).distanceTo(offset) < 1e-12,
+  )
+  const dragged = controls.target.clone()
+  scene.cameraAdjusted = true
+  fit()
+  assert.ok(controls.target.equals(dragged))
+
+  fit(true)
+  assert.ok(controls.target.distanceTo(dragged) < 1e-12)
+  const start = scene.cameraMotion.startedAt
+  const advanceReset = (time) => {
+    const moving = TopologyScene.prototype.advanceCameraMotion.call(scene, time)
+    controls.update()
+    return moving
+  }
+  assert.equal(advanceReset(start + 180), true)
+  assert.ok(Math.abs(controls.target.distanceTo(center) - 4.5) < 1e-12)
+  assert.equal(advanceReset(start + 360), true)
+  assert.equal(advanceReset(start + 376), false)
+  assert.ok(controls.target.distanceTo(center) < 1e-12)
+  assert.ok(camera.position.clone().sub(center).distanceTo(offset) < 1e-12)
+
+  controls.pan(60, 30)
+  assert.ok(controls.target.distanceTo(center) > 0)
+  scene.reduced.matches = true
+  fit(true)
+  assert.ok(controls.target.equals(center))
+  assert.equal(scene.cameraMotion, undefined)
+})
+
+test('topology inspector avoidance clears both route endpoints with bounded screen-space pan', () => {
+  const camera = new PerspectiveCamera(cameraFov, 1.5)
+  camera.position.set(4, 7, 15)
+  camera.lookAt(0, 0, 0)
+  camera.setViewOffset(900, 600, 0, 28, 900, 600)
+  camera.updateMatrixWorld()
+  const viewport = { width: 900, height: 600 }
+  const panel = { left: 620, top: 20, bottom: 545 }
+  const anchor = (x, y, z, halfWidth) => ({
+    position: new Vector3(x / 450 - 1, 1 - y / 300, z).unproject(camera),
+    halfWidth,
+    halfHeight: 20,
+  })
+  const safe = anchor(450, 300, 0.98, 25)
+  const below = anchor(715, 575, 0.98, 25)
+  const nearby = anchor(705, 300, 0.965, 25)
+  const farther = anchor(690, 300, 0.988, 45)
+  const origin = new Vector3()
+  const pan = (points, target = origin, radius = 9) =>
+    inspectorPanTarget(camera, viewport, panel, points, target, origin, radius)
+  assert.equal(pan([safe, below]), undefined)
+  const right = new Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
+  const bounded = pan([farther], right.clone().multiplyScalar(8.5))
+  assert.ok(Math.abs(bounded.length() - 9) < 1e-10)
+  assert.equal(pan([farther], right.clone().multiplyScalar(9)), undefined)
+
+  const target = pan([nearby, farther])
+  const offset = camera.position.clone()
+  camera.position.add(target)
+  camera.lookAt(target)
+  camera.updateMatrixWorld()
+  assert.ok(camera.position.clone().sub(target).distanceTo(offset) < 1e-12)
+  const edges = [nearby, farther].map(({ position, halfWidth }) => {
+    const p = position.clone().project(camera)
+    assert.ok(Math.abs((1 - p.y) * 300 - 300) < 1e-10)
+    return (p.x + 1) * 450 + halfWidth
+  })
+  assert.ok(Math.abs(Math.max(...edges) - (panel.left - 24)) < 1e-10)
+})
+
+test('topology focuses real endpoints, same-session rounds and handoff chains without widening through shared lanes', () => {
+  const tasks = [
+    { id: 'first', caller: 'Codex', agent_id: 'worker', session_id: 'original' },
+    { id: 'next', caller: 'Antigravity', agent_id: 'worker', session_id: 'original', parent_task_id: 'first' },
+    {
+      id: 'review',
+      caller: 'Codex',
+      cli_id: 'claude',
+      agent_id: 'reviewer',
+      session_id: 'review-session',
+      handoff: {
+        source_task_id: 'unlisted-original-round',
+        source_session_id: 'original',
+        source_cli_id: 'codex',
+        source_agent_id: 'worker',
+      },
+    },
+    { id: 'review-next', caller: 'DeepSeek', cli_id: 'claude', agent_id: 'reviewer', session_id: 'review-session', parent_task_id: 'review' },
+    { id: 'shared-lane', caller: 'Codex', agent_id: 'worker', session_id: 'parallel' },
+    { id: 'parallel-next', caller: 'ZCode', agent_id: 'worker', session_id: 'parallel', parent_task_id: 'shared-lane' },
+    { id: 'unrelated', caller: 'Hermes', cli_id: 'hermes', session_id: 'outside' },
+  ].map((record) => ({
+    ...task,
+    cli_id: 'codex',
+    handoff: null,
+    parent_task_id: null,
+    ...record,
+  }))
+  const graph = topologyGraph(tasks, null, [], ['Idle Caller'])
+  const route = (id) => graph.runs.get(id).routeId
+  const chain = (kind, id, active = true) => focusedChain(graph, { kind, id }, active)
+  const selectedTask = chain('task', 'next')
+  assert.deepEqual(selectedTask.routes, new Set(
+    ['first', 'next', 'review', 'review-next'].map(route),
+  ))
+  assert.deepEqual(chain('task', 'review-next').routes, selectedTask.routes)
+  assert.deepEqual(selectedTask.participants, new Set([
+    'caller:antigravity',
+    'caller:codex',
+    'caller:deepseek',
+    'preset:worker',
+    'preset:reviewer',
+    'provider:codex',
+    'provider:claude',
+  ]))
+  assert.equal(route('first'), route('shared-lane'))
+  assert.ok(chain('route', route('first')).routes.has(route('parallel-next')))
+  assert.ok(chain('participant', 'provider:codex').routes.has(route('review')))
+  assert.ok(chain('participant', 'caller:deepseek').routes.has(route('first')))
+  assert.equal(selectedTask.routes.has(route('parallel-next')), false)
+  assert.equal(selectedTask.routes.has(route('unrelated')), false)
+  assert.equal(chain('participant', 'caller:custom:idle caller', false), undefined)
+  assert.equal(focusedChain(graph, null, true), undefined)
 })
 
 test('topology routes cross-Agent handoffs, Agent resumes, and CLI fallbacks', () => {
@@ -243,17 +569,14 @@ test('topology routes cross-Agent handoffs, Agent resumes, and CLI fallbacks', (
     graph.participants.get('preset:author').parentId,
     'provider:claude',
   )
-  assert.equal(
-    graph.participants.get('preset:removed').parentId,
-    'provider:codex',
-  )
+  assert.equal(graph.participants.has('preset:removed'), false)
   assert.deepEqual(routeFor(review), [
     'preset:author',
     'preset:reviewer',
     'handoff',
   ])
   assert.deepEqual(routeFor(resume), [
-    'preset:reviewer',
+    'caller:unknown',
     'preset:reviewer',
     'resume',
   ])
@@ -264,7 +587,7 @@ test('topology routes cross-Agent handoffs, Agent resumes, and CLI fallbacks', (
   ])
   for (const fallback of fallbacks)
     assert.deepEqual(routeFor(fallback), [
-      'provider:codex',
+      'caller:unknown',
       'provider:codex',
       'resume',
     ])
@@ -275,6 +598,36 @@ test('topology routes cross-Agent handoffs, Agent resumes, and CLI fallbacks', (
     }),
     true,
   )
+  for (const [run, id] of [
+    [resume, 'preset:author'],
+    [fallbacks[0], 'preset:reviewer'],
+  ])
+    assert.equal(
+      matchesSelection(graph, run.id, { kind: 'participant', id }),
+      false,
+    )
+  const rebound = topologyGraph(
+    [resume],
+    null,
+    [],
+    [],
+    [{ ...target, cli_id: 'claude' }],
+  )
+  const historical = rebound.participants.get('preset:reviewer@codex')
+  assert.equal(historical.parentId, 'provider:codex')
+  assert.equal(
+    rebound.participants.get('preset:reviewer').parentId,
+    'provider:claude',
+  )
+  assert.equal(
+    matchesSelection(rebound, resume.id, {
+      kind: 'participant',
+      id: 'preset:reviewer',
+    }),
+    false,
+  )
+  assert.equal(relationForTask(resume), 'resume')
+  assert.equal(executionTarget(fallbacks[0]), 'provider:codex')
 })
 
 test('topology fits the 3D node bounds around their center in wide and narrow viewports', () => {
@@ -286,7 +639,13 @@ test('topology fits the 3D node bounds around their center in wide and narrow vi
   const empty = fitParticipants([], 1200, 640)
   assert.deepEqual(empty.center.toArray(), [0, 0, 0])
   const wide = fitParticipants(nodes, 1200, 640)
-  const narrow = fitParticipants(nodes, 390, 640, 58)
+  const narrow = fitParticipants(
+    nodes,
+    390,
+    640,
+    58,
+    new Map([[nodes[2], { x: 78, y: 84 }]]),
+  )
   assert.deepEqual(wide.center.toArray(), [-3, 2.5, 1])
   assert.ok(narrow.distance > wide.distance)
 
@@ -474,6 +833,7 @@ test('T07 mixed running, waiting and failed tasks share a running route', () => 
   })
   assert.equal(presentation.primaryState, 'running')
   assert.deepEqual(presentation.activeTaskIds, [running.id, waiting.id])
+  assert.equal(presentation.feedbackCount, 1)
   assert.equal(presentation.runningCount, 1)
   assert.equal(presentation.waitingCount, 1)
   assert.equal(presentation.transition.kind, 'failed')
@@ -498,43 +858,161 @@ test('T08 parallel dispatches aggregate active IDs and state counts by route', (
   assert.equal(view.queuedCount, 1)
   assert.equal(view.cancellingCount, 1)
   assert.equal(view.activeTaskIds.length, 4)
+  assert.equal(view.feedbackCount, 0)
 })
 
-test('T10 node focus excludes unrelated tasks and holds nonurgent focus for four seconds', () => {
+test('route presentation separates retained results from active and verifying tasks', () => {
+  const failed = round(1, { state: 'failed' })
+  const succeeded = round(2, { state: 'succeeded' })
+  const unconfirmed = round(3)
+  const records = [failed, succeeded, unconfirmed]
+  const layer = { records, verifying: new Set([unconfirmed.id]), motion: new Map() }
+  const finished = routePresentation([failed, succeeded], layer)
+  assert.deepEqual(finished.activeTaskIds, [])
+  assert.equal(finished.feedbackCount, 2)
+  assert.equal(finished.primaryState, 'failed')
+  const mixed = routePresentation(records, layer)
+  assert.deepEqual(mixed.activeTaskIds, [])
+  assert.equal(mixed.feedbackCount, 2)
+  assert.equal(mixed.primaryState, 'verifying')
+  const verifying = routePresentation([unconfirmed], layer)
+  assert.deepEqual(verifying.activeTaskIds, [])
+  assert.equal(verifying.feedbackCount, 0)
+})
+
+test('T10 focus queue sorts by approval, state, creation time and ID', () => {
   const first = round(1)
-  const next = round(2, { cli_id: 'claude', session_id: 'second-session' })
+  const next = round(2)
+  const tie = { ...next, id: 'round-2-z' }
+  const failed = round(3, { state: 'failed' })
+  const success = round(4, { state: 'succeeded' })
+  const verifying = round(5)
   const layer = {
-    records: [first, next],
+    records: [first, tie, success, failed, next, verifying, waiting],
+    motion: new Map(),
+    verifying: new Set([verifying.id]),
+  }
+  assert.deepEqual(focusQueue(layer, new Set([waiting.id])), [
+    waiting, failed, next, tie, first, success,
+  ])
+  const finished = terminalRound(first, 'failed', 1000)
+  assert.equal(focusQueue(taskLayer(finished.entries, 4999), new Set()).length, 1)
+  assert.deepEqual(focusQueue(taskLayer(finished.entries, 5000), new Set()), [])
+})
+
+test('T10 focus paging follows the selected canvas route or participant and wraps by task ID', () => {
+  const first = round(1, { agent_id: 'worker', agent_name: 'Worker' })
+  const next = round(2, {
+    cli_id: 'claude',
+    session_id: 'second-session',
+    parent_task_id: 'previous',
+  })
+  const latest = round(3, { caller: 'Claude Desktop' })
+  const layer = {
+    records: [first, next, latest],
     motion: new Map(),
     verifying: new Set(),
   }
+  const queue = focusQueue(layer, new Set())
   const graph = topologyGraph(layer.records, null, [])
-  const held = { id: first.id, since: 500 }
-  const select = (id) => ({ kind: 'participant', id })
-  assert.equal(
-    focusTask(
-      graph,
-      layer,
-      select('provider:hermes'),
-      500,
-      new Set([next.id]),
-      held,
-    ),
-    undefined,
+  const worker = { kind: 'participant', id: 'preset:worker' }
+  const route = { kind: 'route', id: graph.runs.get(next.id).routeId }
+  assert.equal(focusIndex(queue, graph, null), 0)
+  assert.equal(focusIndex(queue, graph, worker), 2)
+  assert.equal(focusIndex(queue, graph, route), 1)
+  assert.equal(focusIndex(queue, graph, { kind: 'task', id: first.id }), 2)
+  assert.equal(focusIndex(queue, graph, worker, next.id), 1)
+  assert.equal(focusIndex([next, latest, first], graph, worker, next.id), 0)
+  assert.equal(focusIndex([latest, first], graph, worker, next.id), 1)
+  assert.equal(turnFocusPage(queue, 0, -1), first.id)
+  assert.equal(turnFocusPage(queue, 2, 1), latest.id)
+  assert.equal(turnFocusPage(queue, 1, 1), first.id)
+  assert.equal(turnFocusPage([], 0, 1), undefined)
+})
+
+test('T10 route badges keep their anchor and sibling offset as projections intersect', () => {
+  const makeLabel = (id, height = 20, keyboardOnly = false) => ({
+    dataset: { topologyAnchor: id },
+    offsetWidth: 60,
+    offsetHeight: height,
+    style: {},
+    classList: { contains: (name) => keyboardOnly && name === 'topology-route-keyboard' },
+  })
+  const dispatch = makeLabel('dispatch-a')
+  const sibling = makeLabel('dispatch-b')
+  const tall = makeLabel('dispatch-c', 28)
+  const fourth = makeLabel('dispatch-d')
+  const added = makeLabel('dispatch-0')
+  const keyboard = makeLabel('dispatch-keyboard', 20, true)
+  const resume = makeLabel('resume')
+  const handoff = makeLabel('handoff')
+  const icon = makeLabel('icon:caller:test')
+  const stage = {
+    clientWidth: 720,
+    clientHeight: 480,
+    querySelectorAll(selector) {
+      assert.equal(selector, '[data-topology-anchor]')
+      return [dispatch, sibling, tall, fourth, added, keyboard, resume, handoff, icon]
+    },
+  }
+  const calls = []
+  let x = 420
+  const routeFor = ({ dataset }) => {
+      const id = dataset.topologyAnchor
+      const relation = id.startsWith('dispatch') ? 'dispatch' : id
+      return [id, {
+        model: { route: { sourceId: 'caller:test', relation } },
+        anchor(fraction, offset) {
+          calls.push([id, fraction, offset])
+          return { point: { x, y: 200 + offset, visible: true } }
+        },
+      }]
+  }
+  const routes = new Map(
+    [dispatch, sibling, tall, fourth, keyboard, resume, handoff].map(routeFor),
   )
-  assert.equal(
-    focusTask(
-      graph,
-      layer,
-      select('provider:codex'),
-      500,
-      new Set([next.id]),
-      held,
-    ).id,
-    first.id,
+  const slots = new Map()
+  layoutLabels(stage, [], routes, 50, slots)
+  const expected = [
+    ['dispatch-a', 0.3, 22],
+    ['dispatch-b', 0.3, 22],
+    ['dispatch-c', 0.3, 22],
+    ['dispatch-d', 0.3, 22],
+    ['dispatch-keyboard', 0.3, 22],
+    ['resume', 0.53, -20],
+    ['handoff', 0.68, 16],
+  ]
+  assert.deepEqual(calls.splice(0), expected)
+  assert.equal(resume.style.transform, 'translate3d(390.00px, 170.00px, 0)')
+  assert.equal(slots.has(keyboard.dataset.topologyAnchor), false)
+  const badgeTop = (label) => Number(label.style.transform.match(/, ([\d.-]+)px/)[1])
+  const ordered = [dispatch, sibling, tall, fourth].sort((a, b) => badgeTop(a) - badgeTop(b))
+  for (let index = 1; index < ordered.length; index++) {
+    const previous = ordered[index - 1]
+    assert.ok(badgeTop(ordered[index]) - badgeTop(previous) >= previous.offsetHeight + 2)
+  }
+
+  x = 419
+  const center = { x, y: 180, visible: true }
+  layoutLabels(
+    stage,
+    [{ id: 'caller:test', center, rest: center, radius: 30 }],
+    new Map([...routes].reverse()),
+    50,
+    slots,
   )
-  assert.equal(focusTask(graph, layer, null, 4499, new Set(), held), held)
-  assert.equal(focusTask(graph, layer, null, 4500, new Set(), held).id, next.id)
+  assert.deepEqual(calls, [...expected].reverse())
+  assert.equal(resume.style.transform, 'translate3d(389.00px, 170.00px, 0)')
+  const retained = [sibling, tall, fourth]
+  const before = retained.map((label) => label.style.transform)
+  routes.delete(dispatch.dataset.topologyAnchor)
+  layoutLabels(stage, [], routes, 50, slots)
+  assert.deepEqual(retained.map((label) => label.style.transform), before)
+  const [addedId, addedRoute] = routeFor(added)
+  routes.set(addedId, addedRoute)
+  layoutLabels(stage, [], routes, 50, slots)
+  assert.deepEqual(retained.map((label) => label.style.transform), before)
+  assert.equal(slots.get(addedId), 0)
 })
 
 test('T12 repeated terminal and stale active updates cannot replay feedback', () => {
@@ -562,7 +1040,7 @@ test('T13 resuming a handed-off round does not play handoff again', () => {
   )
   assert.equal(
     motionForTask(resumed, undefined, {}, 200, true).transition.kind,
-    'dispatch',
+    'resumeStart',
   )
 })
 
@@ -1506,4 +1984,391 @@ test('MCP diagnostics localize known messages without dropping paths, errors, or
   assert.equal(mcpDetail(shared), shared)
   assert.equal(mcpDetail(web), web)
   for (const [detail] of agentChecks) assert.equal(mcpDetail(detail), detail)
+})
+
+test('topology uses the same Lucide Bot for configured and historical Agent presets', () => {
+  const icon = renderToStaticMarkup(createElement(PresetIcon))
+  assert.match(icon, /class="lucide lucide-bot topology-preset-icon"/)
+  assert.match(icon, /width="20" height="20"/)
+  for (const [name, configured] of [
+    ['架构师', true],
+    ['Worker', true],
+    ['评审', false],
+    ['Custom Agent', false],
+  ]) {
+    const participant = {
+      kind: 'preset',
+      name,
+      cliId: 'codex',
+      preset: configured ? { name } : undefined,
+    }
+    assert.equal(
+      renderToStaticMarkup(createElement(ParticipantLogo, { participant })),
+      icon,
+    )
+  }
+})
+
+test('R01–R20 preserve caller identity and execution states', () => {
+  const records = Array.from({ length: 7 }, (_, index) => ({
+    ...task,
+    id: String(index),
+    caller: 'Client ' + index,
+    parent_task_id: null,
+    agent_id: 'worker',
+  }))
+  records[0].handoff = { source_cli_id: 'claude', source_agent_id: 'author' }
+  records[1].state = 'waiting_input'
+  records[2].state = 'queued'
+  const graph = topologyGraph(records, null, [], [])
+  const { placements } = placeParticipants([...graph.participants.values()])
+  const callerY = [...placements]
+    .filter(([id]) => id.startsWith('caller:'))
+    .map(
+      ([, node]) =>
+        node.position.clone().project(
+          (() => {
+            const camera = new PerspectiveCamera(cameraFov, 1000 / 660)
+            camera.position.copy(viewDirection).multiplyScalar(18)
+            camera.lookAt(0, 0, 0)
+            camera.updateMatrixWorld()
+            return camera
+          })(),
+        ).y,
+    )
+  assert.equal(callerY.length, 7)
+  assert.ok(
+    callerY
+      .slice(1)
+      .every(
+        (y, index) =>
+          Math.abs(y - callerY[index] - (callerY[1] - callerY[0])) < 1e-10,
+      ),
+  )
+  for (const record of records)
+    assert.equal(
+      graph.runs.get(record.id).callerId,
+      callerParticipant(record.caller).id,
+    )
+  const layer = { records, verifying: new Set(), motion: new Map() }
+  const states = executionStates(graph, layer, new Set(['1']))
+  assert.equal(states.get('preset:worker'), 'approval')
+  for (const id of [
+    'preset:author',
+    'provider:codex',
+    'provider:claude',
+    'caller:other',
+  ])
+    assert.equal(states.has(id), false)
+  assert.equal(
+    executionStates(graph, layer, new Set()).get('preset:worker'),
+    'waiting',
+  )
+  const verifying = { ...layer, verifying: new Set(['1']) }
+  assert.equal(
+    executionStates(graph, verifying, new Set(['1'])).get('preset:worker'),
+    'running',
+  )
+})
+
+test('G01–G18 orbit stays in a screen ellipse and endpoints clip to silhouettes', () => {
+  assert.equal(presetOrbitPeriod, 36000)
+  assert.ok(Math.abs(presetOrbitStart - (7 * Math.PI) / 6) < 1e-12)
+  const present = new Set(['dispatch', 'resume', 'handoff'])
+  assert.deepEqual(
+    [...present].map((relation) => laneOffset(relation, present)),
+    [-16, 0, 16],
+  )
+  assert.deepEqual(
+    ['dispatch', 'resume'].map((relation) =>
+      laneOffset(relation, new Set(['dispatch', 'resume'])),
+    ),
+    [-8, 8],
+  )
+  assert.deepEqual(
+    [0, 0.5, 1].map((t) => pathOffset(t, 16)),
+    [0, 16, 0],
+  )
+  const camera = new PerspectiveCamera(cameraFov, 900 / 650)
+  camera.position.copy(viewDirection).multiplyScalar(18)
+  camera.lookAt(0, 0, 0)
+  camera.updateMatrixWorld()
+  const project = (point) => {
+    const p = point.clone().project(camera)
+    return { x: (p.x + 1) * 450, y: (1 - p.y) * 325 }
+  }
+  const center = { x: 550, y: 300 }
+  const axes = orbitAxes(28, 85, 10)
+  const orbit = (angle) =>
+    orbitPoint(
+      center,
+      axes,
+      angle,
+      0.4,
+      camera,
+      900,
+      650,
+      new Raycaster(),
+      new Vector3(),
+    )
+  assert.ok(2 * axes.b * Math.sin(Math.PI / 10) >= 52)
+  for (const angle of [0, Math.PI / 2, Math.PI, presetOrbitStart]) {
+    const world = orbit(angle)
+    const { x, y } = project(world)
+    assert.ok(Math.abs(world.y - 0.4) < 1e-10)
+    assert.ok(
+      Math.abs(
+        ((x - center.x) / axes.a) ** 2 + ((y - center.y) / axes.b) ** 2 - 1,
+      ) < 1e-10,
+    )
+  }
+  const icon = agentOutline({ x: 100, y: 100 })
+  assert.equal(icon({ x: 109.5, y: 100 }), 0)
+  assert.equal(icon({ x: 100, y: 90.5 }), 0)
+  assert.ok(icon({ x: 109.5, y: 109.5 }) > 0)
+  const diagonal = 6.5 + 3 / Math.sqrt(2)
+  assert.ok(Math.abs(icon({ x: 100 + diagonal, y: 100 + diagonal })) < 1e-10)
+  const body = projectedOutline([
+    { x: 0, y: 75 },
+    { x: 40, y: 75 },
+    { x: 40, y: 125 },
+    { x: 0, y: 125 },
+  ])
+  const segment = (t) => ({ x: 20 + t * 80, y: 100 })
+  const clipped = clipPath(80, segment, (point) => body(point) - 0.35, icon)
+  assert.ok(Math.abs(segment(clipped.from).x - 40.35) < 0.001)
+  assert.ok(Math.abs(segment(clipped.to).x - 90.5) < 0.001)
+
+  const route = {
+    id: 'route',
+    sourceId: 'preset:source',
+    targetId: 'preset:target',
+    relation: 'resume',
+  }
+  const source = { position: new Vector3(-3, 0, 0), radius: 0.2 }
+  const target = { position: new Vector3(3, 0, 0), radius: 0.2 }
+  const curve = routeCurve(route, source, target)
+  const visual = new RouteVisual(
+    {
+      route,
+      emphasis: 'normal',
+      presentation: {
+        primaryState: 'running',
+        activeTaskIds: ['task'],
+        waitingCount: 0,
+      },
+    },
+    curve,
+  )
+  const sourceOutline = agentOutline(project(source.position))
+  const targetOutline = agentOutline(project(target.position))
+  const obstacle = agentOutline(visualAnchor(curve, project))
+  visual.project(
+    camera,
+    900,
+    650,
+    sourceOutline,
+    targetOutline,
+    [obstacle],
+    0,
+    1,
+    16,
+  )
+  assert.ok(Math.abs(sourceOutline(visual.anchor(0).point)) < 0.001)
+  const endpoint = visual.anchor(1).point
+  assert.ok(Math.abs(targetOutline(endpoint)) < 0.001)
+  assert.ok(obstacle(visual.anchor(0.5).point) > 2)
+  const firstLane = visual.anchor(0.5).point
+  visual.project(
+    camera,
+    900,
+    650,
+    sourceOutline,
+    targetOutline,
+    [obstacle],
+    0,
+    1,
+    16,
+  )
+  assert.deepEqual(visual.anchor(0.5).point, firstLane)
+  visual.render(0, 0, false, palettes.light)
+  const [ribbon, markers] = visual.group.children
+  const arrow = markers.geometry.attributes.center
+  assert.ok(Math.abs(arrow.getX(0) - endpoint.x) < 0.001)
+  assert.ok(Math.abs(arrow.getY(0) - endpoint.y) < 0.001)
+  assert.equal(markers.geometry.attributes.style.getX(6), 6)
+  assert.equal(
+    ribbon.material.uniforms.bodyColor.value.getHexString(),
+    '4f5e99',
+  )
+  visual.dispose()
+})
+
+function visualAnchor(curve, project) {
+  return project(curve.getPoint(0.5, new Vector3()))
+}
+
+test('a full Agent orbit keeps the rendered curve and its badge continuous across detour changes', () => {
+  const width = 900
+  const height = 650
+  const camera = new PerspectiveCamera(cameraFov, width / height)
+  camera.position.copy(viewDirection).multiplyScalar(18)
+  camera.lookAt(0, 0, 0)
+  camera.updateMatrixWorld()
+  const ray = new Raycaster()
+  const worldAt = (center, axes, angle, y) =>
+    orbitPoint(center, axes, angle, y, camera, width, height, ray, new Vector3())
+  const project = (point) => {
+    const p = point.clone().project(camera)
+    return { x: ((p.x + 1) * width) / 2, y: ((1 - p.y) * height) / 2 }
+  }
+  const outline = (center, horizontal, vertical) => projectedOutline(
+    Array.from({ length: 16 }, (_, index) => ({
+      x: center.x + horizontal * Math.cos(index * Math.PI / 8),
+      y: center.y + vertical * Math.sin(index * Math.PI / 8),
+    })),
+  )
+  const parent = { x: 490, y: 320 }
+  const caller = { x: 240, y: 335 }
+  const axes = orbitAxes(30, 65, 3)
+  const orbit = { angle: presetOrbitStart, speed: 1 }
+  const source = { position: worldAt(caller, { a: 0, b: 0 }, 0, 0), radius: 0.48 }
+  const placeTarget = () => ({ position: worldAt(parent, axes, orbit.angle, 0.45), radius: 0.2 })
+  const callerOutline = outline(caller, 25, 21)
+  const obstacles = [outline(parent, 38, 38)]
+  const route = { id: 'orbiting', sourceId: 'caller:test', targetId: 'preset:worker', relation: 'resume' }
+  const model = { route, presentation: { primaryState: 'running' }, emphasis: 'normal' }
+  const visual = new RouteVisual(model, routeCurve(route, source, placeTarget()))
+  const direct = new RouteVisual(model, routeCurve(route, source, placeTarget()))
+  const badge = {
+    dataset: { topologyAnchor: route.id },
+    offsetWidth: 60,
+    offsetHeight: 20,
+    style: {},
+    classList: { contains: () => false },
+  }
+  const stage = { clientWidth: width, clientHeight: height, querySelectorAll: () => [badge] }
+  const routes = new Map([[route.id, visual]])
+  const slots = new Map()
+  const delta = 16
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+  let previous
+  let crossings = 0
+  let largestOrbitStep = 0
+  let largestCurveStep = 0
+  let largestBadgeStep = 0
+  let largestDetour = 0
+  for (let time = 0; time <= presetOrbitPeriod; time += delta) {
+    const target = placeTarget()
+    const center = project(target.position)
+    const weight = routeDetourWeight(parent.y, center.y)
+    const targetOutline = agentOutline(center)
+    visual.updateEndpoints(source, target)
+    visual.project(camera, width, height, callerOutline, targetOutline, obstacles, 0, weight, delta)
+    direct.updateEndpoints(source, target)
+    direct.project(camera, width, height, callerOutline, targetOutline, [], 0, 0, delta)
+    const curve = [0.15, 0.35, 0.5, 0.65, 0.85].map((t) => visual.anchor(t).point)
+    layoutLabels(stage, [], routes, 0, slots)
+    assert.equal(badge.style.visibility, 'visible')
+    const [, x, y] = badge.style.transform.match(/translate3d\(([-\d.]+)px, ([-\d.]+)px/)
+    const current = { center, curve, badge: { x: Number(x), y: Number(y) } }
+    largestDetour = Math.max(largestDetour, distance(curve[2], direct.anchor(0.5).point))
+    if (previous) {
+      if ((center.y < parent.y) !== (previous.center.y < parent.y)) crossings++
+      largestOrbitStep = Math.max(largestOrbitStep, distance(center, previous.center))
+      largestCurveStep = Math.max(largestCurveStep, ...curve.map((point, index) =>
+        distance(point, previous.curve[index]),
+      ))
+      largestBadgeStep = Math.max(largestBadgeStep, distance(current.badge, previous.badge))
+    }
+    previous = current
+    advanceOrbit(orbit, delta, false)
+  }
+  assert.equal(crossings, 2)
+  assert.ok(largestOrbitStep > 0.2 && largestOrbitStep < 0.3, `Agent step: ${largestOrbitStep}px`)
+  assert.ok(largestDetour > 12, `detour: ${largestDetour}px`)
+  assert.ok(largestCurveStep < 2, `curve step: ${largestCurveStep}px`)
+  assert.ok(largestBadgeStep < 2, `badge step: ${largestBadgeStep}px`)
+  visual.dispose()
+  direct.dispose()
+})
+
+test('native resume launch and input unpause have independent timing', () => {
+  const resumed = round(2, { parent_task_id: 'first' })
+  const start = motionForTask(resumed, undefined, {}, 100, true).transition
+  const unpause = motionForTask(
+    resumed,
+    { ...resumed, state: 'waiting_input' },
+    {},
+    100,
+    true,
+  ).transition
+  const dequeued = motionForTask(
+    resumed,
+    { ...resumed, state: 'queued' },
+    {},
+    100,
+    true,
+  ).transition
+  assert.equal(start.kind, 'resumeStart')
+  assert.equal(dequeued.kind, 'resumeStart')
+  assert.equal(unpause.kind, 'unpause')
+  assert.equal(transitionProgress(start, 400), 0.5)
+  assert.equal(transitionProgress(start, 700), 1)
+  assert.equal(transitionProgress(unpause, 310), 0.5)
+  assert.equal(transitionProgress(unpause, 520), 1)
+})
+
+test('session turn lookup uses the latest count, paginates older turns and discards stale pages', async () => {
+  const session = { id: 'session', latest_task_id: '25', task_count: 25 }
+  const requests = []
+  const fetchPage = async (request) => {
+    requests.push(request)
+    return request.cursor
+      ? { session, tasks: [{ id: '21' }, { id: '22' }], next_cursor: null }
+      : {
+          session,
+          tasks: Array.from({ length: 20 }, (_, index) => ({
+            id: String(index + 1),
+          })),
+          next_cursor: '20',
+        }
+  }
+  assert.equal(await findSessionTurn('session', '25', fetchPage), 25)
+  assert.equal(requests.length, 1)
+  assert.equal(await findSessionTurn('session', '22', fetchPage), 22)
+  assert.deepEqual(requests.at(-1), {
+    session_id: 'session',
+    cursor: '20',
+    limit: 20,
+  })
+  assert.equal(
+    await findSessionTurn('session', '22', fetchPage, () => false),
+    undefined,
+  )
+  assert.equal(requests.at(-1).cursor, null)
+})
+
+test('rehearsal shows three Agents and separates concurrent dispatch and resume lanes', () => {
+  const t = (key) => key
+  const time = 11100
+  const sample = taskLayer(demoTimeline(time, null, t), demoEpoch + time)
+  const graph = topologyGraph(sample.records, null, [], [], demoAgents(t))
+  const reviewer = [...graph.routes.values()].filter(
+    ({ targetId }) => targetId === 'preset:reviewer',
+  )
+  assert.equal(
+    graph.participants.get('preset:worker').parentId,
+    'provider:codex',
+  )
+  assert.deepEqual(
+    new Set(reviewer.map(({ relation }) => relation)),
+    new Set(['resume', 'dispatch']),
+  )
+  assert.ok(reviewer.every(({ sourceId }) => sourceId === 'caller:antigravity'))
+  const resume = graph.runs.get('demo-resume').task
+  const previous = demoTimeline(time, null, t).get(resume.parent_task_id).task
+  assert.equal(resume.session_id, previous.session_id)
+  assert.equal(resume.provider_session_id, previous.provider_session_id)
+  assert.equal(resume.handoff.source_agent_id, 'architect')
 })

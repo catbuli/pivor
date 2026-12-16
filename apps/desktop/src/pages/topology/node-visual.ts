@@ -6,16 +6,16 @@ import {
   LatheGeometry,
   MathUtils,
   Mesh,
-  MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   PlaneGeometry,
   ShaderMaterial,
   Shape,
-  SphereGeometry,
   Vector2,
+  Vector3,
 } from 'three'
-import { nodeRotationMs } from './motion'
+import { projectedOutline, type ScreenCoordinate } from './layout'
+import { FocusOpacity, nodeRotationMs } from './motion'
 import type { TopologyPalette } from './palette'
 import type { NodeVisualModel } from './types'
 
@@ -271,10 +271,8 @@ export class NodeVisual {
   private readonly status: ReturnType<typeof ring>
   private readonly selection: ReturnType<typeof ring>
   private readonly waves: ReturnType<typeof ring>[]
-  private readonly port = new Mesh(
-    new SphereGeometry(0.068, 16, 12),
-    new MeshBasicMaterial(),
-  )
+  private readonly outlineMeshes: { mesh: Mesh; points: Vector3[] }[]
+  private readonly focusOpacity = new FocusOpacity()
   private lift = 0
 
   constructor(readonly model: NodeVisualModel) {
@@ -313,7 +311,11 @@ export class NodeVisual {
             callerBase.bevel,
           )
         : bevel(0.95, 0.135, 0.044),
-      new MeshStandardMaterial({ metalness: 0.52, roughness: 0.34 }),
+      new MeshStandardMaterial({
+        metalness: 0.52,
+        roughness: 0.34,
+        transparent: true,
+      }),
     )
     this.metal = new Mesh(
       caller
@@ -324,12 +326,20 @@ export class NodeVisual {
             callerRim.bevel,
           )
         : bevel(0.99, 0.064, 0.028),
-      new MeshStandardMaterial({ metalness: 0.72, roughness: 0.22 }),
+      new MeshStandardMaterial({
+        metalness: 0.72,
+        roughness: 0.22,
+        transparent: true,
+      }),
     )
     if (!caller) {
       this.inner = new Mesh(
         bevel(0.88, 0.036, 0.015),
-        new MeshStandardMaterial({ metalness: 0.64, roughness: 0.24 }),
+        new MeshStandardMaterial({
+          metalness: 0.64,
+          roughness: 0.24,
+          transparent: true,
+        }),
       )
       this.inner.position.y = 0.142
       this.body.add(this.inner)
@@ -351,6 +361,7 @@ export class NodeVisual {
         clearcoatRoughness: 0.1,
         ior: 1.46,
         transmission: 0,
+        transparent: true,
       }),
     )
     this.edge = new Mesh(
@@ -377,8 +388,6 @@ export class NodeVisual {
     this.waves.forEach((wave) => {
       wave.position.y = 0.17
     })
-    this.port.position.set(caller ? 0.96 : 0.97, 0.15, 0)
-    this.port.visible = caller
     this.body.add(
       this.base,
       this.metal,
@@ -386,12 +395,37 @@ export class NodeVisual {
       this.edge,
       this.status,
       this.selection,
-      this.port,
       ...this.waves,
     )
     this.shadow.renderOrder = -1
     this.shadow.rotation.order = 'YXZ'
     this.group.add(this.shadow, this.body)
+    this.outlineMeshes = [
+      this.base,
+      this.metal,
+      this.glass,
+      ...(this.inner ? [this.inner] : []),
+    ].map((mesh) => {
+      const unique = new Map<string, Vector3>()
+      const positions = mesh.geometry.attributes.position
+      for (let index = 0; index < positions.count; index++) {
+        const point = new Vector3().fromBufferAttribute(positions, index)
+        unique.set(point.toArray().join(','), point)
+      }
+      return { mesh, points: [...unique.values()] }
+    })
+  }
+
+  outline(project: (point: Vector3) => ScreenCoordinate) {
+    this.group.updateMatrixWorld(true)
+    const world = new Vector3()
+    return projectedOutline(
+      this.outlineMeshes.flatMap(({ mesh, points }) =>
+        points.map((point) =>
+          project(world.copy(point).applyMatrix4(mesh.matrixWorld)),
+        ),
+      ),
+    )
   }
 
   render(
@@ -402,12 +436,19 @@ export class NodeVisual {
     hovered: boolean,
     reduced: boolean,
     feedback?: NodeFeedback,
-    waiting = false,
+    muted = false,
+    elapsed = delta,
+    reduceOpacityMotion = reduced,
   ) {
     const { state, selected } = this.model
     const running = state === 'running'
     const desired = selected ? 0.15 : hovered ? 0.08 : 0
     const moving = Math.abs(desired - this.lift) > 0.001
+    const fading = this.focusOpacity.advance(muted, elapsed, reduceOpacityMotion)
+    const opacity = this.focusOpacity.value
+    if (fading)
+      for (const { mesh } of this.outlineMeshes)
+        if (!Array.isArray(mesh.material)) mesh.material.opacity = opacity
     this.lift =
       reduced || !moving
         ? desired
@@ -416,18 +457,11 @@ export class NodeVisual {
     this.shadow.scale.setScalar(1 + this.lift * 0.9)
     this.shadow.material.uniforms.tint.value.set(palette.shadow)
     this.shadow.material.uniforms.strength.value =
-      palette.shadowOpacity * (1 - this.lift * 1.6)
+      opacity * palette.shadowOpacity * (1 - this.lift * 1.6)
     const caller = this.model.participant.kind === 'caller'
-    const preset = this.model.participant.kind === 'preset'
     this.base.material.color.set(caller ? palette.callerBase : palette.base)
     this.base.material.metalness = palette.baseMetalness
-    this.metal.material.color.set(
-      caller
-        ? palette.callerMetal
-        : preset
-          ? palette.presetMetal
-          : palette.metal,
-    )
+    this.metal.material.color.set(caller ? palette.callerMetal : palette.metal)
     this.metal.material.metalness = palette.rimMetalness
     if (this.inner) {
       this.inner.material.color.set(palette.metal)
@@ -435,17 +469,19 @@ export class NodeVisual {
     }
     this.glass.material.color.set(caller ? palette.callerGlass : palette.glass)
     this.edge.material.uniforms.tint.value.set(palette.fresnel)
-    this.edge.material.uniforms.strength.value = running
-      ? palette.fresnelRunning
-      : hovered
-        ? palette.fresnelHover
-        : palette.fresnelIdle
+    this.edge.material.uniforms.strength.value =
+      opacity *
+      (running
+        ? palette.fresnelRunning
+        : hovered
+          ? palette.fresnelHover
+          : palette.fresnelIdle)
 
-    const amber = state === 'waiting'
+    const amber = state === 'waiting' || state === 'approval'
     setRing(
       this.status,
-      amber ? palette.waiting : preset ? palette.succeeded : palette.stream,
-      amber || running ? 0.94 : preset ? 0.53 : 0.13,
+      amber ? palette.waiting : palette.stream,
+      opacity * (amber || running ? 0.94 : 0.13),
       caller ? callerRim.half - 0.041 : 0.842,
       0.015,
     )
@@ -456,28 +492,25 @@ export class NodeVisual {
     this.status.material.uniforms.arc.value = running
       ? MathUtils.degToRad(110)
       : Math.PI * 2
-    this.status.material.uniforms.pauseMarks.value = amber || waiting ? 1 : 0
+    this.status.material.uniforms.pauseMarks.value = amber ? 1 : 0
     setRing(
       this.selection,
       palette.succeeded,
-      selected ? 1 : 0,
+      selected ? opacity : 0,
       caller ? callerRim.half + callerRim.bevel + 0.075 : 1.075,
       0.75 / Math.max(radiusPixels, 1),
-    )
-    this.port.material.color.set(
-      feedback?.color ?? (running ? palette.stream : palette.metal),
     )
     this.waves.forEach((wave, index) => {
       const radius = index ? feedback?.secondRadius : feedback?.radius
       setRing(
         wave,
         feedback?.color ?? palette.stream,
-        radius ? (feedback?.strength ?? 0) : 0,
+        radius ? opacity * (feedback?.strength ?? 0) : 0,
         radius ?? 1,
         0.017,
       )
     })
-    return !reduced && moving
+    return fading || (!reduced && moving)
   }
 
   dispose() {

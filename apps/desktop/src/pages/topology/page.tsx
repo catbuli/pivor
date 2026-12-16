@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
 } from 'react'
 import { api, type Snapshot } from '@/api'
 import type {
@@ -18,19 +19,32 @@ import { hasLiveElapsed } from '@/lib/task-progress'
 import { nextSecond, useNow } from '@/lib/use-now'
 import { Button } from '@/ui/components/button'
 import { TopologyCanvas } from './canvas'
-import { demoTimeline, useDemoTopology } from './demo'
+import {
+  demoAgents,
+  demoApprovalId,
+  demoApprovalTaskId,
+  demoTimeline,
+  useDemoTopology,
+} from './demo'
+import { FocusTaskCard } from './focus-card'
 import { DemoPlayback, TopologyHud } from './hud'
 import { TopologyInspector } from './inspector'
 import {
-  focusTask,
+  focusIndex,
+  focusQueue,
   pendingApprovals,
   topologyCounts,
   topologyGraph,
-  type Focus,
+  turnFocusPage,
 } from './model'
 import { demoEpoch, terminalState } from './motion'
 import type { TopologySelection } from './types'
-import { taskLayer, useLiveTopology, useTopologyDetails } from './use-topology'
+import {
+  taskLayer,
+  useLiveTopology,
+  useTopologyDetails,
+  useTopologyTurn,
+} from './use-topology'
 import './topology.css'
 
 const approvalKey = (id: string, request: string) =>
@@ -58,10 +72,17 @@ export function TopologyPage({
   onOpenAgents: () => void
 }) {
   const { t } = useI18n()
-  const [selection, setSelection] = useState<TopologySelection>(null)
+  const [{ selection, pagedId }, setFocusView] = useState<{
+    selection: TopologySelection
+    pagedId?: string
+  }>({ selection: null })
+  const [hovered, setHovered] = useState<TopologySelection>(null)
   const [demo, setDemo] = useState(false)
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set())
-  const [heldFocus, setHeldFocus] = useState<Focus>()
+  const [cardHovered, setCardHovered] = useState(false)
+  const [cardCollapsed, setCardCollapsed] = useState(false)
+  const [cardHeight, setCardHeight] = useState(0)
+  const [focusDetailId, setFocusDetailId] = useState<string>()
   const [retainedTask, setRetainedTask] = useState<TaskRecord>()
   const resetView = useRef<(() => void) | null>(null)
   const { observations, confirm, forget } = useLiveTopology(
@@ -79,6 +100,7 @@ export function TopologyPage({
     demo ? null : snapshot,
     demo ? [] : clients,
     demo ? ['Antigravity', 'Codex'] : [],
+    demo ? demoAgents(t) : undefined,
   )
   const freshList = !offline && !taskError && tasks !== null
   const selectedId = selection?.kind === 'task' ? selection.id : undefined
@@ -93,7 +115,7 @@ export function TopologyPage({
         !terminalState(task.state) &&
         (task.state === 'waiting_input' ||
           task.id === selectedId ||
-          task.id === heldFocus?.id)
+          task.id === focusDetailId)
       )
         detailIds.add(task.id)
     }
@@ -112,17 +134,21 @@ export function TopologyPage({
     (!demo && selectedId && retainedTask?.id === selectedId
       ? retainedTask
       : undefined)
+  const turn = useTopologyTurn(
+    demo ? undefined : selectedTask,
+    snapshot?.health.instance_id,
+  )
   const approvals = new Map<string, TaskApproval[]>()
 
   function detailFor(task: TaskRecord) {
     if (demo) return task
     const detail = details.get(task.id)?.task
-    if (
-      detail?.session_id === task.session_id &&
-      detail.state === task.state &&
-      Date.parse(detail.updated_at) >= Date.parse(task.updated_at)
-    )
-      return detail
+    if (detail?.session_id === task.session_id && detail.state === task.state) {
+      if (Date.parse(detail.updated_at) >= Date.parse(task.updated_at))
+        return detail
+      if (detail.events.length && !task.events.length)
+        return { ...task, events: detail.events }
+    }
     return task
   }
 
@@ -146,15 +172,12 @@ export function TopologyPage({
       )
       .map(([id]) => id),
   )
-  const focus = focusTask(
-    graph,
-    layer,
-    selection,
-    now,
-    priorityApprovals,
-    playback.scrubbing && demo ? undefined : heldFocus,
-  )
-  const focusedTask = focus ? graph.runs.get(focus.id)?.task : undefined
+  const queue = focusQueue(layer, priorityApprovals)
+  const index = focusIndex(queue, graph, selection, pagedId)
+  const focusedTask = queue[index]
+  const focusedSelection: TopologySelection = focusedTask
+    ? { kind: 'task', id: focusedTask.id }
+    : null
   const focusedApproval =
     focusedTask &&
     approvals
@@ -190,24 +213,43 @@ export function TopologyPage({
   }, [observedTask, demo])
 
   useLayoutEffect(() => {
-    setHeldFocus(focus)
-  }, [focus?.id, focus?.since])
+    setFocusDetailId(demo ? undefined : focusedTask?.id)
+    if (!focusedTask) {
+      setCardHovered(false)
+      setCardCollapsed(false)
+    }
+  }, [demo, focusedTask?.id])
 
-  const select = useCallback(
+  const isPaged = !!focusedTask && focusedTask.id === pagedId
+  useLayoutEffect(() => {
+    if (pagedId && !isPaged)
+      setFocusView(({ selection }) => ({ selection }))
+  }, [isPaged, pagedId])
+
+  const hover = useCallback(
     (next: TopologySelection) =>
-      setSelection((current) =>
-        current?.kind === next?.kind && current?.id === next?.id ? null : next,
+      setHovered((current) =>
+        current?.kind === next?.kind && current?.id === next?.id ? current : next,
       ),
     [],
   )
+  const select = useCallback((next: TopologySelection) => {
+    setHovered(null)
+    setFocusView(({ selection, pagedId }) => ({
+      selection:
+        !pagedId && selection?.kind === next?.kind && selection?.id === next?.id
+          ? null
+          : next,
+    }))
+  }, [])
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) setSelection(null)
+      if (event.key === 'Escape' && !event.defaultPrevented) select(null)
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [])
+  }, [select])
 
   const liveTasks = (tasks ?? []).filter(
     ({ id }) =>
@@ -225,9 +267,18 @@ export function TopologyPage({
   })
 
   function changeDemo(enabled: boolean) {
-    setSelection(null)
+    setFocusView({ selection: null })
+    setHovered(null)
     setRetainedTask(undefined)
-    setHeldFocus(undefined)
+    setCardHovered(false)
+    setCardCollapsed(false)
+    setDismissed((previous) => {
+      const key = approvalKey(demoApprovalTaskId, demoApprovalId)
+      if (!previous.has(key)) return previous
+      const next = new Set(previous)
+      next.delete(key)
+      return next
+    })
     setDemo(enabled)
     if (enabled) playback.replay()
   }
@@ -306,23 +357,60 @@ export function TopologyPage({
           </Button>
         </div>
       )}
-      <div className="topology-workspace" data-demo={demo}>
+      <div
+        className="topology-workspace"
+        data-demo={demo}
+        style={{
+          '--topology-focus-clearance': focusedTask
+            ? `calc(${cardHeight}px + var(--topology-focus-inset))`
+            : '0px',
+        } as CSSProperties}
+      >
         <TopologyCanvas
           graph={graph}
           layer={layer}
           selection={inspected}
-          now={now}
-          demo={demo}
+          hovered={cardHovered && !cardCollapsed ? focusedSelection : hovered}
           demoClock={demo ? playback.clock : undefined}
           scrubbing={demo && playback.scrubbing}
-          focus={focusedTask}
-          detail={focusedTask && detailFor(focusedTask)}
-          approval={focusedApproval}
+          approvalIds={approvalIds}
           select={select}
+          hover={hover}
           resetRef={resetView}
-          onApproval={openApproval}
-          onDismissApproval={dismissApproval}
-        />
+        >
+          {focusedTask && (
+            <FocusTaskCard
+              graph={graph}
+              task={focusedTask}
+              detail={detailFor(focusedTask)}
+              now={now}
+              approval={focusedApproval}
+              demo={demo}
+              index={index}
+              count={queue.length}
+              collapsed={cardCollapsed}
+              onToggle={() => {
+                setCardHovered(false)
+                setCardCollapsed((collapsed) => !collapsed)
+              }}
+              onResize={setCardHeight}
+              onPage={(step) => {
+                setHovered(null)
+                setFocusView(({ selection }) => ({
+                  selection,
+                  pagedId: turnFocusPage(queue, index, step),
+                }))
+              }}
+              onInspect={() => {
+                setHovered(null)
+                setFocusView({ selection: focusedSelection })
+              }}
+              onHover={setCardHovered}
+              onApproval={openApproval}
+              onDismiss={dismissApproval}
+            />
+          )}
+        </TopologyCanvas>
         {inspected && (
           <TopologyInspector
             key={`${inspected.kind}:${inspected.id}`}
@@ -331,10 +419,26 @@ export function TopologyPage({
             selection={inspected}
             task={selectedTask && detailFor(selectedTask)}
             detailError={selectedDetail?.error}
+            sessionTurn={
+              demo && selectedTask
+                ? { turn: selectedTask.parent_task_id ? 2 : 1 }
+                : turn
+            }
+            onPreviousRound={(task) => {
+              if (!task.parent_task_id) return
+              if (demo || graph.runs.has(task.parent_task_id))
+                select({ kind: 'task', id: task.parent_task_id })
+              else
+                onOpenTask({
+                  id: task.parent_task_id,
+                  session_id: task.session_id,
+                })
+            }}
             approvals={approvals}
             now={now}
             demo={demo}
             select={select}
+            hover={hover}
             onOpenTask={onOpenTask}
             onSelectCli={onSelectCli}
             onOpenAgents={onOpenAgents}
@@ -349,7 +453,7 @@ export function TopologyPage({
             playback={{
               ...playback,
               seek: (value) => {
-                setHeldFocus(undefined)
+                setFocusView(({ selection }) => ({ selection }))
                 playback.seek(value)
               },
               replay: () => changeDemo(true),

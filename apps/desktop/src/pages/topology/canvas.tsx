@@ -1,169 +1,106 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowUpRight, X } from 'lucide-react'
-import type { TaskApproval, TaskRecord } from '@/bindings'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type RefObject,
+  type ReactNode,
+} from 'react'
+import { ArrowUpRight } from 'lucide-react'
 import { useI18n } from '@/i18n'
-import { agentFallbackNotice, taskStateName } from '@/lib/task-labels'
-import { taskTimeline } from '@/lib/task-progress'
 import { Button } from '@/ui/components/button'
+import { relationMark } from './focus-card'
 import {
   participantName,
   ParticipantLogo,
   routeName,
   RunRows,
 } from './inspector'
-import { edgeModels, orderTasks, taskTitle } from './model'
-import { formatTopologyTime, type DemoClock } from './motion'
+import {
+  edgeModels,
+  executionStates,
+  focusedChain,
+  orderTasks,
+  visibleParticipants,
+} from './model'
+import { terminalState, type DemoClock } from './motion'
+import { PresetIcon, PresetStatus } from './preset-icon'
 import { TopologyScene } from './scene'
 import type {
   NodeVisualModel,
+  ParticipantId,
   TaskLayer,
   TopologyGraph,
   TopologySelection,
 } from './types'
 
-function FocusLabel({
-  task,
-  detail,
-  now,
-  approval,
-  demo,
-  select,
-  onApproval,
-  onDismiss,
-}: {
-  task: TaskRecord
-  detail?: TaskRecord
-  now: number
-  approval?: TaskApproval
-  demo: boolean
-  select: (selection: TopologySelection) => void
-  onApproval: (task: TaskRecord, approval: TaskApproval) => void
-  onDismiss: (taskId: string, requestId: string) => void
-}) {
-  const { t } = useI18n()
-  const steps = taskTimeline(
-    detail?.events ?? [],
-    task.cli_id,
-  ).timeline.reverse()
-  const running = steps.find((step) => step.state === 'running')
-  const completed = steps.find((step) => step.state === 'completed')
-  const current = task.state === 'running' ? running : undefined
-  const step = current
-    ? t('topology.currentStep', { step: current.title })
-    : completed
-      ? t('topology.lastStep', { step: completed.title })
-      : undefined
-  const issue = task.failure?.message || task.error
-  const fallbackNotice = agentFallbackNotice(task.agent_fallback_reason)
-  const start = Date.parse(task.started_at ?? task.created_at)
-  const end = task.finished_at ? Date.parse(task.finished_at) : now
-  const time = formatTopologyTime(
-    Number.isFinite(end - start) ? end - start : 0,
-  )
-  const title = taskTitle(task) || t('topology.untitled')
-  const status = approval
-    ? t('topology.approvalPending')
-    : taskStateName(task.state)
-
-  return (
-    <section
-      className="topology-focus topology-anchor"
-      data-topology-anchor="focus"
-      data-state={task.state}
-      data-approval={!!approval}
-      aria-label={status}
-    >
-      <div className="topology-focus-status">
-        <span className="topology-dot" />
-        <span>{status}</span>
-        <time>{time}</time>
-        {approval && (
-          <button
-            type="button"
-            className="topology-dismiss"
-            aria-label={t('topology.dismissApproval')}
-            title={t('topology.dismissApproval')}
-            onClick={() => onDismiss(task.id, approval.request_id)}
-          >
-            <X size={12} />
-          </button>
-        )}
-      </div>
-      <button
-        className="topology-focus-title"
-        type="button"
-        title={title}
-        onClick={() => select({ kind: 'task', id: task.id })}
-      >
-        {title}
-      </button>
-      {approval ? (
-        <div className="topology-focus-approval">
-          <small title={approval.detail ?? undefined}>{approval.detail}</small>
-          <button type="button" onClick={() => onApproval(task, approval)}>
-            {t(demo ? 'topology.simulateApproval' : 'topology.openApproval')}
-            {!demo && <ArrowUpRight size={12} />}
-          </button>
-        </div>
-      ) : (
-        (issue || step) && (
-          <small className="topology-focus-step" title={issue || step}>
-            {issue || step}
-          </small>
-        )
-      )}
-      {fallbackNotice && (
-        <small className="topology-focus-fallback">{fallbackNotice}</small>
-      )}
-    </section>
-  )
-}
-
 export function TopologyCanvas({
   graph,
   layer,
   selection,
-  now,
-  focus,
-  detail,
-  approval,
-  demo,
+  hovered,
+  approvalIds,
   demoClock,
   scrubbing,
   select,
+  hover,
   resetRef,
-  onApproval,
-  onDismissApproval,
+  children,
 }: {
   graph: TopologyGraph
   layer: TaskLayer
   selection: TopologySelection
-  now: number
-  focus?: TaskRecord
-  detail?: TaskRecord
-  approval?: TaskApproval
-  demo: boolean
+  hovered: TopologySelection
+  approvalIds: ReadonlySet<string>
   demoClock?: DemoClock
   scrubbing: boolean
   select: (selection: TopologySelection) => void
+  hover: (selection: TopologySelection) => void
   resetRef: RefObject<(() => void) | null>
-  onApproval: (task: TaskRecord, approval: TaskApproval) => void
-  onDismissApproval: (taskId: string, requestId: string) => void
+  children?: ReactNode
 }) {
   const { t } = useI18n()
   const stage = useRef<HTMLDivElement>(null)
   const scene = useRef<TopologyScene | null>(null)
   const [fallback, setFallback] = useState(false)
-  const participants = [...graph.participants.values()]
-  const edges = edgeModels(graph, layer, selection, focus?.id)
-  const states = new Map<string, NodeVisualModel['state']>()
-  for (const { route, presentation } of edges) {
-    for (const id of [route.sourceId, route.targetId]) {
-      if (presentation.runningCount) states.set(id, 'running')
-      else if (presentation.waitingCount && states.get(id) !== 'running')
-        states.set(id, 'waiting')
-    }
-  }
+  const [limit, setLimit] = useState(10)
+  const [expanded, setExpanded] = useState<ReadonlySet<ParticipantId>>(
+    new Set(),
+  )
+  const { visible: participants } = visibleParticipants(
+    graph,
+    limit,
+    expanded,
+    selection,
+  )
+  const { collapsed } = visibleParticipants(graph, limit, new Set(), selection)
+  const active = layer.records.some(({ state }) => !terminalState(state))
+  const chain =
+    focusedChain(graph, hovered, active) ??
+    focusedChain(graph, selection, active)
+  const edges = edgeModels(graph, layer, selection, chain)
+  const mutedParticipants = chain
+    ? new Set(
+        participants
+          .map(({ id }) => id)
+          .filter((id) => !chain.participants.has(id)),
+      )
+    : undefined
+  const states = executionStates(graph, layer, approvalIds)
+
+  useLayoutEffect(() => {
+    const element = stage.current
+    if (!element) return
+    const measure = () =>
+      setLimit(
+        element.clientWidth >= 960 ? 10 : element.clientWidth >= 640 ? 8 : 5,
+      )
+    const observer = new ResizeObserver(measure)
+    measure()
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   const nodes = participants.map((participant): NodeVisualModel => ({
     participant,
     state: states.get(participant.id) ?? 'idle',
@@ -175,8 +112,11 @@ export function TopologyCanvas({
     if (!stage.current || fallback) return
     let controller: TopologyScene
     try {
-      controller = new TopologyScene(stage.current, select, () =>
-        setFallback(true),
+      controller = new TopologyScene(
+        stage.current,
+        select,
+        () => setFallback(true),
+        hover,
       )
     } catch {
       setFallback(true)
@@ -189,15 +129,16 @@ export function TopologyCanvas({
       scene.current = null
       controller.dispose()
     }
-  }, [select, resetRef, fallback])
+  }, [select, hover, resetRef, fallback])
 
   useLayoutEffect(() => {
     scene.current?.sync({
       nodes,
       edges,
-      focusRouteId: focus && graph.runs.get(focus.id)?.routeId,
       demoClock,
       scrubbing,
+      selection,
+      mutedParticipants,
     })
   })
 
@@ -213,6 +154,9 @@ export function TopologyCanvas({
                 size="sm"
                 preset="secondary"
                 onClick={() => select({ kind: 'participant', id: node.id })}
+                onPointerEnter={() => hover({ kind: 'participant', id: node.id })}
+                onPointerLeave={() => hover(null)}
+                data-muted={mutedParticipants?.has(node.id) ?? false}
               >
                 <ParticipantLogo participant={node} />
                 {participantName(node)}
@@ -220,41 +164,72 @@ export function TopologyCanvas({
             ))}
           </div>
           <RunRows
-            records={orderTasks(
-              layer.records,
-              new Set(approval && focus ? [focus.id] : []),
-            )}
+            records={orderTasks(layer.records, approvalIds)}
             layer={layer}
             select={select}
+            hover={hover}
           />
         </div>
       ) : (
         <>
-          <svg className="topology-leader" aria-hidden="true">
-            <line />
-          </svg>
-          {nodes.map(({ participant: node, selected }) => {
+          {nodes.map(({ participant: node, selected, state }) => {
             const name = participantName(node)
+            const label = t('topology.participantLabel', {
+              name,
+              kind: t(`topology.${node.kind}`),
+            })
+            const interactions = {
+              onClick: () => select({ kind: 'participant', id: node.id }),
+              onPointerEnter: () =>
+                scene.current?.setHover({ kind: 'participant', id: node.id }),
+              onPointerLeave: () => scene.current?.setHover(),
+              onFocus: (event: FocusEvent<HTMLElement>) => {
+                if (event.currentTarget.matches(':focus-visible'))
+                  scene.current?.setFocus(node.id)
+              },
+              onBlur: () => scene.current?.setFocus(),
+            }
+            if (node.kind === 'preset') {
+              return (
+                <button
+                  key={node.id}
+                  className="topology-preset-button topology-anchor"
+                  type="button"
+                  data-kind="preset"
+                  data-topology-anchor={`icon:${node.id}`}
+                  data-state={state}
+                  data-muted={mutedParticipants?.has(node.id) ?? false}
+                  aria-label={t('topology.presetLabel', {
+                    label,
+                    state: t(`topology.node.${state}`),
+                  })}
+                  aria-pressed={selected}
+                  title={name}
+                  {...interactions}
+                >
+                  <span className="topology-preset-hitbox">
+                    <PresetIcon />
+                    <PresetStatus state={state} />
+                  </span>
+                  <span className="topology-preset-name">{name}</span>
+                </button>
+              )
+            }
+            const hidden = collapsed.get(node.id)
+            const open = expanded.has(node.id)
             return (
               <div key={node.id} data-kind={node.kind} data-cli={node.cliId}>
                 <button
                   className="topology-node-icon topology-anchor"
                   type="button"
                   data-topology-anchor={`icon:${node.id}`}
-                  aria-label={t('topology.participantLabel', {
-                    name,
-                    kind: t(`topology.${node.kind}`),
-                  })}
+                  data-state={state}
+                  data-muted={mutedParticipants?.has(node.id) ?? false}
+                  aria-label={label}
                   aria-pressed={selected}
-                  onClick={() => select({ kind: 'participant', id: node.id })}
-                  onPointerEnter={() => scene.current?.setHover(node.id)}
-                  onPointerLeave={() => scene.current?.setHover()}
-                  onFocus={() => scene.current?.setHover(node.id)}
-                  onBlur={() => scene.current?.setHover()}
+                  {...interactions}
                 >
-                  {node.kind === 'preset' ? (
-                    <ParticipantLogo participant={node} />
-                  ) : node.cliId === 'hermes' ? (
+                  {node.cliId === 'hermes' ? (
                     <img src="/brands/hermes.svg" alt="" draggable={false} />
                   ) : node.cliId === 'zcode' ? (
                     <span className="topology-zcode-mark" aria-hidden="true" />
@@ -266,9 +241,38 @@ export function TopologyCanvas({
                   className="topology-node-name topology-anchor"
                   data-topology-anchor={node.id}
                   data-selected={selected}
+                  data-muted={mutedParticipants?.has(node.id) ?? false}
                   title={name}
                 >
-                  <span className="topology-node-title">{name}</span>
+                  <span className="topology-provider-caption">
+                    <span className="topology-node-title">{name}</span>
+                    {hidden && (
+                      <button
+                        type="button"
+                        className="topology-preset-overflow"
+                        aria-label={t(
+                          open ? 'topology.hideAgents' : 'topology.showAgents',
+                          { count: hidden },
+                        )}
+                        aria-expanded={open}
+                        onClick={() =>
+                          setExpanded((previous) => {
+                            const next = new Set(previous)
+                            if (next.has(node.id)) next.delete(node.id)
+                            else next.add(node.id)
+                            return next
+                          })
+                        }
+                        onPointerEnter={interactions.onPointerEnter}
+                        onPointerLeave={interactions.onPointerLeave}
+                        onFocus={interactions.onFocus}
+                        onBlur={interactions.onBlur}
+                      >
+                        {open ? '−' : '+'}
+                        {hidden}
+                      </button>
+                    )}
+                  </span>
                   {node.kind === 'caller' && (
                     <small>{t('topology.caller')}</small>
                   )}
@@ -277,49 +281,64 @@ export function TopologyCanvas({
             )
           })}
           {edges.map(({ route, presentation, emphasis }) => {
-            const count = presentation.activeTaskIds.length
+            const activeCount = presentation.activeTaskIds.length
+            const verifying = presentation.primaryState === 'verifying'
+            const feedbackCount =
+              activeCount || verifying ? 0 : presentation.feedbackCount
+            const count = activeCount || feedbackCount
+            const relation = t(`topology.${route.relation}`)
+            const showBadge = route.relation !== 'dispatch' || count > 1
+            const label = `${relation} · ${routeName(graph, route)}`
+            const badgeState = verifying
+              ? t('topology.routeVerifying')
+              : feedbackCount
+                ? t('topology.routeFeedback')
+                : undefined
+            const accessibleLabel = feedbackCount
+              ? t('topology.routeFeedbackCount', {
+                  route: label,
+                  count: feedbackCount,
+                })
+              : activeCount > 1
+                ? t('topology.routeCount', { route: label, count: activeCount })
+                : badgeState
+                  ? `${label} · ${badgeState}`
+                  : label
             return (
               <button
                 className={
-                  count > 1
+                  showBadge
                     ? 'topology-route-count topology-anchor'
                     : 'topology-route-count topology-route-keyboard topology-anchor'
                 }
                 type="button"
                 key={route.id}
                 data-topology-anchor={route.id}
-                aria-label={
-                  count > 1
-                    ? t('topology.routeCount', {
-                        route: routeName(graph, route),
-                        count,
-                      })
-                    : routeName(graph, route)
-                }
+                aria-label={accessibleLabel}
                 aria-pressed={
                   selection?.kind === 'route' && selection.id === route.id
                 }
                 data-emphasis={emphasis}
+                data-relation={route.relation}
                 onClick={() => select({ kind: 'route', id: route.id })}
+                onPointerEnter={() => hover({ kind: 'route', id: route.id })}
+                onPointerLeave={() => hover(null)}
               >
-                {count > 1 ? count : <ArrowUpRight size={12} />}
+                {showBadge ? (
+                  <>
+                    {relationMark[route.relation]} {relation}
+                    {badgeState ? ` · ${badgeState}` : ''}
+                    {count > 1 ? ` ×${count}` : ''}
+                  </>
+                ) : (
+                  <ArrowUpRight size={12} />
+                )}
               </button>
             )
           })}
-          {focus && (
-            <FocusLabel
-              task={focus}
-              detail={detail}
-              now={now}
-              approval={approval}
-              demo={demo}
-              select={select}
-              onApproval={onApproval}
-              onDismiss={onDismissApproval}
-            />
-          )}
         </>
       )}
+      {children}
     </div>
   )
 }

@@ -1,19 +1,19 @@
 import {
-  BufferGeometry,
   Color,
   DirectionalLight,
   DoubleSide,
   HemisphereLight,
-  LineDashedMaterial,
-  LineSegments,
   MathUtils,
   Mesh,
   MeshBasicMaterial,
+  MOUSE,
   PerspectiveCamera,
   PlaneGeometry,
   PMREMGenerator,
+  Raycaster,
   Scene,
   ShaderMaterial,
+  TOUCH,
   Vector2,
   Vector3,
   WebGLRenderer,
@@ -22,32 +22,49 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { isPageVisible, observePageVisibility } from '@/lib/page-visibility'
 import { layoutLabels } from './labels'
 import {
+  advanceOrbit,
+  agentOutline,
+  laneOffset,
+  orbitAxes,
+  presetOrbitStart,
+  type ScreenOutline,
   cameraDistance,
   cameraFov,
   fitParticipants,
+  inspectorPanTarget,
+  orbitPoint,
   placeParticipants,
   routeCurve,
+  routeDetourWeight,
   viewDirection,
   type NodePlacement,
+  type OrbitMotion,
+  type PresetOrbit,
 } from './layout'
 import { NodeVisual, type NodeFeedback } from './node-visual'
 import { palettes, type TopologyPalette } from './palette'
 import { demoDuration, demoEpoch, demoTimeAt, type DemoClock } from './motion'
-import { RouteVisual } from './route-visual'
+import { RouteVisual, type ScreenPoint } from './route-visual'
 import type {
   EdgeVisualModel,
   NodeVisualModel,
   ParticipantId,
+  RunRelation,
   TopologySelection,
 } from './types'
 
 type SceneInput = {
   nodes: NodeVisualModel[]
   edges: EdgeVisualModel[]
-  focusRouteId?: string
   demoClock?: DemoClock
   scrubbing: boolean
+  selection: TopologySelection
+  mutedParticipants?: ReadonlySet<ParticipantId>
 }
+
+const panRadius = 9
+const resetDuration = 360
+const revealDuration = 260
 
 const floorVertex = `
   varying vec2 worldXZ;
@@ -133,16 +150,6 @@ export class TopologyScene {
   private readonly controls: OrbitControls
   private readonly environment: ReturnType<typeof reflections>
   private readonly floor = createFloor()
-  private readonly affiliations = new LineSegments(
-    new BufferGeometry(),
-    new LineDashedMaterial({
-      dashSize: 0.075,
-      gapSize: 0.055,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-    }),
-  )
   private readonly nodes = new Map<ParticipantId, NodeVisual>()
   private readonly routes = new Map<string, RouteVisual>()
   private readonly resize: ResizeObserver
@@ -154,23 +161,43 @@ export class TopologyScene {
   private palette: TopologyPalette = palettes.light
   private input?: SceneInput
   private placements = new Map<ParticipantId, NodePlacement>()
+  private orbits = new Map<ParticipantId, PresetOrbit & OrbitMotion>()
+  private readonly ray = new Raycaster()
+  private readonly outlines = new Map<ParticipantId, ScreenOutline>()
+  private readonly pulses = new Map<ParticipantId, NodeFeedback>()
+  private readonly nameWidths = new Map<ParticipantId, number>()
+  private readonly lanes = new Map<string, number>()
+  private readonly badgeSlots = new Map<string, number>()
   private layoutKey = ''
   private width = 0
   private height = 0
   private bottomInset = 0
   private interacting = false
   private cameraAdjusted = false
+  private cameraMotion?: {
+    kind: 'reset' | 'reveal'
+    startedAt: number
+    duration: number
+    fromTarget: Vector3
+    fromPosition: Vector3
+    target: Vector3
+    position: Vector3
+  }
+  private revealSelection?: NonNullable<TopologySelection>
   private frame = 0
+  private sceneDirty = true
   private projectRoutes = true
   private projectLabels = true
   private lastFrameTime = 0
   private dragged = false
   private hovered?: ParticipantId
+  private focused?: ParticipantId
 
   constructor(
     private readonly stage: HTMLElement,
     private readonly select: (selection: TopologySelection) => void,
     private readonly contextLost: () => void,
+    private readonly hover: (selection: TopologySelection) => void,
   ) {
     this.renderer = new WebGLRenderer({
       alpha: true,
@@ -185,7 +212,7 @@ export class TopologyScene {
     }
     this.scene.environment = this.environment.texture
     this.scene.environmentIntensity = this.palette.environment
-    this.scene.add(this.floor, this.affiliations)
+    this.scene.add(this.floor)
     this.scene.add(new HemisphereLight(0xe5f3ff, 0x566472, 1.05))
     const lights = [
       [0xfff9f0, 2.2, -5, 9, 6],
@@ -207,7 +234,14 @@ export class TopologyScene {
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = !this.reduced.matches
     this.controls.dampingFactor = 0.085
-    this.controls.enablePan = false
+    this.controls.enablePan = true
+    this.controls.screenSpacePanning = true
+    this.controls.mouseButtons = {
+      LEFT: MOUSE.PAN,
+      MIDDLE: MOUSE.ROTATE,
+      RIGHT: MOUSE.ROTATE,
+    }
+    this.controls.touches = { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_ROTATE }
     this.controls.autoRotate = false
     this.controls.minDistance = cameraDistance / 1.45
     this.controls.maxDistance = cameraDistance / 0.68
@@ -219,9 +253,10 @@ export class TopologyScene {
     this.controls.addEventListener('start', this.interactionStarted)
     this.controls.addEventListener('end', this.interactionEnded)
     this.reduced.addEventListener('change', this.onMotionPreference)
+    canvas.addEventListener('pointerdown', this.configurePointer, true)
     canvas.addEventListener('pointerdown', this.onPointerDown)
     canvas.addEventListener('pointermove', this.onPointerMove)
-    canvas.addEventListener('pointerleave', this.onPointerLeave)
+    canvas.addEventListener('pointerout', this.onPointerOut)
     canvas.addEventListener('click', this.onClick)
     canvas.addEventListener('webglcontextlost', this.handleContextLoss)
     this.resize = new ResizeObserver(this.measure)
@@ -245,10 +280,28 @@ export class TopologyScene {
 
   sync(input: SceneInput) {
     const changedMode = !!this.input?.demoClock !== !!input.demoClock
+    if (
+      input.selection?.kind !== this.input?.selection?.kind ||
+      input.selection?.id !== this.input?.selection?.id
+    ) {
+      if (this.cameraMotion?.kind === 'reveal')
+        this.cameraMotion = undefined
+      this.revealSelection = input.selection ?? undefined
+    }
     this.input = input
     if (changedMode) this.updateViewport()
+    this.nameWidths.clear()
+    for (const label of this.stage.querySelectorAll<HTMLElement>(
+      '.topology-node-name, .topology-preset-button',
+    )) {
+      const id = label.dataset.topologyAnchor?.replace(
+        /^icon:/,
+        '',
+      ) as ParticipantId
+      this.nameWidths.set(id, label.offsetWidth)
+    }
     const changedLayout = this.syncGeometry()
-    if (!this.cameraAdjusted && (changedMode || changedLayout)) this.reset()
+    if (changedMode || changedLayout) this.fitCamera()
     this.invalidate()
   }
 
@@ -261,12 +314,34 @@ export class TopologyScene {
     const changed = key !== this.layoutKey
     if (changed) {
       this.layoutKey = key
-      this.placements = placeParticipants(
+      const { placements, orbits } = placeParticipants(
         nodes.map(({ participant }) => participant),
       )
-      this.syncAffiliations(nodes)
-      for (const visual of this.routes.values()) visual.dispose()
-      this.routes.clear()
+      this.placements = placements
+      this.orbits = new Map(
+        [...orbits].map(([id, orbit]) => {
+          const previous = this.orbits.get(id)
+          return [
+            id,
+            {
+              ...orbit,
+              ...(previous
+                ? {
+                    angle: previous.angle,
+                    speed: previous.speed,
+                    elapsed: previous.elapsed,
+                    initialSpeed: previous.initialSpeed,
+                    paused: previous.paused,
+                  }
+                : {
+                    angle: presetOrbitStart,
+                    speed: this.reduced.matches ? 0 : 1,
+                  }),
+            },
+          ]
+        }),
+      )
+      this.projectRoutes = true
     }
 
     for (const [id, visual] of this.nodes) {
@@ -275,6 +350,7 @@ export class TopologyScene {
       this.nodes.delete(id)
     }
     for (const model of nodes) {
+      if (model.participant.kind === 'preset') continue
       const id = model.participant.id
       const placement = this.placements.get(id)
       if (!placement) continue
@@ -289,21 +365,40 @@ export class TopologyScene {
     }
 
     const ids = new Set(edges.map(({ route }) => route.id))
+    const pairs = new Map<string, Set<RunRelation>>()
+    const keyFor = (source: ParticipantId, target: ParticipantId) =>
+      JSON.stringify([source, target])
+    for (const { route } of edges) {
+      const key = keyFor(route.sourceId, route.targetId)
+      const relations = pairs.get(key) ?? new Set()
+      relations.add(route.relation)
+      pairs.set(key, relations)
+    }
+    for (const { route } of edges) {
+      const lane = laneOffset(
+        route.relation,
+        pairs.get(keyFor(route.sourceId, route.targetId))!,
+      )
+      if (this.lanes.get(route.id) !== lane) this.projectRoutes = true
+      this.lanes.set(route.id, lane)
+    }
     for (const [id, visual] of this.routes) {
       if (ids.has(id)) continue
       visual.dispose()
       this.routes.delete(id)
+      this.lanes.delete(id)
     }
     for (const model of edges) {
       const { id, sourceId, targetId } = model.route
-      const existing = this.routes.get(id)
-      if (existing) {
-        existing.model = model
-        continue
-      }
       const source = this.placements.get(sourceId)
       const target = this.placements.get(targetId)
       if (!source || !target) continue
+      const existing = this.routes.get(id)
+      if (existing) {
+        existing.model = model
+        if (changed) existing.updateEndpoints(source, target)
+        continue
+      }
       const visual = new RouteVisual(
         model,
         routeCurve(model.route, source, target),
@@ -315,50 +410,224 @@ export class TopologyScene {
     return changed
   }
 
-  private syncAffiliations(nodes: NodeVisualModel[]) {
-    const points: Vector3[] = []
-    for (const { participant } of nodes) {
-      if (!participant.parentId) continue
-      const source = this.placements.get(participant.parentId)
-      const target = this.placements.get(participant.id)
-      if (!source || !target) continue
-      const direction = target.position.clone().sub(source.position).normalize()
-      points.push(
-        source.position
-          .clone()
-          .addScaledVector(direction, source.radius * 0.96),
-        target.position
-          .clone()
-          .addScaledVector(direction, -target.radius * 0.96),
-      )
+  private placeOrbitMembers(
+    id: ParticipantId,
+    orbit: PresetOrbit & OrbitMotion,
+    radius: number,
+  ) {
+    const parent = this.placements.get(id)
+    if (!parent) return
+    const center = this.project(parent.position)
+    const planeY = parent.position.y + parent.radius * 0.65
+    const axes = orbitAxes(
+      radius,
+      this.nameWidths.get(id) ?? 0,
+      orbit.members.length,
+    )
+    orbit.members.forEach((member, index) => {
+      const placement = this.placements.get(member)
+      if (placement)
+        orbitPoint(
+          center,
+          axes,
+          orbit.angle + (index * Math.PI * 2) / orbit.members.length,
+          planeY,
+          this.camera,
+          this.width,
+          this.height,
+          this.ray,
+          placement.position,
+        )
+    })
+  }
+
+  private advanceOrbits(
+    delta: number,
+    playing: boolean,
+    radii: ReadonlyMap<ParticipantId, number>,
+  ) {
+    let moving = false
+    const selectedAgent = this.input?.nodes.find(
+      ({ participant, selected }) => selected && participant.kind === 'preset',
+    )?.participant.id
+    for (const [id, orbit] of this.orbits) {
+      const holds = (member: ParticipantId) =>
+        member === this.hovered ||
+        member === this.focused ||
+        member === selectedAgent
+      const paused =
+        !playing ||
+        this.input?.scrubbing ||
+        id === this.hovered ||
+        orbit.members.some(holds)
+      const previous = orbit.angle
+      if (!this.reduced.matches)
+        moving = advanceOrbit(orbit, delta, !!paused) || moving
+      if (previous !== orbit.angle || this.projectRoutes) {
+        this.placeOrbitMembers(id, orbit, radii.get(id) ?? 18)
+        this.projectRoutes = true
+      }
     }
-    this.affiliations.geometry.dispose()
-    this.affiliations.geometry = new BufferGeometry().setFromPoints(points)
-    if (points.length) this.affiliations.computeLineDistances()
-    this.affiliations.visible = points.length > 0
+    return moving
   }
 
   reset = () => {
+    this.revealSelection = undefined
+    this.fitCamera(true)
+  }
+
+  private fitCamera(reset = false) {
     if (!this.width || !this.height) return
-    this.cameraAdjusted = false
+    const margins = new Map<NodePlacement, { x: number; y: number }>()
+    const fixedNodes: NodePlacement[] = []
+    for (const [id, node] of this.placements)
+      if (!id.startsWith('preset:')) fixedNodes.push(node)
+    for (const [id, orbit] of this.orbits) {
+      const parent = this.placements.get(id)
+      if (!parent) continue
+      const axes = orbitAxes(
+        20,
+        this.nameWidths.get(id) ?? 0,
+        orbit.members.length,
+      )
+      margins.set(parent, { x: axes.a + 22, y: axes.b + 38 })
+    }
     const { center, distance } = fitParticipants(
-      this.placements.values(),
+      fixedNodes,
       this.width,
       this.height,
       this.bottomInset,
+      margins,
     )
+    this.controls.cursor.copy(center)
+    this.controls.maxTargetRadius = panRadius
+    if (!reset && this.cameraAdjusted) return
+
+    this.cameraAdjusted = false
+    const animated =
+      !this.reduced.matches && (reset || this.cameraMotion !== undefined)
+    const fromTarget = this.controls.target.clone()
+    const fromPosition = this.camera.position.clone()
+    const position = center.clone().addScaledVector(viewDirection, distance)
     const damping = this.controls.enableDamping
     this.controls.enableDamping = false
     this.controls.update()
     this.controls.minDistance = distance / 1.7
     this.controls.maxDistance = distance * 1.8
-    this.controls.target.copy(center)
-    this.camera.position.copy(center).addScaledVector(viewDirection, distance)
     this.camera.far = Math.max(160, distance * 4)
     this.camera.updateProjectionMatrix()
+    this.controls.target.copy(animated ? fromTarget : center)
+    this.camera.position.copy(animated ? fromPosition : position)
     this.controls.update()
     this.controls.enableDamping = damping
+    this.cameraMotion = animated
+      ? {
+          kind: 'reset',
+          startedAt: performance.now(),
+          duration: resetDuration,
+          fromTarget,
+          fromPosition,
+          target: center,
+          position,
+        }
+      : undefined
     this.cameraChanged()
+  }
+
+  private advanceCameraMotion(time: number) {
+    const motion = this.cameraMotion
+    if (!motion) return false
+    const progress = this.reduced.matches
+      ? 1
+      : MathUtils.smoothstep(time - motion.startedAt, 0, motion.duration)
+    this.controls.target.lerpVectors(motion.fromTarget, motion.target, progress)
+    this.camera.position.lerpVectors(
+      motion.fromPosition,
+      motion.position,
+      progress,
+    )
+    if (progress === 1) this.cameraMotion = undefined
+    this.cameraChanged()
+    return true
+  }
+
+  private revealInspectorSelection(time: number) {
+    const selection = this.revealSelection
+    this.revealSelection = undefined
+    if (!selection || this.interacting) return false
+    const panel = this.stage.parentElement?.querySelector('.topology-inspector')
+    if (!panel) return false
+    const route =
+      selection.kind === 'route'
+        ? this.routes.get(selection.id)?.model.route
+        : undefined
+    const ids =
+      selection.kind === 'participant'
+        ? [selection.id]
+        : route
+          ? [route.sourceId, route.targetId]
+          : []
+    if (!ids.length) return false
+    const stage = this.stage.getBoundingClientRect()
+    const bounds = panel.getBoundingClientRect()
+    const left = stage.left + this.stage.clientLeft
+    const top = stage.top + this.stage.clientTop
+    const anchors = this.anchors().flatMap(({ id, radius }) => {
+      if (!ids.includes(id)) return []
+      const placement = this.placements.get(id)
+      if (!placement) return []
+      const node = this.nodes.get(id)
+      const parent = this.input?.nodes.find(
+        ({ participant }) => participant.id === id,
+      )?.participant.parentId
+      const nameWidth = this.nameWidths.get(id) ?? 0
+      return [
+        {
+          position: node
+            ? node.body.localToWorld(new Vector3(0, node.top, 0))
+            : placement.position,
+          depthPosition: parent
+            ? this.placements.get(parent)?.position
+            : undefined,
+          halfWidth: Math.max(radius * 1.12, nameWidth / 2, 16) + 4,
+          halfHeight: Math.max(radius, 16) + 18,
+        },
+      ]
+    })
+    const target = inspectorPanTarget(
+      this.camera,
+      { width: this.width, height: this.height },
+      {
+        left: bounds.left - left,
+        top: bounds.top - top,
+        bottom: bounds.bottom - top,
+      },
+      anchors,
+      this.controls.target,
+      this.controls.cursor,
+      this.controls.maxTargetRadius,
+    )
+    if (!target) return false
+    const fromTarget = this.controls.target.clone()
+    const fromPosition = this.camera.position.clone()
+    const damping = this.controls.enableDamping
+    this.controls.enableDamping = false
+    this.controls.update()
+    this.controls.target.copy(fromTarget)
+    this.camera.position.copy(fromPosition)
+    this.controls.update()
+    this.controls.enableDamping = damping
+    this.cameraAdjusted = true
+    this.cameraMotion = {
+      kind: 'reveal',
+      startedAt: time,
+      duration: revealDuration,
+      fromTarget,
+      fromPosition,
+      target,
+      position: fromPosition.clone().add(target).sub(fromTarget),
+    }
+    return true
   }
 
   private updateViewport() {
@@ -395,7 +664,7 @@ export class TopologyScene {
       this.renderer.setSize(width, height)
       this.updateViewport()
       this.syncGeometry()
-      if (!this.cameraAdjusted) this.reset()
+      this.fitCamera()
     }
   }
 
@@ -405,21 +674,32 @@ export class TopologyScene {
     this.scene.environmentIntensity = this.palette.environment
     this.floor.material.uniforms.dotColor.value.set(this.palette.floorDot)
     this.floor.material.uniforms.dotOpacity.value = this.palette.floorOpacity
-    this.affiliations.material.color.set(this.palette.succeeded)
     this.invalidate()
   }
 
   private onMotionPreference = () => {
     this.controls.enableDamping = !this.reduced.matches
+    if (this.reduced.matches)
+      for (const orbit of this.orbits.values()) {
+        orbit.speed = 0
+        orbit.paused = undefined
+      }
     this.invalidate()
   }
 
   private interactionStarted = () => {
     this.interacting = true
+    this.revealSelection = undefined
+    if (this.cameraMotion) {
+      this.cameraMotion = undefined
+      this.cameraAdjusted = true
+    }
+    this.invalidate()
   }
 
   private interactionEnded = () => {
     this.interacting = false
+    this.invalidate()
   }
 
   private cameraChanged = () => {
@@ -429,6 +709,7 @@ export class TopologyScene {
   }
 
   private invalidate = () => {
+    this.sceneDirty = true
     this.projectLabels = true
     this.schedule()
   }
@@ -438,17 +719,26 @@ export class TopologyScene {
       this.frame = requestAnimationFrame(this.render)
   }
 
-  private project(point: Vector3) {
+  private project = (
+    point: Vector3,
+    output: ScreenPoint = { x: 0, y: 0, visible: false },
+  ) => {
     const p = this.projection.copy(point).project(this.camera)
-    return {
-      x: ((p.x + 1) * this.width) / 2,
-      y: ((1 - p.y) * this.height) / 2,
-      visible: Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 && Math.abs(p.z) <= 1,
-    }
+    output.x = ((p.x + 1) * this.width) / 2
+    output.y = ((1 - p.y) * this.height) / 2
+    output.visible =
+      Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 && Math.abs(p.z) <= 1
+    return output
   }
 
   private anchors() {
-    return [...this.nodes].map(([id, node]) => {
+    return [...this.placements].flatMap(([id, placement]) => {
+      if (id.startsWith('preset:')) {
+        const center = this.project(placement.position)
+        return [{ id, center, rest: center, radius: 10 }]
+      }
+      const node = this.nodes.get(id)
+      if (!node) return []
       const centerWorld = node.body.localToWorld(new Vector3(0, node.top, 0))
       const center = this.project(centerWorld)
       centerWorld.y -= node.body.position.y * node.group.scale.y
@@ -456,12 +746,14 @@ export class TopologyScene {
       const edgeWorld = node.body.localToWorld(new Vector3(1, node.top, 0))
       edgeWorld.y -= node.body.position.y * node.group.scale.y
       const edge = this.project(edgeWorld)
-      return {
-        id,
-        center,
-        rest,
-        radius: Math.hypot(edge.x - rest.x, edge.y - rest.y),
-      }
+      return [
+        {
+          id,
+          center,
+          rest,
+          radius: Math.hypot(edge.x - rest.x, edge.y - rest.y),
+        },
+      ]
     })
   }
 
@@ -477,31 +769,16 @@ export class TopologyScene {
     const steady = this.reduced.matches || scrubbing
     const playing =
       !clock || (clock.startedAt !== undefined && streamTime < demoDuration)
-    const delta = this.lastFrameTime
-      ? Math.min(40, time - this.lastFrameTime)
-      : 16
+    const elapsed = this.lastFrameTime ? time - this.lastFrameTime : 16
+    const delta = Math.min(40, elapsed)
     this.lastFrameTime = time
-    let animate = this.controls.update()
+    const resetting = this.advanceCameraMotion(time)
+    let animate = this.controls.update() || resetting
+    let drawScene = this.sceneDirty || animate || this.routes.size > 0
+    this.sceneDirty = false
     this.camera.updateMatrixWorld()
-    if (this.projectRoutes) {
-      for (const route of this.routes.values())
-        route.project((point) => this.project(point), this.width, this.height)
-      this.projectRoutes = false
-    }
-    const pulses = new Map<ParticipantId, NodeFeedback>()
-    const setFeedback = (id: ParticipantId, feedback?: NodeFeedback) => {
-      if (feedback && feedback.strength > (pulses.get(id)?.strength ?? 0))
-        pulses.set(id, feedback)
-    }
-    for (const visual of this.routes.values()) {
-      const feedback = visual.render(now, streamTime, steady, this.palette)
-      setFeedback(visual.model.route.sourceId, feedback.source)
-      setFeedback(visual.model.route.targetId, feedback.target)
-      animate ||= playing && feedback.moving
-      this.projectLabels ||=
-        feedback.leaderMoved &&
-        visual.model.route.id === this.input?.focusRouteId
-    }
+    const updateOutlines = this.projectRoutes
+    const radii = new Map<ParticipantId, number>()
     const yaw = this.controls.getAzimuthalAngle()
     for (const [id, node] of this.nodes) {
       const placement = this.placements.get(id)
@@ -515,6 +792,8 @@ export class TopologyScene {
       const radius =
         (placement.radius * this.height) /
         (2 * viewDepth * Math.tan(MathUtils.degToRad(this.camera.fov / 2)))
+      radii.set(id, radius)
+      const previousLift = node.body.position.y
       const moving = node.render(
         streamTime,
         delta,
@@ -522,23 +801,118 @@ export class TopologyScene {
         this.palette,
         id === this.hovered,
         steady,
-        pulses.get(id),
+        this.pulses.get(id),
+        this.input?.mutedParticipants?.has(id),
+        elapsed,
+        this.reduced.matches,
       )
+      if (
+        updateOutlines ||
+        previousLift !== node.body.position.y ||
+        !this.outlines.has(id)
+      ) {
+        this.outlines.set(id, node.outline(this.project))
+        this.projectRoutes = true
+      }
       this.projectLabels ||= moving
+      drawScene ||=
+        moving || (playing && !steady && node.model.state === 'running')
       animate ||=
         moving || (playing && !steady && node.model.state === 'running')
     }
-    this.renderer.render(this.scene, this.camera)
+    animate = this.advanceOrbits(elapsed, playing, radii) || animate
+    animate = this.revealInspectorSelection(time) || animate
+    if (this.projectRoutes) {
+      this.projectLabels = true
+      for (const id of this.outlines.keys()) {
+        if (!this.placements.has(id)) this.outlines.delete(id)
+      }
+      for (const [id, placement] of this.placements)
+        if (id.startsWith('preset:'))
+          this.outlines.set(id, agentOutline(this.project(placement.position)))
+    }
+    const pulses = new Map<ParticipantId, NodeFeedback>()
+    const setFeedback = (id: ParticipantId, feedback?: NodeFeedback) => {
+      if (feedback && feedback.strength > (pulses.get(id)?.strength ?? 0))
+        pulses.set(id, feedback)
+    }
+    for (const visual of this.routes.values()) {
+      const { id, sourceId, targetId } = visual.model.route
+      if (this.projectRoutes || visual.detourMoving) {
+        const source = this.placements.get(sourceId)
+        const target = this.placements.get(targetId)
+        const sourceOutline = this.outlines.get(sourceId)
+        const targetOutline = this.outlines.get(targetId)
+        if (source && target && sourceOutline && targetOutline) {
+          visual.updateEndpoints(source, target)
+          let avoidance = 0
+          for (const [id, member] of [
+            [sourceId, source],
+            [targetId, target],
+          ] as const) {
+            if (!id.startsWith('preset:')) continue
+            const participant = this.input?.nodes.find(
+              ({ participant }) => participant.id === id,
+            )?.participant
+            const parent =
+              participant?.parentId && this.placements.get(participant.parentId)
+            if (parent)
+              avoidance = Math.max(
+                avoidance,
+                routeDetourWeight(
+                  this.project(parent.position).y,
+                  this.project(member.position).y,
+                ),
+              )
+          }
+          const obstacles =
+            avoidance > 0
+              ? [...this.outlines].flatMap(([id, outline]) =>
+                  id !== sourceId && id !== targetId ? [outline] : [],
+                )
+              : []
+          visual.project(
+            this.camera,
+            this.width,
+            this.height,
+            sourceOutline,
+            targetOutline,
+            obstacles,
+            this.lanes.get(id) ?? 0,
+            avoidance,
+            delta,
+          )
+          this.projectLabels = true
+          animate ||= visual.detourMoving
+        }
+      }
+      const feedback = visual.render(
+        now,
+        streamTime,
+        steady,
+        this.palette,
+        elapsed,
+        this.reduced.matches,
+      )
+      setFeedback(sourceId, feedback.source)
+      setFeedback(targetId, feedback.target)
+      animate ||= playing && feedback.moving
+      animate ||= feedback.fading
+    }
+    drawScene ||= this.projectRoutes || this.pulses.size > 0 || pulses.size > 0
+    this.projectRoutes = false
+    this.pulses.clear()
+    for (const [id, feedback] of pulses) this.pulses.set(id, feedback)
+    if (drawScene) this.renderer.render(this.scene, this.camera)
     if (this.projectLabels) {
-      this.projectLabels = layoutLabels(
+      layoutLabels(
         this.stage,
         this.anchors(),
         this.routes,
-        this.input?.focusRouteId,
-        steady ? 1 : 1 - Math.exp(-delta / 65),
         this.bottomInset,
+        this.badgeSlots,
       )
-      animate ||= this.projectLabels
+      this.projectLabels = false
     }
     this.frame = 0
     if (animate) this.schedule()
@@ -568,10 +942,26 @@ export class TopologyScene {
     return best
   }
 
-  setHover(id?: ParticipantId) {
-    if (id === this.hovered) return
-    this.hovered = id
+  setHover(selection: TopologySelection = null) {
+    const id = selection?.kind === 'participant' ? selection.id : undefined
+    if (id !== this.hovered) {
+      this.hovered = id
+      this.invalidate()
+    }
+    this.hover(selection)
+  }
+
+  setFocus(id?: ParticipantId) {
+    if (id === this.focused) return
+    this.focused = id
     this.invalidate()
+  }
+
+  private configurePointer = (event: PointerEvent) => {
+    if (event.button !== 0) return
+    const modifier = event.ctrlKey || event.metaKey || event.shiftKey
+    this.controls.mouseButtons.LEFT =
+      event.altKey && !modifier ? MOUSE.ROTATE : MOUSE.PAN
   }
 
   private onPointerDown = (event: PointerEvent) => {
@@ -586,7 +976,7 @@ export class TopologyScene {
     )
       this.dragged = true
     const item = event.buttons ? null : this.pick(event)
-    this.setHover(item?.kind === 'participant' ? item.id : undefined)
+    this.setHover(item)
     this.renderer.domElement.style.cursor = event.buttons
       ? 'grabbing'
       : item
@@ -594,7 +984,7 @@ export class TopologyScene {
         : 'grab'
   }
 
-  private onPointerLeave = () => this.setHover()
+  private onPointerOut = () => this.setHover()
 
   private onClick = (event: MouseEvent) => {
     if (
@@ -618,9 +1008,10 @@ export class TopologyScene {
     this.controls.removeEventListener('end', this.interactionEnded)
     this.controls.dispose()
     const canvas = this.renderer.domElement
+    canvas.removeEventListener('pointerdown', this.configurePointer, true)
     canvas.removeEventListener('pointerdown', this.onPointerDown)
     canvas.removeEventListener('pointermove', this.onPointerMove)
-    canvas.removeEventListener('pointerleave', this.onPointerLeave)
+    canvas.removeEventListener('pointerout', this.onPointerOut)
     canvas.removeEventListener('click', this.onClick)
     canvas.removeEventListener('webglcontextlost', this.handleContextLoss)
     canvas.remove()
@@ -628,8 +1019,6 @@ export class TopologyScene {
     for (const node of this.nodes.values()) node.dispose()
     this.floor.geometry.dispose()
     this.floor.material.dispose()
-    this.affiliations.geometry.dispose()
-    this.affiliations.material.dispose()
     this.environment.dispose()
     this.renderer.dispose()
   }

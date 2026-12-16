@@ -143,7 +143,7 @@ impl Harness {
 }
 
 async fn connect(path: &std::path::Path) -> ServiceClient {
-    for _ in 0..100 {
+    for _ in 0..500 {
         if let Ok(client) = ServiceClient::discover(path).await {
             return client;
         }

@@ -6,7 +6,7 @@ import {
   useState,
 } from 'react'
 import { api, errorMessage } from '@/api'
-import type { TaskRecord } from '@/bindings'
+import type { GetSessionRequest, SessionDetail, TaskRecord } from '@/bindings'
 import { isPageVisible } from '@/lib/page-visibility'
 import { observeTaskEvents, startTaskQueryRefresh } from '@/lib/task-updates'
 import {
@@ -348,4 +348,65 @@ export function useTopologyDetails(
   }, [ids, verifying, retainedId, confirm, forget, details])
 
   return { details, retry: (id: string) => queries.current.get(id)?.refresh() }
+}
+
+export async function findSessionTurn(
+  sessionId: string,
+  taskId: string,
+  fetchPage: (request: GetSessionRequest) => Promise<SessionDetail>,
+  current = () => true,
+) {
+  let cursor: string | null = null
+  let count = 0
+  do {
+    const page = await fetchPage({ session_id: sessionId, cursor, limit: 20 })
+    if (!current() || page.session.id !== sessionId) return
+    if (page.session.latest_task_id === taskId) return page.session.task_count
+    const index = page.tasks.findIndex(({ id }) => id === taskId)
+    if (index >= 0) return count + index + 1
+    count += page.tasks.length
+    cursor = page.next_cursor
+  } while (cursor !== null && current())
+}
+
+export function useTopologyTurn(task?: TaskRecord, instanceId?: string) {
+  const cache = useRef(new Map<string, number>())
+  const [result, setResult] = useState<{
+    key: string
+    turn?: number
+    error?: string
+    loading?: boolean
+  }>()
+  const [attempt, setAttempt] = useState(0)
+  const sessionId = task?.session_id
+  const taskId = task?.id
+  const key = JSON.stringify([instanceId, sessionId, taskId])
+  const cached = cache.current.get(key)
+  useEffect(() => {
+    if (!sessionId || !taskId || cached !== undefined) return
+    let current = true
+    setResult({ key, loading: true })
+    void findSessionTurn(sessionId, taskId, api.session, () => current).then(
+      (turn) => {
+        if (!current) return
+        if (turn !== undefined) cache.current.set(key, turn)
+        setResult({ key, turn })
+      },
+      (error) => {
+        if (current) setResult({ key, error: errorMessage(error) })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [sessionId, taskId, key, cached, attempt])
+  return {
+    turn: cached ?? (result?.key === key ? result.turn : undefined),
+    loading:
+      !!taskId &&
+      cached === undefined &&
+      (result?.key !== key || !!result.loading),
+    error: result?.key === key ? result.error : undefined,
+    retry: () => setAttempt((value) => value + 1),
+  }
 }

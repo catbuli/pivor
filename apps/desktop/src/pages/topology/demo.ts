@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
-import type { CliId, TaskRecord, TaskState } from '@/bindings'
+import type { AgentConfig, TaskRecord, TaskState } from '@/bindings'
 import type { MessageKey } from '@/i18n'
 import { observePageVisibility, isPageVisible } from '@/lib/page-visibility'
 import {
@@ -13,15 +13,13 @@ import type { RunObservation } from './use-topology'
 
 type Translate = (key: MessageKey) => string
 
-export { demoEpoch } from './motion'
-
 export const demoApprovalId = 'demo-settings'
 export const demoApprovalTaskId = 'demo-b'
 
 type DemoTask = {
   id: string
   caller: string
-  cli: CliId
+  agent: keyof typeof demoRoles
   title: MessageKey
   step: MessageKey
   born: number
@@ -29,13 +27,35 @@ type DemoTask = {
   finished: number
   result: 'succeeded' | 'failed'
   source?: string
+  parent?: string
+}
+
+const demoRoles = {
+  architect: 'topology.demoArchitect',
+  worker: 'topology.demoWorker',
+  reviewer: 'topology.demoReviewer',
+} as const
+
+export function demoAgents(t: Translate): AgentConfig[] {
+  return (Object.keys(demoRoles) as (keyof typeof demoRoles)[]).map((id) => ({
+    id,
+    name: t(demoRoles[id]),
+    cli_id: 'codex',
+    enabled: true,
+    description: null,
+    model: null,
+    reasoning_effort: null,
+    permission: null,
+    worktree: null,
+    instructions: null,
+  }))
 }
 
 const script: DemoTask[] = [
   {
     id: 'demo-a',
     caller: 'Antigravity',
-    cli: 'codex',
+    agent: 'architect',
     title: 'topology.demoTests',
     step: 'topology.demoRunning',
     born: 400,
@@ -46,7 +66,7 @@ const script: DemoTask[] = [
   {
     id: demoApprovalTaskId,
     caller: 'Codex',
-    cli: 'antigravity',
+    agent: 'worker',
     title: 'topology.demoSnapshot',
     step: 'topology.demoWriting',
     born: 1800,
@@ -57,19 +77,43 @@ const script: DemoTask[] = [
   {
     id: 'demo-c',
     caller: 'Codex',
-    cli: 'claude',
+    agent: 'reviewer',
     title: 'topology.demoReview',
     step: 'topology.demoReading',
     born: 5500,
     started: 5500,
-    finished: 19600,
+    finished: 8900,
     result: 'succeeded',
     source: 'demo-a',
   },
   {
+    id: 'demo-resume',
+    caller: 'Antigravity',
+    agent: 'reviewer',
+    title: 'topology.demoContinue',
+    step: 'topology.demoReading',
+    born: 9300,
+    started: 9300,
+    finished: 18000,
+    result: 'succeeded',
+    source: 'demo-a',
+    parent: 'demo-c',
+  },
+  {
+    id: 'demo-parallel',
+    caller: 'Antigravity',
+    agent: 'reviewer',
+    title: 'topology.demoReview',
+    step: 'topology.demoReading',
+    born: 10500,
+    started: 10500,
+    finished: 19600,
+    result: 'succeeded',
+  },
+  {
     id: 'demo-d',
     caller: 'Antigravity',
-    cli: 'zcode',
+    agent: 'architect',
     title: 'topology.demoSummary',
     step: 'topology.demoSummarizing',
     born: 12400,
@@ -102,8 +146,10 @@ export function demoTimeline(
       if (time < at) break
       const task: TaskRecord = {
         id: item.id,
-        session_id: item.id,
-        cli_id: item.cli,
+        session_id: item.parent ?? item.id,
+        cli_id: 'codex',
+        agent_id: item.agent,
+        agent_name: t(demoRoles[item.agent]),
         caller: item.caller,
         cwd: '/workspace/pivor',
         prompt: t(item.title),
@@ -116,12 +162,14 @@ export function demoTimeline(
         queue_position: state === 'queued' ? 1 : null,
         model: null,
         reasoning_effort: null,
-        parent_task_id: null,
+        parent_task_id: item.parent ?? null,
         handoff: item.source
           ? {
               source_task_id: item.source,
               source_session_id: item.source,
               source_cli_id: 'codex',
+              source_agent_id: 'architect',
+              source_agent_name: t(demoRoles.architect),
               workspace: 'source',
               include_prompt: false,
               include_output: false,
@@ -129,7 +177,7 @@ export function demoTimeline(
             }
           : undefined,
         permission: hasApproval ? 'allow_edits' : 'read_only',
-        provider_session_id: null,
+        provider_session_id: `native-${item.parent ?? item.id}`,
         output: '',
         error: state === 'failed' ? t('topology.demoFailure') : null,
         exit_code: state === 'failed' ? 1 : state === 'succeeded' ? 0 : null,

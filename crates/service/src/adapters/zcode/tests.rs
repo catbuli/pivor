@@ -1,5 +1,5 @@
 use super::*;
-use crate::adapters::{CliLoginError, build_command};
+use crate::adapters::CliLoginError;
 use bundled::parse_login_receipt;
 use pivor_core::CliId;
 
@@ -281,6 +281,7 @@ fn preserves_legacy_blocks_and_projection_failures() {
 #[cfg(unix)]
 #[test]
 fn finds_bundled_provider_resources_through_a_launcher_symlink() {
+    use crate::adapters::build_command;
     use std::ffi::OsStr;
     use std::os::unix::fs::symlink;
     let directory = tempfile::tempdir().unwrap();
@@ -312,6 +313,7 @@ fn finds_bundled_provider_resources_through_a_launcher_symlink() {
 #[cfg(target_os = "macos")]
 #[test]
 fn launches_the_bundled_cli_with_the_bundled_runtime_and_preload() {
+    use crate::adapters::build_command;
     use std::ffi::OsStr;
     use std::os::unix::fs::symlink;
 

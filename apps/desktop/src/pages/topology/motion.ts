@@ -1,4 +1,5 @@
 import type { TaskRecord } from '@/bindings'
+import { relationForTask } from './model'
 import type {
   RouteState,
   RouteTransition,
@@ -20,10 +21,10 @@ const transitionDuration = {
   handoff: 1100,
   dequeue: 340,
   pause: 320,
-  resume: 420,
+  resumeStart: 600,
+  unpause: 420,
 }
 
-export const focusHoldMs = 4000
 export const nodeRotationMs = 3200
 export const demoDuration = 22_000
 export const demoEpoch = Date.UTC(2026, 0, 1)
@@ -66,7 +67,7 @@ export function visualPhase(
   if (state === 'waiting_input') return 'paused'
   if (
     motion.transition &&
-    ['dispatch', 'handoff'].includes(motion.transition.kind) &&
+    ['dispatch', 'handoff', 'resumeStart'].includes(motion.transition.kind) &&
     transitionProgress(motion.transition, now) < 1
   )
     return 'entering'
@@ -87,22 +88,21 @@ export function motionForTask(
   now: number,
   animate: boolean,
 ): TaskMotion {
-  const { state, id } = task
+  const { state } = task
   if (terminalState(state))
     return {
       ...motion,
       finishedAt: now,
-      transition: { kind: state, at: now, taskId: id },
+      transition: { kind: state, at: now },
     }
   if (!animate) return motion
+  const relation = relationForTask(task)
+  const launch = relation === 'resume' ? 'resumeStart' : relation
   if (!previous) {
-    const kind =
-      state === 'queued'
-        ? undefined
-        : task.handoff && !task.parent_task_id
-          ? 'handoff'
-          : 'dispatch'
-    return { enteredAt: now, transition: kind && { kind, at: now, taskId: id } }
+    return {
+      enteredAt: now,
+      transition: state !== 'queued' ? { kind: launch, at: now } : undefined,
+    }
   }
   if (state === previous.state) return motion
   const executing = state === 'running' || state === 'starting'
@@ -110,15 +110,13 @@ export function motionForTask(
     state === 'waiting_input'
       ? 'pause'
       : executing && previous.state === 'waiting_input'
-        ? 'resume'
+        ? 'unpause'
         : executing && previous.state === 'queued'
-          ? task.handoff && !task.parent_task_id
-            ? 'handoff'
-            : 'dequeue'
+          ? launch === 'dispatch'
+            ? 'dequeue'
+            : launch
           : undefined
-  return kind
-    ? { ...motion, transition: { kind, at: now, taskId: id } }
-    : motion
+  return kind ? { ...motion, transition: { kind, at: now } } : motion
 }
 
 export function formatTopologyTime(milliseconds: number) {
@@ -126,4 +124,27 @@ export function formatTopologyTime(milliseconds: number) {
   return [Math.floor(seconds / 60), seconds % 60]
     .map((value) => String(value).padStart(2, '0'))
     .join(':')
+}
+export class FocusOpacity {
+  value = 1
+  private from = 1
+  private target = 1
+  private elapsed = 0
+
+  advance(muted: boolean, elapsed: number, reduced: boolean) {
+    const target = muted ? 0.29 : 1
+    if (target !== this.target) {
+      this.from = this.value
+      this.target = target
+      this.elapsed = 0
+    }
+    if (this.value === target) return false
+    this.elapsed += elapsed
+    const progress = reduced ? 1 : Math.min(1, this.elapsed / 140)
+    this.value =
+      progress === 1
+        ? target
+        : this.from + (target - this.from) * progress ** 2 * (3 - 2 * progress)
+    return true
+  }
 }

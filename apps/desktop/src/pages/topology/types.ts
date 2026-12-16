@@ -9,7 +9,7 @@ import type {
 
 export type ParticipantKind = 'caller' | 'provider' | 'preset'
 export type ParticipantId = `${ParticipantKind}:${string}`
-export type RunRelation = 'dispatch' | 'resume' | 'handoff' | 'delegation'
+export type RunRelation = 'dispatch' | 'resume' | 'handoff'
 
 export type Participant = {
   id: ParticipantId
@@ -66,10 +66,18 @@ export type RouteState =
   | 'verifying'
   | TerminalState
 
+export type RouteTransitionKind =
+  | 'dispatch'
+  | 'dequeue'
+  | 'handoff'
+  | 'pause'
+  | 'resumeStart'
+  | 'unpause'
+  | TerminalState
+
 export type RouteTransition = {
-  kind: 'dispatch' | 'dequeue' | 'handoff' | 'pause' | 'resume' | TerminalState
+  kind: RouteTransitionKind
   at: number
-  taskId: string
 }
 
 export type TaskMotion = {
@@ -91,13 +99,24 @@ export type RoutePresentation = {
   queuedCount: number
   cancellingCount: number
   activeTaskIds: string[]
-  focusTaskId?: string
+  feedbackCount: number
   transition?: RouteTransition
 }
 
+export type NodeState =
+  | 'approval'
+  | 'waiting'
+  | 'running'
+  | 'cancelling'
+  | 'queued'
+  | 'verifying'
+  | 'failed'
+  | 'succeeded'
+  | 'idle'
+
 export type NodeVisualModel = {
   participant: Participant
-  state: 'running' | 'waiting' | 'idle'
+  state: NodeState
   selected: boolean
 }
 
