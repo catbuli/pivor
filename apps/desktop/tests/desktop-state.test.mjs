@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { PerspectiveCamera, Vector3 } from 'three'
 import { register } from 'tsx/esm/api'
 
 const loader = register({
@@ -42,6 +43,28 @@ const {
   selectedExecutable,
 } = await load('../src/lib/cli-labels.ts')
 const { cliLoginError } = await load('../src/lib/cli-login-errors.ts')
+const {
+  callerParticipant,
+  focusTask,
+  matchesSelection,
+  pendingApprovals,
+  routePresentation,
+  topologyCounts,
+  topologyGraph,
+} = await load('../src/pages/topology/model.ts')
+const { cameraFov, fitParticipants, placeParticipants, viewDirection } =
+  await load('../src/pages/topology/layout.ts')
+const {
+  confirmTaskResult,
+  emptyObservations,
+  markTaskDeparture,
+  reconcileTaskList,
+  taskLayer,
+} = await load('../src/pages/topology/use-topology.ts')
+const { demoEpoch, motionForTask } = await load(
+  '../src/pages/topology/motion.ts',
+)
+const { demoTimeline } = await load('../src/pages/topology/demo.ts')
 await loader.unregister()
 
 test('account settings require the current CLI entry to report authorization', () => {
@@ -72,6 +95,513 @@ const task = {
   prompt: 'Follow-up',
 }
 const session = { id: task.session_id, state: task.state }
+
+test('topology distinguishes caller aliases, aggregated dispatches, handoff and later resumes', () => {
+  const first = { ...task, id: 'first', caller: ' AGY ', parent_task_id: null }
+  const duplicate = { ...first, id: 'parallel', caller: 'Antigravity' }
+  const handoff = { source_cli_id: 'claude' }
+  const handed = { ...first, id: 'handed', handoff }
+  const resumed = { ...handed, id: 'resumed', parent_task_id: 'handed' }
+  const cli = { id: 'codex', enabled: true }
+  const graph = topologyGraph(
+    [first, duplicate, handed, resumed],
+    {
+      settings: { clis: [cli] },
+      clis: [{ config: cli, startup_verified: false }],
+    },
+    [{ id: 'codex', state: 'installed' }],
+  )
+  const routes = [...graph.routes.values()]
+  assert.deepEqual(
+    routes.map(({ relation, sourceId, taskIds }) => [
+      relation,
+      sourceId,
+      taskIds,
+    ]),
+    [
+      ['dispatch', 'caller:antigravity', ['first', 'parallel']],
+      ['handoff', 'provider:claude', ['handed']],
+      ['resume', 'provider:codex', ['resumed']],
+    ],
+  )
+  assert.equal(graph.runs.get('resumed').callerId, 'caller:antigravity')
+  assert.equal(graph.runs.get('resumed').handoffSourceId, 'provider:claude')
+  const resumeGraph = topologyGraph([resumed], null, [])
+  assert.equal(resumeGraph.participants.has('provider:claude'), false)
+  assert.deepEqual(
+    [...resumeGraph.routes.values()].map(({ sourceId, targetId, relation }) => [
+      sourceId,
+      targetId,
+      relation,
+    ]),
+    [['provider:codex', 'provider:codex', 'resume']],
+  )
+  assert.equal(graph.participants.get('provider:codex').execution.ready, false)
+  assert.equal(graph.participants.get('provider:codex').mcp.state, 'installed')
+  assert.equal(graph.participants.get('caller:codex').mcp.state, 'installed')
+  assert.equal(graph.participants.has('provider:antigravity'), false)
+  assert.equal(callerParticipant('an unrelated codex tool').cliId, undefined)
+  assert.equal(callerParticipant(' ').id, 'caller:unknown')
+})
+
+test('topology places enabled and referenced Agent presets around their bound CLI', () => {
+  const agent = { id: 'review', cli_id: 'codex', name: 'Review', enabled: true }
+  const disabled = { ...agent, id: 'inactive', enabled: false }
+  const presets = Array.from({ length: 8 }, (_, index) => ({
+    ...agent,
+    id: `worker-${index}`,
+  }))
+  const run = { ...task, parent_task_id: null, agent_id: 'inactive' }
+  const makeGraph = (records) =>
+    topologyGraph(
+      records,
+      {
+        settings: { agents: [agent, disabled, ...presets], clis: [] },
+        clis: [],
+      },
+      [],
+    )
+
+  const idle = makeGraph([])
+  assert.equal(idle.participants.has('provider:codex'), true)
+  assert.equal(idle.participants.has('preset:inactive'), false)
+  const graph = makeGraph([run])
+  assert.equal(graph.participants.get('preset:review').preset, agent)
+  assert.equal(
+    graph.participants.get('preset:inactive').parentId,
+    'provider:codex',
+  )
+  assert.equal(
+    graph.routes.get(graph.runs.get(run.id).routeId).targetId,
+    'preset:inactive',
+  )
+  assert.equal(
+    matchesSelection(graph, run.id, {
+      kind: 'participant',
+      id: 'provider:codex',
+    }),
+    true,
+  )
+
+  const slots = placeParticipants([...graph.participants.values()])
+  const parent = slots.get('provider:codex')
+  const satellite = slots.get('preset:review')
+  assert.equal(satellite.radius, parent.radius * 0.7)
+  assert.ok(satellite.position.distanceTo(parent.position) < parent.radius * 3)
+  for (const [id, placement] of slots) {
+    if (!id.startsWith('preset:')) continue
+    for (const [otherId, other] of slots) {
+      if (id === otherId) continue
+      assert.ok(
+        placement.position.distanceTo(other.position) >
+          placement.radius + other.radius,
+      )
+    }
+  }
+})
+
+test('topology routes cross-Agent handoffs, Agent resumes, and CLI fallbacks', () => {
+  const target = {
+    id: 'reviewer',
+    cli_id: 'codex',
+    name: 'Reviewer',
+    enabled: true,
+  }
+  const handoff = {
+    source_cli_id: 'claude',
+    source_agent_id: 'author',
+    source_agent_name: 'Author',
+  }
+  const review = {
+    ...task,
+    id: 'review',
+    parent_task_id: null,
+    agent_id: target.id,
+    handoff,
+  }
+  const resume = { ...review, id: 'resume', parent_task_id: review.id }
+  const fallbacks = ['disabled', 'deleted', 'cli_changed'].map((reason) => ({
+    ...resume,
+    id: reason,
+    agent_id: reason === 'deleted' ? 'removed' : target.id,
+    agent_fallback_reason: reason,
+  }))
+  const direct = { ...review, id: 'direct', agent_id: undefined }
+  const graph = topologyGraph(
+    [review, resume, ...fallbacks, direct],
+    { settings: { agents: [target], clis: [] }, clis: [] },
+    [],
+  )
+  const routeFor = ({ id }) => {
+    const { sourceId, targetId, relation } = graph.routes.get(
+      graph.runs.get(id).routeId,
+    )
+    return [sourceId, targetId, relation]
+  }
+  assert.equal(graph.participants.get('preset:author').name, 'Author')
+  assert.equal(
+    graph.participants.get('preset:author').parentId,
+    'provider:claude',
+  )
+  assert.equal(
+    graph.participants.get('preset:removed').parentId,
+    'provider:codex',
+  )
+  assert.deepEqual(routeFor(review), [
+    'preset:author',
+    'preset:reviewer',
+    'handoff',
+  ])
+  assert.deepEqual(routeFor(resume), [
+    'preset:reviewer',
+    'preset:reviewer',
+    'resume',
+  ])
+  assert.deepEqual(routeFor(direct), [
+    'preset:author',
+    'provider:codex',
+    'handoff',
+  ])
+  for (const fallback of fallbacks)
+    assert.deepEqual(routeFor(fallback), [
+      'provider:codex',
+      'provider:codex',
+      'resume',
+    ])
+  assert.equal(
+    matchesSelection(graph, review.id, {
+      kind: 'participant',
+      id: 'preset:author',
+    }),
+    true,
+  )
+})
+
+test('topology fits the 3D node bounds around their center in wide and narrow viewports', () => {
+  const nodes = [
+    { position: new Vector3(-11, 1, -5), radius: 0.8 },
+    { position: new Vector3(3, 4, 7), radius: 1.1 },
+    { position: new Vector3(5, 2, -1), radius: 0.5 },
+  ]
+  const empty = fitParticipants([], 1200, 640)
+  assert.deepEqual(empty.center.toArray(), [0, 0, 0])
+  const wide = fitParticipants(nodes, 1200, 640)
+  const narrow = fitParticipants(nodes, 390, 640, 58)
+  assert.deepEqual(wide.center.toArray(), [-3, 2.5, 1])
+  assert.ok(narrow.distance > wide.distance)
+
+  for (const [width, height, bottomInset, fit] of [
+    [1200, 640, 0, wide],
+    [390, 640, 58, narrow],
+  ]) {
+    const camera = new PerspectiveCamera(cameraFov, width / height, 0.1, 500)
+    camera.setViewOffset(width, height, 0, bottomInset / 2, width, height)
+    camera.position
+      .copy(fit.center)
+      .addScaledVector(viewDirection, fit.distance)
+    camera.lookAt(fit.center)
+    camera.updateMatrixWorld()
+    const target = fit.center.clone().project(camera)
+    assert.ok(Math.abs(target.x) < 1e-10)
+    assert.ok(Math.abs(target.y - bottomInset / height) < 1e-10)
+    for (const { position, radius } of nodes) {
+      for (const x of [-radius, radius]) {
+        for (const z of [-radius, radius]) {
+          const point = new Vector3(x, radius * 0.5, z)
+            .add(position)
+            .project(camera)
+          const screenY = (height * (1 - point.y)) / 2
+          assert.ok(Math.abs(point.x) < 1 - 24 / width)
+          assert.ok(screenY > 12 && screenY < height - bottomInset - 12)
+          assert.ok(Math.abs(point.z) < 1)
+        }
+      }
+    }
+  }
+})
+
+test('T11 topology verifies departures before giving terminal feedback', () => {
+  const initial = reconcileTaskList(emptyObservations(), [task], 100, false)
+  assert.deepEqual(initial.entries.get(task.id).motion, {})
+  const missing = reconcileTaskList(initial, [], 200, true)
+  assert.equal(missing.entries.get(task.id).task.state, 'running')
+  const verifying = taskLayer(missing.entries, 200)
+  assert.equal(verifying.verifying.has(task.id), true)
+  assert.equal(routePresentation([task], verifying).primaryState, 'verifying')
+  assert.equal(routePresentation([task], verifying).transition, undefined)
+  assert.equal(confirmTaskResult(missing, task, 300), missing)
+  for (const state of ['succeeded', 'failed', 'cancelled', 'interrupted']) {
+    const confirmed = confirmTaskResult(missing, { ...task, state }, 400)
+    assert.equal(confirmed.entries.get(task.id).task.state, state)
+    assert.equal(confirmed.entries.get(task.id).motion.finishedAt, 400)
+    assert.equal(
+      reconcileTaskList(confirmed, [task], 500, true).entries.get(task.id).task
+        .state,
+      state,
+    )
+  }
+  const newTask = { ...task, id: 'new' }
+  assert.equal(
+    reconcileTaskList(initial, [task, newTask], 200, true).entries.get(
+      newTask.id,
+    ).motion.enteredAt,
+    200,
+  )
+})
+
+const round = (number, fields = {}) => ({
+  ...task,
+  id: `round-${number}`,
+  caller: 'Antigravity',
+  created_at: new Date(number * 1000).toISOString(),
+  updated_at: new Date(number * 1000).toISOString(),
+  parent_task_id: null,
+  ...fields,
+})
+const terminalRound = (task, state, at) => {
+  const live = reconcileTaskList(emptyObservations(), [task], at - 50, false)
+  return confirmTaskResult(
+    markTaskDeparture(live, task.id),
+    { ...task, state },
+    at,
+  )
+}
+
+test('T01 round 12 never replays the historical HTTP 429 from round 10', () => {
+  const old = round(10, { state: 'failed', error: 'HTTP 429' })
+  const latest = round(12, { parent_task_id: 'round-11' })
+  const state = reconcileTaskList(
+    emptyObservations(),
+    [old, latest],
+    12000,
+    true,
+  )
+  assert.deepEqual(taskLayer(state.entries, 12000).records, [latest])
+  assert.equal(confirmTaskResult(state, old, 12050), state)
+  assert.equal(markTaskDeparture(state, old.id), state)
+})
+
+test('T02 newer round clears previous automatic failure immediately', () => {
+  const previous = round(11)
+  const failed = terminalRound(previous, 'failed', 11100)
+  assert.equal(taskLayer(failed.entries, 11999).records[0].state, 'failed')
+  const latest = round(12, { parent_task_id: previous.id })
+  const updated = reconcileTaskList(failed, [latest], 12000, true)
+  assert.deepEqual(taskLayer(updated.entries, 12000).records, [latest])
+  assert.ok(updated.retired.has(previous.id))
+})
+
+test('T03 terminal feedback and observations expire at each state TTL', () => {
+  for (const [state, ttl] of Object.entries({
+    succeeded: 1450,
+    failed: 4000,
+    interrupted: 4000,
+    cancelled: 650,
+  })) {
+    const finished = terminalRound(task, state, 1000)
+    assert.equal(taskLayer(finished.entries, 999 + ttl).records.length, 1)
+    assert.equal(taskLayer(finished.entries, 1000 + ttl).records.length, 0)
+    const expired = reconcileTaskList(finished, [], 1000 + ttl, true)
+    assert.equal(expired.entries.size, 0)
+    assert.ok(expired.retired.has(task.id))
+  }
+})
+
+const waiting = round(12, { state: 'waiting_input' })
+const approval = {
+  request_id: 'request',
+  kind: 'file_change',
+  expires_at: new Date(13000).toISOString(),
+  detail: 'settings.png',
+  decision: null,
+}
+
+test('T04 approval requires current matching detail, with a nonempty request and body', () => {
+  for (const detail of [
+    undefined,
+    { ...waiting, approvals: [{ ...approval, detail: null }] },
+    { ...waiting, approvals: [{ ...approval, detail: '    ' }] },
+    { ...waiting, approvals: [{ ...approval, request_id: '' }] },
+    { ...waiting, approvals: [{ ...approval, decision: 'deny' }] },
+    {
+      ...waiting,
+      updated_at: new Date(10000).toISOString(),
+      approvals: [approval],
+    },
+    { ...waiting, state: 'running', approvals: [approval] },
+    { ...waiting, session_id: 'wrong', approvals: [approval] },
+    { ...waiting, id: 'wrong', approvals: [approval] },
+  ])
+    assert.deepEqual(pendingApprovals(waiting, detail, 12400, true), [])
+  assert.deepEqual(
+    pendingApprovals(
+      waiting,
+      { ...waiting, approvals: [approval] },
+      12400,
+      false,
+    ),
+    [],
+  )
+})
+
+test('T05 approval expiration is exclusive and the soonest expiry comes first', () => {
+  const later = {
+    ...approval,
+    request_id: 'later',
+    expires_at: new Date(15000).toISOString(),
+  }
+  const detail = {
+    ...waiting,
+    approvals: [later, { ...approval, expires_at: 'invalid' }, approval],
+  }
+  assert.deepEqual(pendingApprovals(waiting, detail, 12500, true), [
+    approval,
+    later,
+  ])
+  assert.deepEqual(pendingApprovals(waiting, detail, 13000, true), [later])
+  assert.deepEqual(pendingApprovals(waiting, detail, 15000, true), [])
+})
+
+test('T07 mixed running, waiting and failed tasks share a running route', () => {
+  const running = round(7)
+  const failed = round(9, { state: 'failed', session_id: 'failed' })
+  const records = [running, waiting, failed]
+  const failureMotion = motionForTask(failed, running, {}, 12500, true)
+  const presentation = routePresentation(records, {
+    records,
+    verifying: new Set(),
+    motion: new Map([[failed.id, failureMotion]]),
+  })
+  assert.equal(presentation.primaryState, 'running')
+  assert.deepEqual(presentation.activeTaskIds, [running.id, waiting.id])
+  assert.equal(presentation.runningCount, 1)
+  assert.equal(presentation.waitingCount, 1)
+  assert.equal(presentation.transition.kind, 'failed')
+})
+
+test('T08 parallel dispatches aggregate active IDs and state counts by route', () => {
+  const first = round(7, { session_id: 'other' })
+  const records = [
+    first,
+    round(8),
+    round(9, { state: 'queued' }),
+    round(10, { state: 'cancelling' }),
+  ]
+  const graph = topologyGraph(records, null, [])
+  assert.equal(graph.routes.size, 1)
+  const view = routePresentation(records, {
+    records,
+    motion: new Map(),
+    verifying: new Set(),
+  })
+  assert.equal(view.runningCount, 2)
+  assert.equal(view.queuedCount, 1)
+  assert.equal(view.cancellingCount, 1)
+  assert.equal(view.activeTaskIds.length, 4)
+})
+
+test('T10 node focus excludes unrelated tasks and holds nonurgent focus for four seconds', () => {
+  const first = round(1)
+  const next = round(2, { cli_id: 'claude', session_id: 'second-session' })
+  const layer = {
+    records: [first, next],
+    motion: new Map(),
+    verifying: new Set(),
+  }
+  const graph = topologyGraph(layer.records, null, [])
+  const held = { id: first.id, since: 500 }
+  const select = (id) => ({ kind: 'participant', id })
+  assert.equal(
+    focusTask(
+      graph,
+      layer,
+      select('provider:hermes'),
+      500,
+      new Set([next.id]),
+      held,
+    ),
+    undefined,
+  )
+  assert.equal(
+    focusTask(
+      graph,
+      layer,
+      select('provider:codex'),
+      500,
+      new Set([next.id]),
+      held,
+    ).id,
+    first.id,
+  )
+  assert.equal(focusTask(graph, layer, null, 4499, new Set(), held), held)
+  assert.equal(focusTask(graph, layer, null, 4500, new Set(), held).id, next.id)
+})
+
+test('T12 repeated terminal and stale active updates cannot replay feedback', () => {
+  const finished = terminalRound(task, 'failed', 1000)
+  assert.equal(
+    confirmTaskResult(finished, { ...task, state: 'failed' }, 1100),
+    finished,
+  )
+  const expired = reconcileTaskList(finished, [task], 5000, true)
+  assert.equal(expired.entries.size, 0)
+  assert.equal(markTaskDeparture(expired, task.id), expired)
+  assert.equal(
+    confirmTaskResult(expired, { ...task, state: 'failed' }, 5100),
+    expired,
+  )
+})
+
+test('T13 resuming a handed-off round does not play handoff again', () => {
+  const handoff = { source_cli_id: 'claude' }
+  const handed = round(1, { handoff })
+  const resumed = round(2, { handoff, parent_task_id: handed.id })
+  assert.equal(
+    motionForTask(handed, undefined, {}, 100, true).transition.kind,
+    'handoff',
+  )
+  assert.equal(
+    motionForTask(resumed, undefined, {}, 200, true).transition.kind,
+    'dispatch',
+  )
+})
+
+test('T16 rehearsal rebuilds deterministically and isolates real waiting counts', () => {
+  const t = (key) => key
+  const time = 8000
+  const now = demoEpoch + time
+  const timeline = demoTimeline(time, null, t)
+  assert.deepEqual(demoTimeline(time, null, t), timeline)
+  const sample = taskLayer(timeline, now)
+  assert.deepEqual(
+    topologyCounts([waiting, round(3)], sample, true, new Set(['demo-b'])),
+    {
+      counts: { running: 1, queued: 0, waiting: 1, all: 2, approvals: 1 },
+      realWaiting: 1,
+    },
+  )
+  assert.equal(demoTimeline(time, 7800, t).get('demo-b').task.state, 'running')
+  assert.equal(
+    demoTimeline(7799, 7800, t).get('demo-b').task.state,
+    'waiting_input',
+  )
+  assert.equal(
+    taskLayer(demoTimeline(18999, null, t), demoEpoch + 18999).records.some(
+      ({ id }) => id === 'demo-d',
+    ),
+    true,
+  )
+  assert.equal(
+    taskLayer(demoTimeline(19000, null, t), demoEpoch + 19000).records.some(
+      ({ id }) => id === 'demo-d',
+    ),
+    false,
+  )
+  assert.equal(
+    taskLayer(demoTimeline(22000, null, t), demoEpoch + 22000).records.length,
+    0,
+  )
+})
 
 test('timeline preserves descriptive titles and merges reported step fields', () => {
   const event = (sequence, step) => ({
@@ -252,6 +782,14 @@ test('permission labels follow the selected turn and never infer missing history
   assert.equal(
     permissionSource({ permission_context: { source: 'request' } }),
     'Explicit request',
+  )
+  assert.equal(
+    permissionSource({ permission_context: { source: 'agent' } }),
+    'Agent preset',
+  )
+  assert.equal(
+    permissionSource({ permission_context: { source: 'resume_fallback' } }),
+    'Resume fallback',
   )
 })
 
@@ -921,6 +1459,20 @@ test('MCP diagnostics localize known messages without dropping paths, errors, or
     message
   const shared =
     'The pivor MCP entry in the shared file matches. Update the connection to install it in the native configuration. The native configuration update preserves the servers in the shared file /Users/test user/.agents/mcp.json and leaves that file intact'
+  const agentChecks = [
+    [
+      'Initialization, discovery of 12 tools, cli_list and agent_list passed',
+      '初始化成功，已发现 12 个工具，cli_list 和 agent_list 查询通过。',
+    ],
+    [
+      'agent_list query failed: access denied',
+      'agent_list 查询失败。access denied',
+    ],
+    [
+      'agent_list did not return valid agents with unique IDs and supported CLIs',
+      'agent_list 未返回 ID 唯一且绑定受支持 CLI 的有效 Agent 列表。',
+    ],
+  ]
   assert.equal(mcpItemLabel('codex', { id: 'plugin_skill' }), '委派技能')
   assert.equal(mcpItemLabel('deepseek', { id: 'mcp_config' }), 'MCP 插件配置')
   assert.equal(
@@ -943,6 +1495,8 @@ test('MCP diagnostics localize known messages without dropping paths, errors, or
     mcpDetail('MCP initialization failed: access denied'),
     /初始化失败.*access denied/,
   )
+  for (const [detail, localized] of agentChecks)
+    assert.equal(mcpDetail(detail), localized)
   assert.equal(
     mcpDetail('Unexpected backend detail'),
     'Unexpected backend detail',
@@ -951,4 +1505,5 @@ test('MCP diagnostics localize known messages without dropping paths, errors, or
   assert.equal(mcpDetail(message), message)
   assert.equal(mcpDetail(shared), shared)
   assert.equal(mcpDetail(web), web)
+  for (const [detail] of agentChecks) assert.equal(mcpDetail(detail), detail)
 })

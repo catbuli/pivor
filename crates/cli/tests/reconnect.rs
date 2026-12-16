@@ -83,7 +83,8 @@ async fn existing_stdio_bridge_and_client_reconnect_after_service_restart() {
         "service_unavailable"
     );
     let request = StartTaskRequest {
-        cli_id: CliId::Codex,
+        cli_id: Some(CliId::Codex),
+        agent_id: None,
         cwd: workspace.to_string_lossy().into_owned(),
         worktree: None,
         prompt: "Unique task after service restart".into(),

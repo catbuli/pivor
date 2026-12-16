@@ -20,7 +20,6 @@ import { HistoryFeedback } from '@/components/task-history-feedback'
 import { TaskCancelButton } from '@/components/task-cancel-button'
 import { Button } from '@/ui/components/button'
 import { useI18n } from '@/i18n'
-import { cliNames } from '@/lib/cli-labels'
 import {
   dashboardAlerts,
   dismissAlert,
@@ -32,6 +31,7 @@ import {
   nextRelativeTaskTime,
   pathName,
   relativeTaskTime,
+  taskIdentityLabel,
   taskStateName,
   taskStateTones,
   taskTime,
@@ -68,7 +68,7 @@ function AlertSummary({ task }: { task: TaskActivitySummary }) {
         <span className="block font-semibold">{title}</span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
           <span className="truncate" title={task.prompt_preview}>
-            {cliNames[task.cli_id]} · {task.prompt_preview}
+            {taskIdentityLabel(task.cli_id, task.agent_name)} · {task.prompt_preview}
           </span>
           <AlertTime dateTime={task.updated_at} />
         </span>
@@ -129,7 +129,9 @@ function ActiveSummary({ task }: { task: TaskRecord }) {
           className="flex items-center gap-1 text-xs text-muted-foreground"
           title={task.cwd}
         >
-          <span className="truncate">{cliNames[task.cli_id]}</span> ·
+          <span className="truncate">
+            {taskIdentityLabel(task.cli_id, task.agent_name)}
+          </span> ·
           <Folder className="size-3 shrink-0" aria-hidden="true" />
           <span className="truncate">{pathName(task.cwd)}</span>
         </span>
@@ -346,7 +348,7 @@ export function DashboardTasks({
         description={
           pending && (
             <span className="line-clamp-4 wrap-anywhere">
-              {cliNames[pending.cli_id]} · {pending.prompt}
+              {taskIdentityLabel(pending.cli_id, pending.agent_name)} · {pending.prompt}
             </span>
           )
         }

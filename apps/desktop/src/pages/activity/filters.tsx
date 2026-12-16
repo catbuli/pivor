@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 
 export function TaskActivityFilters({
   searchRef,
+  agentOptions,
   filters,
   query,
   setQuery,
@@ -28,6 +29,7 @@ export function TaskActivityFilters({
   reset,
 }: {
   searchRef: RefObject<HTMLInputElement | null>
+  agentOptions: ReadonlyMap<string, string>
   filters: Filters
   query: string
   setQuery: (query: string) => void
@@ -151,6 +153,41 @@ export function TaskActivityFilters({
           ))}
         </NativeSelect>
       </div>
+      {(agentOptions.size > 0 || filters.agent_id) && (
+        <div className="w-32 min-w-28 max-w-full">
+          <NativeSelect
+            size="sm"
+            className="text-ellipsis"
+            aria-label={t('filters.byAgent')}
+            title={
+              filters.agent_id
+                ? (agentOptions.get(filters.agent_id) ?? filters.agent_id)
+                : t('filters.allAgents')
+            }
+            value={filters.agent_id ?? ''}
+            onChange={(event) =>
+              applyFilters({
+                agent_id: event.target.value || undefined,
+              })
+            }
+          >
+            <NativeSelectOption value="">
+              {t('filters.allAgents')}
+            </NativeSelectOption>
+            {filters.agent_id &&
+              !agentOptions.has(filters.agent_id) && (
+                <NativeSelectOption value={filters.agent_id}>
+                  {filters.agent_id}
+                </NativeSelectOption>
+              )}
+            {[...agentOptions].map(([id, name]) => (
+              <NativeSelectOption key={id} value={id}>
+                {name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+      )}
       <Popover.Root
         open={directoryOpen}
         onOpenChange={(open) => {
@@ -228,7 +265,7 @@ export function TaskActivityFilters({
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-      {(filters.cwd || filters.cli_id || status !== 'all') && (
+      {(filters.cwd || filters.cli_id || filters.agent_id || status !== 'all') && (
         <Button
           type="button"
           preset="ghost"

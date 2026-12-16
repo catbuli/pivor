@@ -45,7 +45,7 @@ impl Store {
                 for row in rows {
                     let (kind, data) = row.map_err(failure)?;
                     match kind.as_str() {
-                        "protocol" => diagnostics.protocol = Some(serde_json::from_str(&data).map_err(failure)?),
+                        crate::diagnostics::PROTOCOL_EVIDENCE => diagnostics.protocol = Some(serde_json::from_str(&data).map_err(failure)?),
                         "connection" => diagnostics.connection = Some(serde_json::from_str(&data).map_err(failure)?),
                         _ => {}
                     }

@@ -62,6 +62,8 @@ pub(super) fn details(
         source_task_id: source.id.clone(),
         source_session_id: source.session_id.clone(),
         source_cli_id: source.cli_id,
+        source_agent_id: source.agent_id.clone(),
+        source_agent_name: source.agent_name.clone(),
         workspace,
         include_prompt: request.include_prompt.unwrap_or_default(),
         include_output: request.include_output.unwrap_or_default(),

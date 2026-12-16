@@ -68,6 +68,44 @@ pub async fn inspect_cli_availability(
     }
 }
 
+pub(crate) fn agent_status(agent: AgentConfig, cli: &CliStatus) -> AgentStatus {
+    let config = &cli.config;
+    let permission = agent.permission.unwrap_or(config.permission);
+    let unavailable_reason = if !config.enabled {
+        Some("The CLI is disabled")
+    } else if cli.resolved_path.is_none() {
+        Some("The CLI executable was not found")
+    } else if !cli.available {
+        Some("The CLI startup check failed")
+    } else if permission == PermissionMode::AllowEdits
+        && config.permission == PermissionMode::ReadOnly
+    {
+        Some("The agent permission exceeds the CLI permission limit")
+    } else if permission == PermissionMode::ReadOnly {
+        adapters::read_only_restriction(config.id)
+    } else {
+        None
+    };
+    AgentStatus {
+        agent_id: agent.id,
+        name: agent.name,
+        description: agent.description,
+        cli_id: config.id,
+        available: unavailable_reason.is_none(),
+        unavailable_reason: unavailable_reason.map(str::to_owned),
+        model: agent.model.or_else(|| config.model.clone()),
+        reasoning_effort: agent
+            .reasoning_effort
+            .or_else(|| config.reasoning_effort.clone()),
+        permission,
+        permission_limit: config.permission,
+        worktree: agent.worktree,
+        has_instructions: agent
+            .instructions
+            .is_some_and(|text| !text.trim().is_empty()),
+    }
+}
+
 pub(crate) struct PreparedCommand {
     pub command: Command,
     pub temporary_file: Option<tempfile::TempPath>,

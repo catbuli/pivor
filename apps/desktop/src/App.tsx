@@ -1,5 +1,7 @@
 import { translate, useI18n } from '@/i18n'
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,6 +21,7 @@ import { StatusBadge } from '@/ui/components/status-badge'
 import { ToastViewport } from '@/components/shared/toast-viewport'
 import { UpdateDialog } from '@/components/update-dialog'
 import { CliPage } from '@/pages/cli/page'
+import { AgentsPage } from '@/pages/agents/page'
 import { useCliLogin } from '@/pages/cli/use-cli-login'
 import { DashboardPage } from '@/pages/dashboard/page'
 import { useServiceStartup } from '@/components/service-startup'
@@ -51,6 +54,12 @@ import {
   hasUpdateNotice,
   useClientUpdates,
 } from '@/lib/client-updates'
+
+const TopologyPage = lazy(() =>
+  import('@/pages/topology/page').then(({ TopologyPage }) => ({
+    default: TopologyPage,
+  })),
+)
 
 export function App() {
   const { t } = useI18n()
@@ -106,6 +115,7 @@ export function App() {
     refresh,
     connections,
     changeCli,
+    setAgents,
     save,
     revert,
   } = useServiceSettings()
@@ -453,14 +463,16 @@ export function App() {
       />
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        {page !== 'activity' && (
+        {page !== 'activity' && page !== 'topology' && (
           <PageHeader
             title={
               page === 'dashboard'
                 ? t('nav.dashboard')
-                : page === 'settings'
-                  ? t('nav.settings')
-                  : cliNames[route.cliId]
+                : page === 'agents'
+                  ? t('nav.agents')
+                  : page === 'settings'
+                    ? t('nav.settings')
+                    : cliNames[route.cliId]
             }
             left={selectedCli && <CliLogo cli={selectedCli.id} size="lg" />}
             badge={
@@ -502,6 +514,7 @@ export function App() {
           <ActivityPage
             ref={taskActivity}
             {...activeTaskProps}
+            agents={form?.agents ?? snapshot?.settings.agents ?? []}
             refreshKey={activityRefreshKey}
             offline={!!connectionError}
             cancelling={cancelling}
@@ -516,6 +529,24 @@ export function App() {
             feedback={feedback}
             refreshAction={refreshAction}
           />
+        ) : page === 'topology' ? (
+          <Suspense
+            fallback={
+              <p role="status" className="p-4 text-muted-foreground">
+                {t('common.loading')}
+              </p>
+            }
+          >
+            <TopologyPage
+              snapshot={snapshot}
+              clients={connections.scanError ? [] : connections.clients}
+              {...activeTaskProps}
+              offline={!!connectionError}
+              onOpenTask={openActivity}
+              onSelectCli={selectCli}
+              onOpenAgents={() => setRoute({ page: 'agents' })}
+            />
+          </Suspense>
         ) : (
           <ScrollArea
             key={cliId ?? page}
@@ -561,6 +592,16 @@ export function App() {
                     onSettings={openSettings}
                     onActivity={openActivity}
                     onCancel={cancel}
+                  />
+                ) : page === 'agents' ? (
+                  <AgentsPage
+                    settings={form}
+                    savedSettings={snapshot.settings}
+                    cliStatuses={snapshot.clis}
+                    detectedIds={detectedIds}
+                    disabled={disabled}
+                    onEnvironmentChanged={connections.syncEnvironment}
+                    onChangeAgents={setAgents}
                   />
                 ) : selectedCli ? (
                   <CliPage

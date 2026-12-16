@@ -1,10 +1,12 @@
 use super::{Store, failure};
 use pivor_core::{ApiError, Settings};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde_json::{Map, Value};
 
-const SETTINGS_VERSION: u32 = 1;
-pub(super) fn check_version(connection: &Connection) -> Result<(), ApiError> {
-    let version: Option<u32> = connection
+const SETTINGS_VERSION: i64 = 2;
+
+pub(super) fn migrate_if_needed(transaction: &Transaction<'_>) -> Result<(), ApiError> {
+    let version: Option<i64> = transaction
         .query_row(
             "SELECT schema_version FROM settings WHERE id=1",
             [],
@@ -12,12 +14,38 @@ pub(super) fn check_version(connection: &Connection) -> Result<(), ApiError> {
         )
         .optional()
         .map_err(failure)?;
-    if version.is_some_and(|version| version != SETTINGS_VERSION) {
-        return Err(ApiError::new(
-            "unsupported_settings_version",
-            "These settings use an unsupported format version",
-        ));
+    match version {
+        None | Some(SETTINGS_VERSION) => return Ok(()),
+        Some(1) => {}
+        Some(_) => {
+            return Err(ApiError::new(
+                "unsupported_settings_version",
+                "These settings use an unsupported format version",
+            ));
+        }
     }
+    let data: String = transaction
+        .query_row("SELECT data FROM settings WHERE id=1", [], |row| row.get(0))
+        .map_err(failure)?;
+    let mut settings: Map<String, Value> = serde_json::from_str(&data).map_err(failure)?;
+    if let Some(agents) = settings.remove("agents") {
+        if !settings.contains_key("clis") {
+            settings.insert("clis".into(), agents);
+        } else if !agents.as_array().is_some_and(Vec::is_empty) {
+            return Err(failure(
+                "Ambiguous legacy settings contain both clis and agents",
+            ));
+        }
+    }
+    settings.insert("agents".into(), Value::Array(Vec::new()));
+    let migrated = serde_json::to_string(&settings).map_err(failure)?;
+    parse_settings(&migrated)?;
+    transaction
+        .execute(
+            "UPDATE settings SET data=?1, schema_version=?2 WHERE id=1",
+            params![migrated, SETTINGS_VERSION],
+        )
+        .map_err(failure)?;
     Ok(())
 }
 
@@ -66,12 +94,5 @@ impl Store {
 }
 
 fn parse_settings(data: &str) -> Result<Settings, ApiError> {
-    let mut value: serde_json::Value = serde_json::from_str(data).map_err(failure)?;
-    if let Some(object) = value.as_object_mut()
-        && !object.contains_key("clis")
-        && let Some(agents) = object.remove("agents")
-    {
-        object.insert("clis".into(), agents);
-    }
-    serde_json::from_value(value).map_err(failure)
+    serde_json::from_str::<Settings>(data).map_err(failure)
 }

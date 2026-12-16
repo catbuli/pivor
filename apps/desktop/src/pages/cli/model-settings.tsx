@@ -16,6 +16,10 @@ type Props = {
   capabilities?: CliCapabilities
   resolvedPath: string | null
   disabled: boolean
+  defaultLabel?: string
+  idPrefix?: string
+  fallbackModel?: string | null
+  fallbackReasoningEffort?: string | null
   onEnvironmentChanged: () => Promise<void>
   onChange: (patch: Partial<CliConfig>) => void
 }
@@ -58,6 +62,7 @@ function ModelSelect({
   id,
   disabled,
   descriptionId,
+  defaultLabel,
   value,
   options,
   onChange,
@@ -66,6 +71,7 @@ function ModelSelect({
   id: string
   disabled: boolean
   descriptionId?: string
+  defaultLabel?: string
   value?: string | null
   options: readonly { id: string; name?: string }[]
   onChange: (value: string | null) => void
@@ -82,7 +88,7 @@ function ModelSelect({
         onChange={(event) => onChange(event.target.value || null)}
       >
         <NativeSelectOption value="">
-          {t('common.useCliDefault')}
+          {defaultLabel ?? t('common.useCliDefault')}
         </NativeSelectOption>
         {value && !options.some((option) => option.id === value) && (
           <NativeSelectOption value={value}>
@@ -103,23 +109,26 @@ function ModelSelect({
 export function ZcodeModelSettings({
   cli,
   disabled,
+  defaultLabel,
+  idPrefix = '',
   onChange,
-}: Pick<Props, 'cli' | 'disabled' | 'onChange'>) {
+}: Pick<Props, 'cli' | 'disabled' | 'defaultLabel' | 'idPrefix' | 'onChange'>) {
   const { t } = useI18n()
 
   return zcodeSelections.map(({ field, id, title, description, options }) => (
     <SettingRow
       key={field}
       title={t(title)}
-      htmlFor={id}
+      htmlFor={`${idPrefix}${id}`}
       description={t(description)}
       responsive
     >
       {(descriptionId) => (
         <ModelSelect
-          id={id}
+          id={`${idPrefix}${id}`}
           disabled={disabled}
           descriptionId={descriptionId}
+          defaultLabel={defaultLabel}
           value={cli[field]}
           options={options}
           onChange={(value) => onChange({ [field]: value })}
@@ -134,6 +143,10 @@ export function ModelSettings({
   capabilities,
   resolvedPath,
   disabled,
+  defaultLabel,
+  idPrefix = '',
+  fallbackModel,
+  fallbackReasoningEffort,
   onEnvironmentChanged,
   onChange,
 }: Props) {
@@ -215,8 +228,10 @@ export function ModelSettings({
     catalog?.model_override ?? capabilities?.model_override ?? false
   const reasoningSupported =
     catalog?.reasoning_override ?? capabilities?.reasoning_override ?? false
+  const modelOverride = cli.model?.trim() || null
   const selected = catalog?.models.find(
-    (model) => model.id === (cli.model ?? catalog.default_model),
+    (model) =>
+      model.id === (modelOverride ?? fallbackModel ?? catalog.default_model),
   )
   const efforts =
     selected?.reasoning_efforts ??
@@ -225,10 +240,16 @@ export function ModelSettings({
     []
   const effortMissing =
     !!cli.reasoning_effort && !efforts.includes(cli.reasoning_effort)
+  const inheritedEffortConflict =
+    catalog &&
+    modelOverride &&
+    !cli.reasoning_effort &&
+    fallbackReasoningEffort &&
+    !efforts.includes(fallbackReasoningEffort)
 
   const selectModel = (model: string | null) => {
     const next = catalog?.models.find(
-      (item) => item.id === (model ?? catalog.default_model),
+      (item) => item.id === (model ?? fallbackModel ?? catalog.default_model),
     )
     const allowed = next?.reasoning_efforts ?? catalog?.reasoning_efforts
     onChange({
@@ -252,7 +273,7 @@ export function ModelSettings({
     <>
       <SettingRow
         title={t('models.override')}
-        htmlFor={`model-${cli.id}`}
+        htmlFor={`${idPrefix}model-${cli.id}`}
         responsive
         description={
           <div className="space-y-1">
@@ -313,7 +334,7 @@ export function ModelSettings({
             {catalog?.model_list_supported !== true || manualModel ? (
               <div className="w-48 max-w-full sm:w-64">
                 <Input
-                  id={`model-${cli.id}`}
+                  id={`${idPrefix}model-${cli.id}`}
                   disabled={disabled || !modelSupported}
                   value={cli.model ?? ''}
                   spellCheck={false}
@@ -332,16 +353,19 @@ export function ModelSettings({
               </div>
             ) : (
               <ModelSelect
-                id={`model-${cli.id}`}
+                id={`${idPrefix}model-${cli.id}`}
                 disabled={disabled || !modelSupported}
                 descriptionId={descriptionId}
+                defaultLabel={defaultLabel}
                 value={cli.model}
                 options={catalog.models}
                 onChange={(model) => {
                   if (model === '__pivor_custom__') {
                     setManualModel(true)
                     window.requestAnimationFrame(() =>
-                      document.getElementById(`model-${cli.id}`)?.focus(),
+                      document
+                        .getElementById(`${idPrefix}model-${cli.id}`)
+                        ?.focus(),
                     )
                   } else selectModel(model)
                 }}
@@ -364,7 +388,9 @@ export function ModelSettings({
                 onClick={() => {
                   setManualModel(false)
                   window.requestAnimationFrame(() =>
-                    document.getElementById(`model-${cli.id}`)?.focus(),
+                    document
+                      .getElementById(`${idPrefix}model-${cli.id}`)
+                      ?.focus(),
                   )
                 }}
               >
@@ -376,10 +402,11 @@ export function ModelSettings({
       </SettingRow>
       {(reasoningSupported ||
         cli.reasoning_effort ||
+        inheritedEffortConflict ||
         (!capabilities && !catalog)) && (
         <SettingRow
           title={t('models.effortOverride')}
-          htmlFor={`effort-${cli.id}`}
+          htmlFor={`${idPrefix}effort-${cli.id}`}
           description={
             <div className="space-y-1">
               <p>
@@ -388,15 +415,23 @@ export function ModelSettings({
               {catalog && !current?.loading && effortMissing && (
                 <p className="text-warning">{t('models.effortNotListed')}</p>
               )}
+              {inheritedEffortConflict && (
+                <p className="text-warning">
+                  {t('models.inheritedEffortConflict', {
+                    effort: fallbackReasoningEffort,
+                  })}
+                </p>
+              )}
             </div>
           }
           responsive
         >
           {(descriptionId) => (
             <ModelSelect
-              id={`effort-${cli.id}`}
+              id={`${idPrefix}effort-${cli.id}`}
               disabled={disabled || !reasoningSupported}
               descriptionId={descriptionId}
+              defaultLabel={defaultLabel}
               value={cli.reasoning_effort}
               options={efforts.map((id) => ({ id }))}
               onChange={(value) => onChange({ reasoning_effort: value })}

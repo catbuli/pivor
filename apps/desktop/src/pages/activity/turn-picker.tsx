@@ -116,6 +116,11 @@ export function TaskTurnPicker({
                   <span className="shrink-0 text-xs tabular-nums">
                     {turnLabel(index)}
                   </span>
+                  {turn.agent_name && (
+                    <span className="max-w-24 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground">
+                      {turn.agent_name}
+                    </span>
+                  )}
                   <span className="truncate">{turn.prompt_preview}</span>
                   <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                     {taskStateName(turn.state)}

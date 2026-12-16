@@ -1,3 +1,4 @@
+use crate::AgentConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -56,6 +57,14 @@ impl CliId {
             Self::Claude => "Claude Code",
         }
     }
+
+    pub fn display_name_with_agent(self, agent_name: Option<&str>) -> String {
+        let cli_name = self.display_name();
+        match agent_name {
+            Some(name) => format!("{name} · {cli_name}"),
+            None => cli_name.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
@@ -93,6 +102,7 @@ pub struct Settings {
     #[serde(default)]
     pub revision: u32,
     pub clis: Vec<CliConfig>,
+    pub agents: Vec<AgentConfig>,
     #[serde(default = "default_concurrency")]
     pub max_concurrent_tasks: u32,
     #[serde(default = "default_task_inactivity_timeout_secs")]
@@ -133,6 +143,7 @@ impl Default for Settings {
                     codex_sandbox: CodexSandboxConfig::default(),
                 })
                 .collect(),
+            agents: Vec::new(),
             restrict_workspaces: false,
             max_concurrent_tasks: default_concurrency(),
             task_inactivity_timeout_secs: default_task_inactivity_timeout_secs(),

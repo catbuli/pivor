@@ -31,7 +31,9 @@ enum TaskNotification {
 
 impl TaskNotification {
     fn title(self, locale: Locale, task: &TaskActivitySummary) -> String {
-        let cli = task.cli_id.display_name();
+        let executor = task
+            .cli_id
+            .display_name_with_agent(task.agent_name.as_deref());
         let caller = task
             .caller
             .as_deref()
@@ -50,12 +52,16 @@ impl TaskNotification {
             (Self::Interrupted, false) => "notification.interrupted",
             (Self::Interrupted, true) => "notification.interruptedWithCaller",
         };
-        locale.format(key, &[("cli", cli), ("caller", caller.unwrap_or(""))])
+        locale.format(key, &[("cli", &executor), ("caller", caller.unwrap_or(""))])
     }
 }
 
-fn notification_body(locale: Locale, prompt_preview: &str) -> String {
-    super::prompt_preview(locale, prompt_preview, 60)
+fn notification_body(locale: Locale, task: &TaskActivitySummary) -> String {
+    let executor = task
+        .cli_id
+        .display_name_with_agent(task.agent_name.as_deref());
+    let preview = super::prompt_preview(locale, &task.prompt_preview, 60);
+    format!("{executor}\n{preview}")
 }
 
 impl TaskTracker {
@@ -160,7 +166,7 @@ pub(super) async fn monitor(app: tauri::AppHandle) {
                             session_id: Some(task.session_id.clone()),
                         };
                         let title = notification.title(locale, task);
-                        let body = notification_body(locale, &task.prompt_preview);
+                        let body = notification_body(locale, task);
                         #[cfg(target_os = "macos")]
                         {
                             let app = app.clone();

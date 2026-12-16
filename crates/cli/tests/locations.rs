@@ -123,7 +123,8 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
 
     fn task(&self, id: CliId) -> StartTaskRequest {
         StartTaskRequest {
-            cli_id: id,
+            cli_id: Some(id),
+            agent_id: None,
             cwd: self.root.join("work").to_str().unwrap().into(),
             worktree: None,
             prompt: "fixture".into(),

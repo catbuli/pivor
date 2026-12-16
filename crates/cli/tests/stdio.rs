@@ -251,6 +251,7 @@ async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
             .unwrap();
     let tools = service.list_tools(Default::default()).await.unwrap().tools;
     assert!(tools_match_contract(&tools));
+    assert_eq!(tools.len(), 12);
     for tool in &tools {
         let fields = &tool.input_schema["properties"];
         assert_eq!(
@@ -267,11 +268,28 @@ async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
             assert_eq!(fields["response_mode"]["default"], "full");
         }
     }
-    for name in ["task_start", "task_handoff", "cli_models", "session_list"] {
+    for name in ["task_start", "task_handoff", "session_list"] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         assert!(tool.input_schema["properties"]["cli_id"].is_object());
-        assert!(tool.input_schema["properties"].get("agent_id").is_none());
+        assert!(tool.input_schema["properties"]["agent_id"].is_object());
     }
+    let models = tools.iter().find(|tool| tool.name == "cli_models").unwrap();
+    assert!(models.input_schema["properties"]["cli_id"].is_object());
+    assert!(models.input_schema["properties"].get("agent_id").is_none());
+    let resume = tools
+        .iter()
+        .find(|tool| tool.name == "task_resume")
+        .unwrap();
+    assert!(resume.input_schema["properties"].get("agent_id").is_none());
+    assert!(resume.input_schema["properties"].get("cli_id").is_none());
+    let agents = service
+        .call_tool(CallToolRequestParams::new("agent_list"))
+        .await
+        .unwrap();
+    assert_ne!(agents.is_error, Some(true));
+    let agents: Vec<pivor_core::AgentStatus> =
+        serde_json::from_str(&agents.content[0].as_text().unwrap().text).unwrap();
+    assert!(agents.is_empty());
     for name in ["task_start", "task_resume", "task_handoff"] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         assert!(tool.input_schema["properties"]["reasoning_effort"].is_object());
@@ -355,7 +373,9 @@ async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
     let listed = tokio::process::Command::new(env!("CARGO_BIN_EXE_pivor"))
         .arg("--data-dir")
         .arg(directory.path())
-        .args(["sessions", "--limit", "1"])
+        .args([
+            "sessions", "--agent", "agt_none", "--cli", "codex", "--limit", "1",
+        ])
         .output()
         .await
         .unwrap();

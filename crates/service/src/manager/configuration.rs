@@ -1,7 +1,7 @@
 use super::TaskManager;
-use crate::{clis, executables::ExecutableEnvironment, service_log};
+use crate::{adapters, clis, executables::ExecutableEnvironment, models, service_log};
 use pivor_core::*;
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 impl TaskManager {
     pub async fn settings(&self) -> Result<Settings, ApiError> {
@@ -10,7 +10,8 @@ impl TaskManager {
 
     pub async fn save_settings(&self, mut settings: Settings) -> Result<Settings, ApiError> {
         let _guard = self.0.starts.lock().await;
-        validate_settings(&mut settings).inspect_err(|error| {
+        let previous = self.settings().await?;
+        validate_settings(&mut settings, &previous.agents).inspect_err(|error| {
             crate::log_operation_failure(
                 "service/settings",
                 "Service settings validation failed",
@@ -35,9 +36,38 @@ impl TaskManager {
     }
 
     pub async fn clis(&self) -> Result<Vec<CliStatus>, ApiError> {
+        self.cli_statuses(self.settings().await?.clis).await
+    }
+
+    pub async fn agents(&self) -> Result<Vec<AgentStatus>, ApiError> {
+        let mut settings = self.settings().await?;
+        settings.agents.retain(|agent| agent.enabled);
+        if settings.agents.is_empty() {
+            return Ok(Vec::new());
+        }
+        settings
+            .clis
+            .retain(|cli| settings.agents.iter().any(|agent| agent.cli_id == cli.id));
+        let statuses = self.cli_statuses(settings.clis).await?;
+        settings
+            .agents
+            .into_iter()
+            .map(|agent| {
+                let cli = statuses
+                    .iter()
+                    .find(|cli| cli.config.id == agent.cli_id)
+                    .ok_or_else(|| {
+                        ApiError::new("invalid_settings", "The agent CLI is not configured")
+                    })?;
+                Ok(clis::agent_status(agent, cli))
+            })
+            .collect()
+    }
+
+    async fn cli_statuses(&self, configs: Vec<CliConfig>) -> Result<Vec<CliStatus>, ApiError> {
         let environment = self.executable_environment(false).await;
         let mut checks = tokio::task::JoinSet::new();
-        for (index, config) in self.settings().await?.clis.into_iter().enumerate() {
+        for (index, config) in configs.into_iter().enumerate() {
             let environment = environment.clone();
             let stopping = self.0.stopping.clone();
             checks.spawn(async move {
@@ -139,7 +169,10 @@ fn trim_override(value: Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
+fn validate_settings(
+    settings: &mut Settings,
+    previous_agents: &[AgentConfig],
+) -> Result<(), ApiError> {
     let warning = settings.task_inactivity_warning_secs;
     let timeout = settings.task_inactivity_timeout_secs;
     if [warning, timeout]
@@ -181,14 +214,19 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
         ));
     }
     for cli in &mut settings.clis {
-        if cli.interactive_approval && !crate::adapters::supports_approval(cli.id) {
+        if cli.interactive_approval && !adapters::supports_approval(cli.id) {
             return Err(ApiError::new(
                 "unsupported_capability",
                 "This CLI does not support interactive approval",
             ));
         }
-        cli.model = trim_override(cli.model.take());
-        cli.reasoning_effort = trim_override(cli.reasoning_effort.take());
+        if !valid_executable(&cli.executable) {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "The CLI path must be between 1 and 4096 bytes",
+            ));
+        }
+        validate_overrides(cli.id, &mut cli.model, &mut cli.reasoning_effort)?;
         if cli.id != CliId::Codex && cli.codex_sandbox != CodexSandboxConfig::default() {
             return Err(ApiError::new(
                 "unsupported_permission",
@@ -235,27 +273,11 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
         roots.sort();
         roots.dedup();
     }
-    if settings.clis.iter().any(|cli| {
-        !valid_executable(&cli.executable)
-            || cli
-                .model
-                .as_deref()
-                .is_some_and(|model| !crate::models::valid_override(model))
-            || cli
-                .reasoning_effort
-                .as_deref()
-                .is_some_and(|effort| !crate::models::valid_override(effort))
-    }) {
-        return Err(ApiError::new(
-            "invalid_settings",
-            "The CLI path is required. Model and reasoning effort must be 1 to 256 bytes and contain no control characters",
-        ));
-    }
     if let Some(restriction) = settings
         .clis
         .iter()
         .filter(|cli| cli.enabled && cli.permission == PermissionMode::ReadOnly)
-        .find_map(|cli| crate::adapters::read_only_restriction(cli.id))
+        .find_map(|cli| adapters::read_only_restriction(cli.id))
     {
         return Err(ApiError::new(
             "unsupported_permission",
@@ -289,33 +311,396 @@ fn validate_settings(settings: &mut Settings) -> Result<(), ApiError> {
     }
     settings.workspaces.sort();
     settings.workspaces.dedup();
-    if let Some(cli) = settings
-        .clis
-        .iter()
-        .find(|cli| !crate::adapters::supports_model_override(cli.id) && cli.model.is_some())
+    validate_agents(&mut settings.agents, &settings.clis, previous_agents)
+}
+
+fn validate_overrides(
+    cli_id: CliId,
+    model: &mut Option<String>,
+    reasoning_effort: &mut Option<String>,
+) -> Result<(), ApiError> {
+    *model = trim_override(model.take());
+    *reasoning_effort = trim_override(reasoning_effort.take());
+    let model = model.as_deref();
+    let effort = reasoning_effort.as_deref();
+    if [model, effort]
+        .into_iter()
+        .flatten()
+        .any(|value| !models::valid_override(value))
     {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "Model and reasoning effort must be 1 to 256 bytes and contain no control characters",
+        ));
+    }
+    if model.is_some() && !adapters::supports_model_override(cli_id) {
         return Err(ApiError::new(
             "unsupported_model_override",
             format!(
                 "{} CLI does not support --model. Select the model in that CLI first",
-                cli.id.executable()
+                cli_id.executable()
             ),
         ));
     }
-    if settings.clis.iter().any(|cli| {
-        cli.reasoning_effort.is_some() && !crate::adapters::supports_reasoning_override(cli.id)
-    }) {
+    if effort.is_some() && !adapters::supports_reasoning_override(cli_id) {
         return Err(ApiError::new(
             "unsupported_capability",
             "This CLI entry point does not support reasoning effort overrides",
         ));
     }
-    for cli in &settings.clis {
-        crate::adapters::validate_model_settings(
-            cli.id,
-            cli.model.as_deref(),
-            cli.reasoning_effort.as_deref(),
-        )?;
+    adapters::validate_model_settings(cli_id, model, effort)
+}
+
+fn validate_agents(
+    agents: &mut [AgentConfig],
+    clis: &[CliConfig],
+    previous: &[AgentConfig],
+) -> Result<(), ApiError> {
+    if agents.len() > 64 {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "Configure at most 64 agents",
+        ));
+    }
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for agent in agents {
+        let id = &agent.id.0;
+        let valid_id = id.strip_prefix("agt_").is_some_and(|suffix| {
+            (1..=32).contains(&suffix.len())
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        });
+        if !valid_id {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Agent IDs must start with agt_ followed by 1 to 32 ASCII letters, digits, underscores or hyphens",
+            ));
+        }
+        if !ids.insert(id) {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Agent IDs must be unique",
+            ));
+        }
+        agent.name = agent.name.trim().to_owned();
+        if agent.name.is_empty()
+            || agent.name.chars().count() > 64
+            || !names.insert(agent.name.to_lowercase())
+        {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Agent names must be unique ignoring case and contain 1 to 64 characters after trimming",
+            ));
+        }
+        if agent
+            .description
+            .as_ref()
+            .is_some_and(|text| text.chars().count() > 512)
+        {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Agent descriptions must not exceed 512 characters",
+            ));
+        }
+        if agent
+            .instructions
+            .as_ref()
+            .is_some_and(|text| text.len() > 8 * 1024)
+        {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Agent instructions must not exceed 8 KiB",
+            ));
+        }
+        validate_overrides(agent.cli_id, &mut agent.model, &mut agent.reasoning_effort)?;
+        let cli = clis
+            .iter()
+            .find(|cli| cli.id == agent.cli_id)
+            .ok_or_else(|| ApiError::new("invalid_settings", "The agent CLI is not configured"))?;
+        if agent.permission == Some(PermissionMode::ReadOnly)
+            && let Some(restriction) = adapters::read_only_restriction(cli.id)
+        {
+            return Err(ApiError::new("unsupported_permission", restriction));
+        }
+        if agent.permission == Some(PermissionMode::AllowEdits)
+            && cli.permission == PermissionMode::ReadOnly
+            && !previous.contains(agent)
+            && (agent.enabled
+                || !previous.contains(&AgentConfig {
+                    enabled: true,
+                    ..agent.clone()
+                }))
+        {
+            return Err(ApiError::new(
+                "permission_escalation_denied",
+                "Agent permissions cannot exceed the configured CLI permission",
+            ));
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, name: &str) -> AgentConfig {
+        AgentConfig {
+            id: AgentId(id.into()),
+            name: name.into(),
+            cli_id: CliId::Codex,
+            enabled: true,
+            description: None,
+            model: None,
+            reasoning_effort: None,
+            permission: None,
+            worktree: None,
+            instructions: None,
+        }
+    }
+
+    #[test]
+    fn agent_ids_use_a_stable_ascii_format() {
+        let clis = Settings::default().clis;
+        let longest = format!("agt_{}", "a".repeat(32));
+        for id in ["agt_0", "agt_Az-9_", &longest] {
+            validate_agents(&mut [agent(id, "Review")], &clis, &[]).unwrap();
+        }
+        let too_long = format!("agt_{}", "a".repeat(33));
+        for id in [
+            "",
+            "agt_",
+            "stable-2",
+            "AGT_2",
+            "agt_ 2",
+            "agt_2\0",
+            "agt_a/b",
+            "agt_a.b",
+            "agt_审查",
+            &too_long,
+        ] {
+            assert_eq!(
+                validate_agents(&mut [agent(id, "Review")], &clis, &[])
+                    .unwrap_err()
+                    .code,
+                "invalid_settings",
+                "{id:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_ids_and_case_insensitive_trimmed_names_must_be_unique() {
+        let clis = Settings::default().clis;
+        for duplicate in [
+            agent("agt_1", "Other"),
+            agent("agt_2", "  Äudit  "),
+            agent("agt_2", "äUDIT"),
+            agent("agt_2", " \t "),
+        ] {
+            let mut agents = [agent("agt_1", "Äudit"), duplicate];
+            assert_eq!(
+                validate_agents(&mut agents, &clis, &[]).unwrap_err().code,
+                "invalid_settings"
+            );
+        }
+        let mut agents: Vec<_> = (0..64)
+            .map(|n| agent(&format!("agt_{n}"), &format!("Agent {n}")))
+            .collect();
+        validate_agents(&mut agents, &clis, &[]).unwrap();
+        agents.push(agent("agt_65", "Other"));
+        assert_eq!(
+            validate_agents(&mut agents, &clis, &[]).unwrap_err().code,
+            "invalid_settings"
+        );
+    }
+
+    #[test]
+    fn agent_text_limits_count_characters_and_instruction_bytes() {
+        let clis = Settings::default().clis;
+        let name = "审".repeat(64);
+        let mut preset = agent("agt_1", &format!(" {name} "));
+        preset.description = Some("查".repeat(512));
+        preset.instructions = Some("🌍".repeat(2048));
+        validate_agents(std::slice::from_mut(&mut preset), &clis, &[]).unwrap();
+        assert_eq!(preset.name, name);
+        for mut invalid in [
+            AgentConfig {
+                name: "审".repeat(65),
+                ..preset.clone()
+            },
+            AgentConfig {
+                description: Some("查".repeat(513)),
+                ..preset.clone()
+            },
+            AgentConfig {
+                instructions: Some(format!("{}a", "🌍".repeat(2048))),
+                ..preset
+            },
+        ] {
+            assert_eq!(
+                validate_agents(std::slice::from_mut(&mut invalid), &clis, &[])
+                    .unwrap_err()
+                    .code,
+                "invalid_settings"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_overrides_use_static_cli_validation() {
+        let clis = Settings::default().clis;
+        let mut preset = agent("agt_1", "Review");
+        preset.model = Some("  custom-model  ".into());
+        preset.reasoning_effort = Some("  ".into());
+        validate_agents(std::slice::from_mut(&mut preset), &clis, &[]).unwrap();
+        assert_eq!(preset.model.as_deref(), Some("custom-model"));
+        assert_eq!(preset.reasoning_effort, None);
+        for (cli_id, model, effort, code) in [
+            (
+                CliId::Codex,
+                Some("x".repeat(257)),
+                None,
+                "invalid_settings",
+            ),
+            (
+                CliId::Codex,
+                None,
+                Some("hi\ngh".into()),
+                "invalid_settings",
+            ),
+            (
+                CliId::Deepseek,
+                Some("custom".into()),
+                None,
+                "unsupported_model_override",
+            ),
+            (
+                CliId::Deepseek,
+                None,
+                Some("low".into()),
+                "unsupported_capability",
+            ),
+            (
+                CliId::Zcode,
+                Some("unknown".into()),
+                None,
+                "unsupported_model_override",
+            ),
+            (
+                CliId::Zcode,
+                None,
+                Some("unknown".into()),
+                "unsupported_reasoning_effort",
+            ),
+        ] {
+            let mut agents = [AgentConfig {
+                cli_id,
+                model,
+                reasoning_effort: effort,
+                ..preset.clone()
+            }];
+            assert_eq!(
+                validate_agents(&mut agents, &clis, &[]).unwrap_err().code,
+                code
+            );
+        }
+    }
+
+    #[test]
+    fn hermes_agents_cannot_explicitly_select_read_only() {
+        let clis = Settings::default().clis;
+        let mut preset = agent("agt_hermes", "Hermes reviewer");
+        preset.cli_id = CliId::Hermes;
+        for enabled in [true, false] {
+            preset.enabled = enabled;
+            preset.permission = Some(PermissionMode::ReadOnly);
+            assert_eq!(
+                validate_agents(std::slice::from_mut(&mut preset), &clis, &[])
+                    .unwrap_err()
+                    .code,
+                "unsupported_permission"
+            );
+        }
+        for permission in [None, Some(PermissionMode::AllowEdits)] {
+            preset.permission = permission;
+            validate_agents(std::slice::from_mut(&mut preset), &clis, &[]).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn tightened_cli_limit_allows_keeping_or_disabling_an_existing_preset() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().to_path_buf();
+        let store = crate::storage::Store::open(&data_dir.join("settings.sqlite3"))
+            .await
+            .unwrap();
+        let manager = TaskManager::new(
+            store,
+            data_dir.clone(),
+            Arc::new(service_log::ServiceLog::new(data_dir)),
+            ServiceOrigin::Cli,
+        );
+        let mut settings = manager.settings().await.unwrap();
+        let mut preset = agent("agt_1", "Editor");
+        preset.permission = Some(PermissionMode::AllowEdits);
+        settings.agents.push(preset);
+        assert_eq!(
+            manager
+                .save_settings(settings.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "permission_escalation_denied"
+        );
+        settings.clis[0].permission = PermissionMode::AllowEdits;
+        let mut saved = manager.save_settings(settings).await.unwrap();
+        saved.clis[0].permission = PermissionMode::ReadOnly;
+        let mut tightened = manager.save_settings(saved).await.unwrap();
+        assert_eq!(
+            tightened.agents[0].permission,
+            Some(PermissionMode::AllowEdits)
+        );
+        tightened.clis[0].enabled = false;
+        let mut disabled = manager.save_settings(tightened).await.unwrap();
+        disabled.notifications_enabled = true;
+        let saved = manager.save_settings(disabled).await.unwrap();
+        let mut changed = saved.clone();
+        changed.agents[0].name = "New editor".into();
+        assert_eq!(
+            manager
+                .save_settings(changed.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "permission_escalation_denied"
+        );
+        assert_eq!(manager.settings().await.unwrap().revision, saved.revision);
+        let mut to_disable = saved;
+        to_disable.agents[0].enabled = false;
+        let mut disabled = manager.save_settings(to_disable).await.unwrap();
+        assert!(!disabled.agents[0].enabled);
+        assert_eq!(
+            disabled.agents[0].permission,
+            Some(PermissionMode::AllowEdits)
+        );
+        disabled.notifications_enabled = false;
+        let persisted = manager.save_settings(disabled).await.unwrap();
+        let mut to_enable = persisted.clone();
+        to_enable.agents[0].enabled = true;
+        assert_eq!(
+            manager.save_settings(to_enable).await.unwrap_err().code,
+            "permission_escalation_denied"
+        );
+        let mut fixed = persisted;
+        fixed.agents[0].permission = None;
+        let mut fixed = manager.save_settings(fixed).await.unwrap();
+        fixed.agents[0].permission = Some(PermissionMode::AllowEdits);
+        assert_eq!(
+            manager.save_settings(fixed).await.unwrap_err().code,
+            "permission_escalation_denied"
+        );
+    }
 }

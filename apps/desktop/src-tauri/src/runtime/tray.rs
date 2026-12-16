@@ -2,7 +2,7 @@ use super::{
     DesktopNavigation, DesktopState, navigate, prompt_preview, service, set_tray_status, tray_image,
 };
 use crate::i18n::Locale;
-use pivor_core::{CliId, ServiceStart, TaskActivitySummary, TaskState};
+use pivor_core::{ServiceStart, TaskActivitySummary, TaskState};
 use tauri::{
     AppHandle, Manager, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -13,7 +13,7 @@ use tauri::{
 pub(super) struct TrayTaskItem {
     id: String,
     session_id: String,
-    cli_id: CliId,
+    executor: String,
     state: TaskState,
     prompt_preview: String,
     updated_at: String,
@@ -24,7 +24,9 @@ impl From<&TaskActivitySummary> for TrayTaskItem {
         Self {
             id: task.id.clone(),
             session_id: task.session_id.clone(),
-            cli_id: task.cli_id,
+            executor: task
+                .cli_id
+                .display_name_with_agent(task.agent_name.as_deref()),
             state: task.state,
             prompt_preview: task.prompt_preview.clone(),
             updated_at: task.updated_at.clone(),
@@ -49,7 +51,7 @@ impl TrayTaskItem {
         locale.format(
             key,
             &[
-                ("cli", self.cli_id.display_name()),
+                ("cli", &self.executor),
                 ("prompt", &prompt_preview(locale, &self.prompt_preview, 28)),
             ],
         )
@@ -256,12 +258,13 @@ pub(super) fn setup(app: &AppHandle) -> tauri::Result<()> {
 mod tests {
     use super::*;
     use TaskState::{Queued, Running, WaitingInput};
+    use pivor_core::CliId;
 
     fn task(id: &str, state: TaskState, time: &str) -> TrayTaskItem {
         TrayTaskItem {
             id: id.into(),
             session_id: "session".into(),
-            cli_id: CliId::Codex,
+            executor: CliId::Codex.display_name().into(),
             state,
             prompt_preview: "review".into(),
             updated_at: time.into(),
@@ -301,10 +304,7 @@ mod tests {
     fn formats_task_previews() {
         let mut item = task("a", WaitingInput, "1");
         item.prompt_preview = "  one\n\t two  ".into();
-        assert_eq!(
-            item.label(Locale::En),
-            format!("[Approval] {} · one two", item.cli_id.display_name())
-        );
+        assert_eq!(item.label(Locale::En), "[Approval] Codex · one two");
         item.prompt_preview = " \t ".into();
         assert!(
             item.label(Locale::ZhCn)
@@ -316,6 +316,25 @@ mod tests {
         assert!(
             item.label(Locale::En)
                 .ends_with(&format!("{}…", "测".repeat(27)))
+        );
+    }
+
+    #[test]
+    fn formats_the_agent_and_cli_from_the_task_snapshot() {
+        let task: TaskActivitySummary = serde_json::from_value(serde_json::json!({
+            "id": "a",
+            "session_id": "session",
+            "cli_id": "codex",
+            "agent_name": "Code reviewer",
+            "state": "waiting_input",
+            "prompt_preview": "Review the patch",
+            "updated_at": "1"
+        }))
+        .unwrap();
+        let item = TrayTaskItem::from(&task);
+        assert_eq!(
+            item.label(Locale::En),
+            "[Approval] Code reviewer · Codex · Review the patch"
         );
     }
 

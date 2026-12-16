@@ -54,7 +54,8 @@ impl Harness {
     }
     fn request(&self, prompt: &str) -> StartTaskRequest {
         StartTaskRequest {
-            cli_id: CliId::Codex,
+            cli_id: Some(CliId::Codex),
+            agent_id: None,
             cwd: self.workspace.to_string_lossy().into_owned(),
             worktree: None,
             prompt: prompt.into(),
@@ -185,6 +186,7 @@ async fn wait_for_cleanup_preview(
 }
 
 mod adapters;
+mod agents;
 mod approvals;
 mod handoff;
 mod history;

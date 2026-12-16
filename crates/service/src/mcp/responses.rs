@@ -78,6 +78,22 @@ fn compact(task: &TaskRecord, view: View) -> Value {
         "permission": task.permission,
         "uses_worktree": task.worktree_path.is_some(),
     });
+    if let Some(id) = &task.agent_id {
+        response["agent_id"] = json!(id);
+    }
+    if let Some(name) = &task.agent_name {
+        response["agent_name"] = json!(name);
+    }
+    if let Some(reason) = task.agent_fallback_reason {
+        response["agent_fallback_reason"] = json!(reason);
+    }
+    let context = task.permission_context.as_ref();
+    if task.agent_id.is_some()
+        || task.agent_fallback_reason.is_some()
+        || matches!(view, View::Start | View::Resume | View::Handoff)
+    {
+        response["permission_source"] = json!(context.map(|c| c.source));
+    }
     if task.interactive_approval {
         response["interactive_approval"] = true.into();
         if task.pending_approval().is_some() {
@@ -99,8 +115,6 @@ fn compact(task: &TaskRecord, view: View) -> Value {
     }
     match view {
         View::Start | View::Resume | View::Handoff => {
-            let context = task.permission_context.as_ref();
-            response["permission_source"] = json!(context.map(|c| c.source));
             if matches!(view, View::Resume) {
                 response["parent_task_id"] = json!(task.parent_task_id);
                 response["previous_permission"] =

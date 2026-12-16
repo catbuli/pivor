@@ -2,8 +2,10 @@ import { useI18n } from '@/i18n'
 import { useLayoutEffect, useRef, type Ref } from 'react'
 import {
   Activity,
+  Bot,
   ChevronRight,
   LayoutDashboard,
+  Orbit,
   RefreshCw,
   Settings as SettingsIcon,
 } from 'lucide-react'
@@ -20,7 +22,9 @@ import type { Route } from '@/navigation'
 
 const overviewPages = [
   { id: 'dashboard', label: 'nav.dashboard', icon: LayoutDashboard },
+  { id: 'topology', label: 'nav.topology', icon: Orbit },
   { id: 'activity', label: 'nav.taskHistory', icon: Activity },
+  { id: 'agents', label: 'nav.agents', icon: Bot },
 ] as const
 
 export function AppSidebar({

@@ -12,6 +12,8 @@ SELECT json_object(
   'handoff', json_extract(first.data, '$.handoff'),
   'title', substr(json_extract(first.data, '$.prompt'), 1, 1024),
   'cli_id', json_extract(first.data, '$.cli_id'),
+  'agent_id', json_extract(first.data, '$.agent_id'),
+  'agent_name', json_extract(first.data, '$.agent_name'),
   'cwd', json_extract(first.data, '$.cwd'),
   'created_at', json_extract(first.data, '$.created_at'),
   'updated_at', json_extract(latest.data, '$.updated_at'),
@@ -32,9 +34,10 @@ JOIN tasks latest ON latest.rowid = grouped.latest_row
 WHERE (?3 IS NULL OR json_extract(first.data, '$.cli_id') = json_extract(?3, '$'))
   AND (?4 IS NULL OR json_extract(first.data, '$.cwd') = ?4)
   AND (?5 IS NULL OR instr(lower(json_extract(first.data, '$.prompt')), lower(?5)) > 0)
-  AND grouped.latest_row < ?6
+  AND (?6 IS NULL OR json_extract(first.data, '$.agent_id') = ?6)
+  AND grouped.latest_row < ?7
 ORDER BY grouped.latest_row DESC
-LIMIT ?7";
+LIMIT ?8";
 
 fn limit(value: Option<u32>) -> Result<usize, ApiError> {
     match value.unwrap_or(20) {
@@ -201,6 +204,7 @@ impl Store {
                         cli,
                         request.cwd,
                         request.query,
+                        request.agent_id.map(|id| id.0),
                         before,
                         limit as u32 + 1
                     ],
@@ -233,7 +237,7 @@ impl Store {
         self.run(move |connection| {
             let transaction = connection.transaction().map_err(failure)?;
             let snapshot = max_row(&transaction)?;
-            let data: Option<String> = transaction.query_row(SESSION_QUERY, params![snapshot, request.session_id, None::<String>, None::<String>, None::<String>, snapshot.saturating_add(1), 1], |row| row.get(0)).optional().map_err(failure)?;
+            let data: Option<String> = transaction.query_row(SESSION_QUERY, params![snapshot, request.session_id, None::<String>, None::<String>, None::<String>, None::<String>, snapshot.saturating_add(1), 1], |row| row.get(0)).optional().map_err(failure)?;
             let session = summary(&data.ok_or_else(|| ApiError::new("session_not_found", "Session not found"))?)?;
             let after = if let Some(cursor) = request.cursor {
                 let position = cursor.parse::<i64>().map_err(|_| cursor_error())?;
@@ -249,6 +253,9 @@ impl Store {
 SELECT json_object(
   'id', id,
   'parent_task_id', json_extract(data, '$.parent_task_id'),
+  'agent_id', json_extract(data, '$.agent_id'),
+  'agent_name', json_extract(data, '$.agent_name'),
+  'agent_fallback_reason', json_extract(data, '$.agent_fallback_reason'),
   'permission', json_extract(data, '$.permission'),
   'prompt_preview', substr(json_extract(data, '$.prompt'), 1, 1024),
   'output_preview', substr(json_extract(data, '$.output'), 1, 1024),

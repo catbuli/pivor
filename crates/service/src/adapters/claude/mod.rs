@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-const SKILL_VERSION: &str = "5";
+const SKILL_VERSION: &str = "6";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
 pub async fn query_models(

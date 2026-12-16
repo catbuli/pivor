@@ -1,4 +1,4 @@
-use crate::{CliId, PermissionMode, TaskHandoff, TaskState};
+use crate::{AgentId, CliId, PermissionMode, TaskHandoff, TaskState};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,9 @@ use ts_rs::TS;
 pub struct ListSessionsRequest {
     pub cwd: Option<String>,
     pub cli_id: Option<CliId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
     pub query: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
@@ -34,6 +37,12 @@ pub struct SessionSummary {
     pub handoff: Option<TaskHandoff>,
     pub title: String,
     pub cli_id: CliId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_name: Option<String>,
     pub cwd: String,
     pub created_at: String,
     pub updated_at: String,
@@ -53,6 +62,15 @@ pub struct SessionList {
 pub struct SessionTaskSummary {
     pub id: String,
     pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_fallback_reason: Option<crate::AgentFallbackReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub permission: Option<PermissionMode>,

@@ -1,7 +1,7 @@
 import { translate } from '@/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, errorMessage, type Snapshot } from '@/api'
-import type { CliConfig, CliId, Settings } from '@/bindings'
+import type { AgentConfig, CliConfig, CliId, Settings } from '@/bindings'
 import { useMcpConnections } from '@/lib/use-mcp-connections'
 import { observeTaskRefresh } from '@/lib/task-updates'
 import { isPageVisible } from '@/lib/page-visibility'
@@ -90,6 +90,15 @@ export function useServiceSettings() {
         },
     )
   }
+  const setAgents = (updater: (agents: AgentConfig[]) => AgentConfig[]) => {
+    setForm(
+      (value) =>
+        value && {
+          ...value,
+          agents: updater(value.agents),
+        },
+    )
+  }
   const save = async () => {
     if (!form || !dirty || conflict || invalidInactivity || savingRef.current)
       return
@@ -109,6 +118,14 @@ export function useServiceSettings() {
               .map((path) => path.trim())
               .filter(Boolean),
           },
+        })),
+        agents: form.agents.map((agent) => ({
+          ...agent,
+          name: agent.name.trim(),
+          description: agent.description?.trim() || null,
+          model: agent.model?.trim() || null,
+          reasoning_effort: agent.reasoning_effort?.trim() || null,
+          instructions: agent.instructions?.trim() || null,
         })),
         workspaces: form.workspaces.map((path) => path.trim()).filter(Boolean),
       })
@@ -163,6 +180,7 @@ export function useServiceSettings() {
     refresh,
     connections,
     changeCli,
+    setAgents,
     save,
     revert,
   }

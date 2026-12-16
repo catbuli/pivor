@@ -15,6 +15,23 @@ async fn mcp_evidence_survives_restart_and_is_scoped_to_client_and_command() {
         .save_mcp_evidence("protocol", Some(CliId::Codex), "current", &check)
         .await
         .unwrap();
+    assert!(
+        store
+            .mcp_diagnostics(CliId::Codex, Some("current".into()))
+            .await
+            .unwrap()
+            .protocol
+            .is_none()
+    );
+    store
+        .save_mcp_evidence(
+            crate::diagnostics::PROTOCOL_EVIDENCE,
+            Some(CliId::Codex),
+            "current",
+            &check,
+        )
+        .await
+        .unwrap();
     crate::diagnostics::record_connection(
         &store,
         McpConnectionEvent {
@@ -221,24 +238,99 @@ fn stored_settings(path: &Path) -> (String, u32) {
         .unwrap()
 }
 
+async fn seed_settings(path: &Path, version: u32, data: &serde_json::Value) {
+    drop(Store::open(path).await.unwrap());
+    Connection::open(path)
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(id,data,schema_version) VALUES(1,?1,?2)",
+            params![data.to_string(), version],
+        )
+        .unwrap();
+}
+
 #[tokio::test]
-async fn settings_versions_prevent_repairing_current_data_and_opening_future_data() {
+async fn both_v1_cli_fields_migrate_once_on_open_without_changing_revision() {
+    for field in ["agents", "clis"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.sqlite3");
+        let mut legacy = serde_json::json!({
+            "revision": 37,
+            "workspaces": ["/custom/workspace"],
+            "notifications_enabled": true
+        });
+        let mut clis = Settings::default().clis;
+        clis[0].executable = "/custom/codex".into();
+        legacy[field] = serde_json::to_value(&clis).unwrap();
+        seed_settings(&path, 1, &legacy).await;
+
+        let store = Store::open(&path).await.unwrap();
+        let persisted = stored_settings(&path);
+        assert_eq!(persisted.1, 2);
+        let mut expected = legacy;
+        expected["clis"] = serde_json::to_value(clis).unwrap();
+        expected["agents"] = serde_json::json!([]);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&persisted.0).unwrap(),
+            expected
+        );
+        drop(store);
+
+        let reopened = Store::open(&path).await.unwrap();
+        assert_eq!(stored_settings(&path), persisted);
+        let settings = reopened.settings().await.unwrap();
+        assert_eq!(settings.revision, 37);
+        assert!(settings.agents.is_empty());
+        assert_eq!(settings.clis[0].executable, "/custom/codex");
+        assert_eq!(reopened.save_settings(settings).await.unwrap().revision, 38);
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_or_invalid_v1_settings_are_not_overwritten() {
+    let clis = Settings::default().clis;
+    for data in [
+        serde_json::json!({"clis": [], "agents": clis, "workspaces": []}),
+        serde_json::json!({"agents": [{"id": "agt_invalid"}], "workspaces": []}),
+        serde_json::json!({"workspaces": []}),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.sqlite3");
+        seed_settings(&path, 1, &data).await;
+        assert_eq!(
+            Store::open(&path).await.err().unwrap().code,
+            "storage_error"
+        );
+        assert_eq!(stored_settings(&path), (data.to_string(), 1));
+    }
+}
+
+#[tokio::test]
+async fn v2_settings_load_without_repair_and_future_versions_are_preserved() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.sqlite3");
     let store = Store::open(&path).await.unwrap();
     let mut settings = Settings::default();
     settings.clis.pop();
+    settings.agents.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "agt_review", "name": "Review", "cli_id": "codex", "enabled": true
+        }))
+        .unwrap(),
+    );
     store.save_settings(settings.clone()).await.unwrap();
     drop(store);
+    let persisted = stored_settings(&path);
+    assert_eq!(persisted.1, 2);
     let store = Store::open(&path).await.unwrap();
-    assert_eq!(
-        store.settings().await.unwrap().clis.len(),
-        settings.clis.len()
-    );
+    let loaded = store.settings().await.unwrap();
+    assert_eq!(loaded.clis.len(), settings.clis.len());
+    assert_eq!(loaded.agents, settings.agents);
+    assert_eq!(stored_settings(&path), persisted);
     drop(store);
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE settings SET schema_version=2", [])
+        .execute("UPDATE settings SET schema_version=3", [])
         .unwrap();
     let persisted = stored_settings(&path);
     assert_eq!(
@@ -249,27 +341,32 @@ async fn settings_versions_prevent_repairing_current_data_and_opening_future_dat
 }
 
 #[tokio::test]
+async fn v2_settings_require_explicit_agents_without_read_time_conversion() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.sqlite3");
+    let data = serde_json::json!({"clis": [], "workspaces": []});
+    seed_settings(&path, 2, &data).await;
+    let store = Store::open(&path).await.unwrap();
+    assert_eq!(store.settings().await.unwrap_err().code, "storage_error");
+    assert_eq!(stored_settings(&path), (data.to_string(), 2));
+}
+
+#[tokio::test]
 async fn optional_workspace_settings_default_off_and_persist_when_enabled() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.sqlite3");
-    let store = Store::open(&path).await.unwrap();
-    assert!(!store.settings().await.unwrap().restrict_workspaces);
     let mut legacy = serde_json::to_value(Settings::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("restrict_workspaces");
-    legacy.as_object_mut().unwrap().remove("default_worktree");
-    legacy.as_object_mut().unwrap().remove("revision");
+    for field in [
+        "agents",
+        "restrict_workspaces",
+        "default_worktree",
+        "revision",
+    ] {
+        legacy.as_object_mut().unwrap().remove(field);
+    }
     legacy["workspaces"] = serde_json::json!(["/custom/workspace"]);
-    let connection = Connection::open(&path).unwrap();
-    connection
-        .execute(
-            "INSERT INTO settings(id,data) VALUES(1,?1)",
-            [legacy.to_string()],
-        )
-        .unwrap();
-    drop(connection);
+    seed_settings(&path, 1, &legacy).await;
+    let store = Store::open(&path).await.unwrap();
     let mut settings = store.settings().await.unwrap();
     assert_eq!(settings.revision, 0);
     assert!(!settings.restrict_workspaces);
@@ -300,6 +397,9 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
         approvals: Vec::new(),
         execution_cwd: None,
         cli_id: CliId::Codex,
+        agent_id: None,
+        agent_name: None,
+        agent_fallback_reason: None,
         caller: None,
         cwd: "/workspace".into(),
         worktree_path: None,
@@ -381,6 +481,9 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
         approvals: Vec::new(),
         execution_cwd: None,
         cli_id: CliId::Codex,
+        agent_id: None,
+        agent_name: None,
+        agent_fallback_reason: None,
         caller: None,
         cwd: "/workspace".into(),
         worktree_path: None,
@@ -547,6 +650,9 @@ fn session_task(id: &str, session_id: &str) -> TaskRecord {
         approvals: Vec::new(),
         execution_cwd: None,
         cli_id: CliId::Codex,
+        agent_id: None,
+        agent_name: None,
+        agent_fallback_reason: None,
         caller: None,
         cwd: "/workspace".into(),
         worktree_path: None,
@@ -590,6 +696,8 @@ async fn projected_task_activity_matches_full_task_summary() {
         .unwrap();
     let first = session_task("first", "first");
     let mut resumed = session_task("resumed", "first");
+    resumed.agent_id = Some(pivor_core::AgentId("agt_review".into()));
+    resumed.agent_name = Some("Review".into());
     resumed.caller = Some("claude".into());
     resumed.prompt = format!("先\0{}", "测试🌍".repeat(50));
     resumed.state = TaskState::Failed;
@@ -903,22 +1011,17 @@ async fn history_cleanup_keeps_complete_live_sessions_and_never_reuses_deleted_k
 async fn legacy_settings_use_default_scheduling_and_retention() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.sqlite3");
-    let store = Store::open(&path).await.unwrap();
     let mut legacy = serde_json::to_value(Settings::default()).unwrap();
     for field in [
+        "agents",
         "max_concurrent_tasks",
         "allow_concurrent_directory_writes",
         "history_retention_days",
     ] {
         legacy.as_object_mut().unwrap().remove(field);
     }
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO settings(id,data) VALUES(1,?1)",
-            [legacy.to_string()],
-        )
-        .unwrap();
+    seed_settings(&path, 1, &legacy).await;
+    let store = Store::open(&path).await.unwrap();
     let settings = store.settings().await.unwrap();
     assert_eq!(settings.max_concurrent_tasks, 4);
     assert!(!settings.allow_concurrent_directory_writes);
@@ -1154,33 +1257,4 @@ async fn session_rounds_preserve_identity_and_idempotent_requests_after_restart(
             .len(),
         3
     );
-}
-
-#[tokio::test]
-async fn legacy_agents_settings_are_read_and_saved_with_clis_field() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("legacy-settings.sqlite3");
-    let store = Store::open(&path).await.unwrap();
-    let mut legacy = serde_json::to_value(Settings::default()).unwrap();
-    let clis = legacy.as_object_mut().unwrap().remove("clis").unwrap();
-    legacy["agents"] = clis.clone();
-    let raw = serde_json::to_string(&legacy).unwrap();
-    store
-        .run(move |connection| {
-            connection
-                .execute(
-                    "INSERT INTO settings(id,data,schema_version) VALUES(1,?1,1)",
-                    [raw],
-                )
-                .map_err(failure)?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let loaded = store.settings().await.unwrap();
-    assert_eq!(serde_json::to_value(&loaded.clis).unwrap(), clis);
-    store.save_settings(loaded).await.unwrap();
-    let persisted: serde_json::Value = serde_json::from_str(&stored_settings(&path).0).unwrap();
-    assert_eq!(persisted["clis"], clis);
-    assert!(persisted.get("agents").is_none());
 }

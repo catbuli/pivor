@@ -1,4 +1,4 @@
-use crate::{CliId, PermissionMode};
+use crate::{AgentFallbackReason, AgentId, CliId, PermissionMode};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,7 +89,12 @@ pub struct CleanupWorktreeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct StartTaskRequest {
-    pub cli_id: CliId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cli_id: Option<CliId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
@@ -126,7 +131,12 @@ pub enum HandoffWorkspace {
 #[serde(deny_unknown_fields)]
 pub struct HandoffTaskRequest {
     pub source_task_id: String,
-    pub cli_id: CliId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cli_id: Option<CliId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
     pub prompt: String,
     #[ts(optional)]
     pub workspace: Option<HandoffWorkspace>,
@@ -162,6 +172,12 @@ pub struct TaskHandoff {
     pub source_task_id: String,
     pub source_session_id: String,
     pub source_cli_id: CliId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_agent_name: Option<String>,
     pub workspace: HandoffWorkspace,
     pub include_prompt: bool,
     pub include_output: bool,
@@ -172,6 +188,7 @@ pub struct TaskHandoff {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
 pub struct ResumeTaskRequest {
     pub task_id: String,
     pub prompt: String,
@@ -279,8 +296,10 @@ pub enum TaskFailureCategory {
 #[serde(rename_all = "snake_case")]
 pub enum PermissionSource {
     Request,
+    Agent,
     Settings,
     HandoffDefault,
+    ResumeFallback,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -293,6 +312,9 @@ pub struct CodexSandboxSummary {
 pub struct PermissionContext {
     pub configured: PermissionMode,
     pub requested: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_permission: Option<PermissionMode>,
     pub source: PermissionSource,
     pub settings_revision: u32,
     pub native_mode: Option<String>,
@@ -367,6 +389,15 @@ pub struct TaskRecord {
     #[ts(optional)]
     pub execution_cwd: Option<String>,
     pub cli_id: CliId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_fallback_reason: Option<AgentFallbackReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
     pub cwd: String,
@@ -457,6 +488,21 @@ impl TaskRecord {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn task_targets_preserve_legacy_idempotency_and_reject_resume_switches() {
+        let legacy_start = r#"{"cli_id":"codex","cwd":"/repo","prompt":"run","idempotency_key":"key","timeout_secs":null}"#;
+        let start: StartTaskRequest = serde_json::from_str(legacy_start).unwrap();
+        assert_eq!(serde_json::to_string(&start).unwrap(), legacy_start);
+        let legacy_handoff = r#"{"source_task_id":"1","cli_id":"codex","prompt":"review","workspace":null,"include_prompt":null,"include_output":null,"include_changes":null,"files":null,"output_schema":null,"idempotency_key":"key","timeout_secs":null,"model":null,"reasoning_effort":null,"permission":null,"caller":null}"#;
+        let handoff: HandoffTaskRequest = serde_json::from_str(legacy_handoff).unwrap();
+        assert_eq!(serde_json::to_string(&handoff).unwrap(), legacy_handoff);
+        for field in ["agent_id", "cli_id"] {
+            let mut value = json!({"task_id":"1","prompt":"continue"});
+            value[field] = json!("codex");
+            assert!(serde_json::from_value::<ResumeTaskRequest>(value).is_err());
+        }
+    }
 
     #[test]
     fn legacy_event_steps_round_trip_without_optional_fields() {

@@ -19,14 +19,15 @@ import { TaskRound, type TaskActions } from '@/pages/activity/round'
 import { TaskTurnPicker } from '@/pages/activity/turn-picker'
 import { Button } from '@/ui/components/button'
 import { ScrollArea } from '@/ui/components/scroll-area'
-import { cliNames } from '@/lib/cli-labels'
 import type { DashboardAlert } from '@/lib/dashboard-alerts'
 import {
+  agentFallbackNotice,
   handoffContext,
   handoffWorkspace,
   isTaskActive,
   permissionChange,
   shortPath,
+  taskIdentityLabel,
   taskPermission,
 } from '@/lib/task-labels'
 import { useTaskQuery } from '@/lib/use-task-query'
@@ -122,6 +123,7 @@ export function TaskSessionDetail({
   })
   const task = taskQuery.value?.id === selectedId ? taskQuery.value : null
   const permissionNotice = task && permissionChange(task)
+  const fallbackNotice = agentFallbackNotice(task?.agent_fallback_reason)
   const handoff = task?.handoff
   const ownerId = handoff?.worktree_owner_session_id
   const readError = error || taskQuery.error
@@ -181,13 +183,14 @@ export function TaskSessionDetail({
     await onCancel(record)
     taskQuery.retry()
   }
-  const state =
-    task?.state ??
-    turns.find((turn) => turn.id === selectedId)?.state ??
-    session?.state
+  const selectedTurn = turns.find((turn) => turn.id === selectedId)
+  const state = task?.state ?? selectedTurn?.state ?? session?.state
   const cwd = task?.cwd ?? session?.cwd
   const title = session?.title ?? task?.prompt ?? t('session.details')
-  const cli = session?.cli_id ?? task?.cli_id
+  const cli = task?.cli_id ?? session?.cli_id
+  const identity =
+    cli &&
+    taskIdentityLabel(cli, task ? task.agent_name : selectedTurn?.agent_name)
   const path = cursors ?? value?.path ?? located.current
   const roundPage = path.length - 1
   const visibleTurns = value?.detail.tasks ?? previousValue?.detail.tasks ?? []
@@ -232,10 +235,10 @@ export function TaskSessionDetail({
               {cli && (
                 <span
                   className="inline-flex max-w-1/2 shrink-0 items-center gap-1.5 font-medium text-foreground"
-                  title={cliNames[cli]}
+                  title={identity}
                 >
                   <CliLogo cli={cli} />
-                  <span className="truncate">{cliNames[cli]}</span>
+                  <span className="truncate">{identity}</span>
                 </span>
               )}
               {cwd && (
@@ -291,6 +294,11 @@ export function TaskSessionDetail({
                 ))}
             </dl>
           </div>
+          {fallbackNotice && (
+            <p className="wrap-anywhere text-xs leading-5 text-warning select-text">
+              {fallbackNotice}
+            </p>
+          )}
           {permissionNotice && (
             <p className="wrap-anywhere text-xs leading-5 text-warning select-text">
               {permissionNotice}
@@ -316,7 +324,10 @@ export function TaskSessionDetail({
                 >
                   <span className="truncate">
                     {t('handoff.from', {
-                      cli: cliNames[handoff.source_cli_id],
+                      cli: taskIdentityLabel(
+                        handoff.source_cli_id,
+                        handoff.source_agent_name,
+                      ),
                     })}
                   </span>
                   <ArrowUpRight aria-hidden="true" />

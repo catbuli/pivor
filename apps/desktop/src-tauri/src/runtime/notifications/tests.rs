@@ -6,6 +6,8 @@ fn task(id: &str, state: TaskState, updated_at: &str) -> TaskActivitySummary {
         id: id.into(),
         session_id: id.into(),
         cli_id: CliId::Codex,
+        agent_id: None,
+        agent_name: None,
         caller: None,
         is_resume: false,
         state,
@@ -173,35 +175,53 @@ fn notification_titles_use_the_selected_locale_and_optional_caller() {
 }
 
 #[test]
+fn notifications_include_the_agent_and_cli_from_the_task_snapshot() {
+    let mut task = task("new", TaskState::WaitingInput, "1");
+    task.agent_name = Some("Code reviewer".into());
+    task.prompt_preview = "Review the patch".into();
+    for locale in [Locale::En, Locale::ZhCn] {
+        assert_eq!(
+            TaskNotification::Approval.title(locale, &task),
+            locale.format("notification.approval", &[("cli", "Code reviewer · Codex")])
+        );
+        assert_eq!(
+            notification_body(locale, &task),
+            "Code reviewer · Codex\nReview the patch"
+        );
+    }
+}
+
+#[test]
 fn blank_notification_previews_use_the_selected_locale() {
+    let mut task = task("new", TaskState::Queued, "1");
+    task.prompt_preview = " \n\t ".into();
     assert_eq!(
-        notification_body(Locale::En, " \n\t "),
-        "Click to view task details"
+        notification_body(Locale::En, &task),
+        "Codex\nClick to view task details"
     );
     assert_eq!(
-        notification_body(Locale::ZhCn, ""),
-        Locale::ZhCn.text("notification.emptyPrompt")
-    );
-    assert_ne!(
-        notification_body(Locale::En, ""),
-        notification_body(Locale::ZhCn, "")
+        notification_body(Locale::ZhCn, &task),
+        format!("Codex\n{}", Locale::ZhCn.text("notification.emptyPrompt"))
     );
 }
 
 #[test]
 fn notification_body_normalizes_whitespace_and_limits_unicode_characters() {
+    let mut task = task("new", TaskState::Queued, "1");
+    task.prompt_preview = "  Fix\n\ttask\u{2003} details  ".into();
     assert_eq!(
-        notification_body(Locale::En, "  Fix\n\ttask\u{2003} details  "),
-        "Fix task details"
+        notification_body(Locale::En, &task),
+        "Codex\nFix task details"
     );
+    task.prompt_preview = "é".repeat(60);
     assert_eq!(
-        notification_body(Locale::En, &"é".repeat(60)),
-        "é".repeat(60)
+        notification_body(Locale::En, &task),
+        format!("Codex\n{}", task.prompt_preview)
     );
     let prefix = format!("Fix {}", "é".repeat(55));
-    let preview = format!(" \nFix\t\n{}  task ", "é".repeat(55));
+    task.prompt_preview = format!(" \nFix\t\n{}  task ", "é".repeat(55));
     assert_eq!(
-        notification_body(Locale::ZhCn, &preview),
-        format!("{prefix}…")
+        notification_body(Locale::ZhCn, &task),
+        format!("Codex\n{prefix}…")
     );
 }

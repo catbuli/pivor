@@ -143,8 +143,7 @@ pub async fn wait_for_service_start(
     ))?
 }
 
-const LEGACY_STOP_COMPAT_VERSION: u32 = 2;
-const PREVIOUS_SERVICE_COMPAT_VERSION: u32 = 3;
+const PREVIOUS_SERVICE_COMPAT_VERSION: u32 = 4;
 
 pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStart>, ApiError> {
     let found = match ServiceClient::read_local_discovery(data_dir).await {
@@ -154,7 +153,7 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
     };
     if !matches!(
         found.api_version,
-        SERVICE_COMPAT_VERSION | PREVIOUS_SERVICE_COMPAT_VERSION | LEGACY_STOP_COMPAT_VERSION
+        SERVICE_COMPAT_VERSION | PREVIOUS_SERVICE_COMPAT_VERSION
     ) {
         return Err(incompatible_service());
     }
@@ -164,29 +163,18 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
         Err(error) if error.code == "service_unavailable" => return Ok(None),
         Err(error) => return Err(error),
     };
-    let status = if found.api_version == LEGACY_STOP_COMPAT_VERSION {
-        if health.active_tasks != 0 {
-            return Err(legacy_tasks_running());
-        }
-        ServiceStatus {
-            health,
-            recent_tasks: Vec::new(),
-        }
-    } else {
-        let status: ServiceStatus = client
-            .send(
-                client.authenticated_request(&found, reqwest::Method::GET, "/service"),
-                None,
-            )
-            .await?;
-        if status.health.instance_id != found.instance_id
-            || status.health.version != health.version
-            || status.health.api_version != health.api_version
-        {
-            return Err(instance_changed());
-        }
-        status
-    };
+    let status: ServiceStatus = client
+        .send(
+            client.authenticated_request(&found, reqwest::Method::GET, "/service"),
+            None,
+        )
+        .await?;
+    if status.health.instance_id != found.instance_id
+        || status.health.version != health.version
+        || status.health.api_version != health.api_version
+    {
+        return Err(instance_changed());
+    }
     Ok(Some(if same_version(&status.health) {
         ServiceStart::Reused(status)
     } else {
@@ -205,13 +193,6 @@ fn instance_changed() -> ApiError {
     )
 }
 
-fn legacy_tasks_running() -> ApiError {
-    ApiError::new(
-        "active_tasks_running",
-        "The previous service still has active tasks. Let them finish, then retry",
-    )
-}
-
 pub async fn stop_for_switch(
     data_dir: &Path,
     request: &StopServiceRequest,
@@ -219,9 +200,6 @@ pub async fn stop_for_switch(
     let discovery = ServiceClient::read_local_discovery(data_dir).await?;
     if discovery.instance_id != request.instance_id {
         return Err(instance_changed());
-    }
-    if discovery.api_version == LEGACY_STOP_COMPAT_VERSION {
-        return stop_for_upgrade(data_dir, Some(request)).await;
     }
     if !matches!(
         discovery.api_version,
@@ -237,29 +215,21 @@ pub async fn stop_for_switch(
     stop_discovered_service(&client, &discovery, request).await
 }
 
-async fn stop_for_upgrade(
-    data_dir: &Path,
-    confirmed: Option<&StopServiceRequest>,
-) -> Result<(), ApiError> {
+async fn stop_for_upgrade(data_dir: &Path) -> Result<(), ApiError> {
     let discovery = ServiceClient::read_local_discovery(data_dir).await?;
-    if !matches!(
-        discovery.api_version,
-        LEGACY_STOP_COMPAT_VERSION | PREVIOUS_SERVICE_COMPAT_VERSION
-    ) {
+    if discovery.api_version != PREVIOUS_SERVICE_COMPAT_VERSION {
         return Err(incompatible_service());
     }
     let client = ServiceClient::new(data_dir, discovery.clone())?;
     let health = client.verify_discovery(&discovery).await?;
-    if confirmed.is_some_and(|request| {
-        request.instance_id != health.instance_id || !request.active_task_ids.is_empty()
-    }) {
-        return Err(instance_changed());
-    }
     if health.active_tasks != 0 {
-        return Err(legacy_tasks_running());
+        return Err(ApiError::new(
+            "active_tasks_running",
+            "The previous service still has active tasks. Let them finish, then retry",
+        ));
     }
     let request = StopServiceRequest {
-        instance_id: health.instance_id.clone(),
+        instance_id: health.instance_id,
         active_task_ids: Vec::new(),
     };
     stop_discovered_service(&client, &discovery, &request).await
@@ -308,7 +278,7 @@ pub async fn stop_running_service(data_dir: &Path, cancel_active: bool) -> Resul
     let (client, health) = match ServiceClient::discover_with_health(data_dir).await {
         Ok(pair) => pair,
         Err(e) if e.code == "incompatible_service" => {
-            return stop_for_upgrade(data_dir, None).await;
+            return stop_for_upgrade(data_dir).await;
         }
         Err(e) => return Err(e),
     };
@@ -611,6 +581,9 @@ impl ServiceClient {
     }
     pub async fn clis(&self) -> Result<Vec<CliStatus>, ApiError> {
         self.get("/clis").await
+    }
+    pub async fn agents(&self) -> Result<Vec<AgentStatus>, ApiError> {
+        self.get("/agents").await
     }
     pub async fn discover_executables(
         &self,

@@ -59,7 +59,7 @@ fn initialize(connection: &mut Connection) -> Result<(), ApiError> {
             ));
         }
     }
-    settings::check_version(&transaction)?;
+    settings::migrate_if_needed(&transaction)?;
     transaction.commit().map_err(failure)
 }
 
@@ -255,6 +255,8 @@ impl Store {
                         'id', id,
                         'session_id', COALESCE(json_extract(data,'$.session_id'), ''),
                         'cli_id', json_extract(data,'$.cli_id'),
+                        'agent_id', json_extract(data,'$.agent_id'),
+                        'agent_name', json_extract(data,'$.agent_name'),
                         'caller', data -> '$.caller',
                         'is_resume', json(CASE WHEN json_extract(data,'$.parent_task_id') IS NULL THEN 'false' ELSE 'true' END),
                         'state', json_extract(data,'$.state'),

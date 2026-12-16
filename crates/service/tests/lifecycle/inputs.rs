@@ -23,7 +23,7 @@ async fn file_references_reach_all_adapters_and_are_persisted_per_turn() {
     std::fs::write(&fixture, "file contents").unwrap();
     for cli in CliId::ALL {
         let mut request = harness.request("Summarize the notes");
-        request.cli_id = cli;
+        request.cli_id = Some(cli);
         request.files = Some(vec![
             fixture.to_string_lossy().into_owned(),
             "./notes/notes with spaces.txt".into(),
@@ -327,7 +327,7 @@ async fn claude_passes_inline_schema_overrides_and_resumes_without_temporary_fil
     let schema =
         json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]});
     let mut request = harness.request("remember:Claude context");
-    request.cli_id = CliId::Claude;
+    request.cli_id = Some(CliId::Claude);
     request.model = Some("sonnet".into());
     request.reasoning_effort = Some("high".into());
     request.permission = Some(PermissionMode::ReadOnly);
@@ -435,7 +435,7 @@ async fn antigravity_uses_the_native_schema_for_each_requested_turn() {
     let schema =
         json!({"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}});
     let mut request = harness.request("remember:Antigravity context");
-    request.cli_id = CliId::Antigravity;
+    request.cli_id = Some(CliId::Antigravity);
     request.output_schema = Some(schema);
     let started = harness.client.start(&request).await.unwrap();
     let started = harness.finished(&started.id).await;
@@ -517,7 +517,7 @@ async fn cli_without_json_schema_rejects_schema_before_start_and_resume() {
     harness.client.save_settings(&settings).await.unwrap();
     for (index, (id, _)) in clis.into_iter().enumerate() {
         let mut request = harness.request("ready");
-        request.cli_id = id;
+        request.cli_id = Some(id);
         request.output_schema = Some(json!({"type":"object"}));
         assert_eq!(
             harness.client.start(&request).await.unwrap_err().code,
@@ -553,7 +553,7 @@ async fn output_schema_rejects_unsupported_adapters_and_codex_subcommands_before
             continue;
         }
         let mut request = harness.request("ready");
-        request.cli_id = id;
+        request.cli_id = Some(id);
         request.output_schema = Some(schema.clone());
         assert_eq!(
             harness.client.start(&request).await.unwrap_err().code,

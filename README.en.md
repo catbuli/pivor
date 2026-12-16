@@ -15,10 +15,11 @@ Pivor is not another AI chat window. It is a local-first dispatcher for coding A
 
 ## Features
 
-- **Unified MCP Entry Point**: Supports stdio and Streamable HTTP transports, 11 tools, 3 collaboration prompt templates, compact responses, and structured `output_schema` validation.
-- **Cross-Agent Handoff**: Hand a completed turn to another CLI to review or continue in the same workspace or worktree. Starts read-only, preserves provenance, and optionally shares the prior prompt, output, or changed paths.
+- **Unified MCP Entry Point** supports stdio and Streamable HTTP, compact responses, and structured `output_schema` validation. It provides 12 tools and 3 collaboration prompt templates.
+- **Named Agent Presets** save model, reasoning effort, permission, worktree preferences, and role instructions for an installed CLI. Delegate by name or role from your primary client to apply the preset.
+- **Cross-Agent Handoff** sends a completed turn to a named Agent or CLI for independent review or further work in the same workspace or worktree. It starts read-only, preserves provenance, and can share the prior prompt, output, or changed paths.
 - **Detached Rust Background Service**: Closing the desktop window or disconnecting a client does not interrupt running tasks. Includes concurrent scheduling, same-directory write protection, inactivity warnings and automatic stops, paginated output reading, and orphaned process cleanup.
-- **Native Session Resume & Cross-Chat Search**: Continues conversations using each CLI's native session ID. Search past sessions by directory, CLI, or keyword even after switching chats.
+- **Native Session Resume & Cross-Chat Search** continues conversations using each CLI's native session ID. Search past sessions by directory, CLI, named Agent, or keyword even after switching chats.
 - **Git Worktree Isolation & Human Approval**: Automatically or manually isolate write tasks in a dedicated Git worktree and `pivor/*` branch with desktop diff inspection and cleanup. Optional per-CLI approval lets you review edit operations in your conversation or the desktop app.
 - **One-Click Client Setup**: Scans, backs up, and writes MCP configs and delegation skills (`SKILL.md`) for supported clients, with built-in protocol self-checks and connection diagnostics.
 - **Lightweight Desktop App**: Built with Tauri 2 + React in a macOS System Settings-inspired layout, with English / Simplified Chinese UI, light/dark themes, system tray status, notifications, and update checks.
@@ -112,9 +113,10 @@ Authenticate the standalone `zcode` CLI in your terminal. When using the CLI bun
 
 ### 3. Delegate Tasks from Your Primary Client
 
-Agents run read-only by default. To allow file edits, select the target CLI under **Local CLIs** in Pivor and enable **Allow edits**.
+CLIs with a read-only mode use it by default. To allow file edits, select the target CLI under **Local CLIs** in Pivor and enable **Allow edits**. Handoffs and every resumed turn in a handoff session still default to read-only. Get user authorization and explicitly pass `permission: allow_edits` for each write turn.
 
 - `Use Codex in read-only mode to review the current git diff and flag edge cases.`
+- `Ask the Design Agent to review this settings page and prioritize usability issues.`
 - `Dispatch a task to Antigravity in an isolated worktree to investigate and fix the error in src/.`
 - `Find my previous Codex session for this repo and resume it to add unit tests.`
 - `Ask Claude Code to review the changes in the Codex worktree in read-only mode. Leave out the Codex answer.`
@@ -129,15 +131,20 @@ Agents run read-only by default. To allow file edits, select the target CLI unde
 | --- | --- |
 | `cli_list` | List CLI configurations, availability, and capabilities |
 | `cli_models` | Query available models and reasoning efforts for a CLI |
-| `session_list` | Search sessions by working directory, CLI, and prompt keywords (cursor-paginated) |
-| `session_get` | Inspect session metadata, latest task ID, and paginated turn summaries |
-| `task_start` | Start a task with optional read-only downgrade, model or effort overrides, file references, a worktree, an output schema, and an idempotency key |
-| `task_resume` | Continue a native session from its latest finished turn, with optional file references and an output schema where supported |
-| `task_handoff` | Start a separate session with a selected CLI and link it to the latest finished task |
+| `agent_list` | Read enabled named Agents, their presets, and availability. Returns `[]` when no Agents are configured |
+| `session_list` | Search sessions by working directory, CLI, optional `agent_id`, and prompt keywords (cursor-paginated) |
+| `session_get` | Inspect session metadata, latest task ID, turn summaries, and Agent identity |
+| `task_start` | Start a task with either `agent_id` or `cli_id`, with optional permissions, model overrides, file references, a worktree, an output schema, and an idempotency key |
+| `task_resume` | Resume a native session using the latest finished `task_id`. Supports explicit model and reasoning effort overrides, file references, and output schemas where the CLI allows |
+| `task_handoff` | Use either `agent_id` or `cli_id` to start a separate session linked to the latest finished task. Defaults to read-only |
 | `task_status` | Read task state, queue position, and incremental execution steps |
 | `task_wait` | Bounded wait for progress (supports MCP progress notifications, approval prompts, and background `wait_command`) |
 | `task_result` | Read paginated output, exit information, the original error, and the failure category when available |
 | `task_cancel` | Cancel a queued or running managed task |
+
+For a named Agent, use an available `agent_id` from `agent_list`. Omit `model` and `reasoning_effort` unless the user requests an override. The list indicates whether role instructions exist through `has_instructions`. If the requested Agent is unavailable, report its `unavailable_reason`. When the user names a CLI, select its `cli_id` with `cli_list`.
+
+Use `task_id` as the sole target identifier when resuming. If the original Agent was disabled, deleted, or rebound to another CLI, Pivor continues the native session with the original CLI's current settings. If the previous turn was read-only and the request omits permissions, the fallback keeps it read-only. `session_get` and all `task_*` responses, including compact responses, carry the actual `agent_id`, `agent_name`, and any applicable `agent_fallback_reason`.
 
 Pivor also exposes three native MCP prompt templates: `code-review`, `second-opinion`, and `bug-triage`.
 
@@ -177,7 +184,7 @@ For browser-only UI preview, run `pnpm run service` and `pnpm run web` in separa
 
 The desktop app keeps reusable controls in [ui/components](apps/desktop/src/ui/components), their slot styles and appearance presets in [ui/presenters](apps/desktop/src/ui/presenters), and shared app components in [components](apps/desktop/src/components).
 
-The local HTTP API uses compatibility version `4`. `GET /api/v1/clis` reports entry points and capabilities. POST requests to `/api/v1/clis/login`, `/api/v1/clis/account`, and `/api/v1/clis/logout` manage accounts for the `ZCode.app` bundled entry. Requests for a CLI without this capability return `unsupported_capability`. Task preflight reports `cli_unavailable` for an unavailable entry point and `cli_startup_failed` for a startup failure.
+The local HTTP API for named Agents uses compatibility version `5`. Compatibility with version `4` is limited to reading service status and confirmed switching or shutdown. `GET /api/v1/clis` reports entry points and capabilities. POST requests to `/api/v1/clis/login`, `/api/v1/clis/account`, and `/api/v1/clis/logout` manage accounts for the `ZCode.app` bundled entry. Requests for a CLI without this capability return `unsupported_capability`. Task preflight reports `cli_unavailable` for an unavailable entry point and `cli_startup_failed` for a startup failure.
 
 ### Bundle & Install Locally (macOS)
 

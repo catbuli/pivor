@@ -51,7 +51,8 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-session"}' \
 
     fn request(&self, prompt: &str) -> StartTaskRequest {
         StartTaskRequest {
-            cli_id: CliId::Codex,
+            cli_id: Some(CliId::Codex),
+            agent_id: None,
             cwd: self.directory.path().to_str().unwrap().into(),
             worktree: None,
             prompt: prompt.into(),
@@ -128,6 +129,77 @@ impl Drop for Fixture {
         let dir = crate::ipc::ipc_dir(self.directory.path());
         let _ = fs::remove_dir_all(&dir).or_else(|_| fs::remove_file(dir));
     }
+}
+
+#[tokio::test]
+async fn combined_input_is_checked_before_worktree_preparation_and_enqueue() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    let agent_id = AgentId("agt_review".into());
+    let instructions = "先检查引用文件。";
+    settings.agents.push(AgentConfig {
+        id: agent_id.clone(),
+        name: "Reviewer".into(),
+        cli_id: CliId::Codex,
+        enabled: true,
+        description: None,
+        model: None,
+        reasoning_effort: None,
+        permission: None,
+        worktree: None,
+        instructions: Some(instructions.into()),
+    });
+    manager.save_settings(settings).await.unwrap();
+    let file = "参考.txt";
+    fs::write(fixture.directory.path().join(file), "reference").unwrap();
+    let mut request = StartTaskRequest {
+        cli_id: None,
+        agent_id: Some(agent_id),
+        files: Some(vec![file.into()]),
+        worktree: Some(true),
+        ..fixture.request(&"审".repeat(20_000))
+    };
+    let mut combined = request.clone();
+    inputs::attach_references(&mut combined, Some(instructions), None).unwrap();
+    request
+        .prompt
+        .push_str(&"a".repeat(MAX_OUTPUT_BYTES - combined.prompt.len()));
+    request.prompt.push('x');
+    let error = manager.start(request.clone()).await.unwrap_err();
+    assert_eq!(error.code, "invalid_request");
+    assert!(error.message.contains("combined task input exceeds 64 KiB"));
+    assert!(manager.tasks().await.unwrap().is_empty());
+
+    request.prompt.pop();
+    request.worktree = None;
+    let task = manager.start(request).await.unwrap();
+    fixture.wait_until_idle().await;
+    assert_eq!(
+        manager.task(&task.id).await.unwrap().state,
+        TaskState::Succeeded
+    );
+}
+
+#[tokio::test]
+async fn resolved_file_references_are_checked_before_enqueue() {
+    let fixture = Fixture::new().await;
+    let directory = fixture.directory.path();
+    fs::write(directory.join("longer-name.txt"), "reference").unwrap();
+    std::os::unix::fs::symlink("longer-name.txt", directory.join("ref")).unwrap();
+    let mut request = StartTaskRequest {
+        files: Some(vec!["ref".into()]),
+        ..fixture.request("Review")
+    };
+    let mut combined = request.clone();
+    inputs::attach_references(&mut combined, None, None).unwrap();
+    request
+        .prompt
+        .push_str(&"a".repeat(MAX_OUTPUT_BYTES - combined.prompt.len()));
+    let error = fixture.manager.start(request).await.unwrap_err();
+    assert_eq!(error.code, "invalid_request");
+    assert!(error.message.contains("combined task input exceeds 64 KiB"));
+    assert!(fixture.manager.tasks().await.unwrap().is_empty());
 }
 
 #[tokio::test]

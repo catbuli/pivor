@@ -14,7 +14,7 @@ async fn pending(h: &Harness, cli_id: CliId, timeout: u32) -> TaskRecord {
     let started = h
         .client
         .start(&StartTaskRequest {
-            cli_id,
+            cli_id: Some(cli_id),
             timeout_secs: Some(timeout),
             ..h.request("review")
         })
@@ -50,7 +50,7 @@ async fn both_bridges_route_only_one_decision_and_keep_workspace_locked() {
         let blocked = h
             .client
             .start(&StartTaskRequest {
-                cli_id: cli,
+                cli_id: Some(cli),
                 ..h.request("queued")
             })
             .await
@@ -165,7 +165,7 @@ async fn rejects_expanded_scope_and_wrong_turn() {
         let task = h
             .client
             .start(&StartTaskRequest {
-                cli_id,
+                cli_id: Some(cli_id),
                 ..h.request("extra")
             })
             .await
@@ -185,7 +185,7 @@ async fn rejects_expanded_scope_and_wrong_turn() {
         } else {
             h.client
                 .start(&StartTaskRequest {
-                    cli_id,
+                    cli_id: Some(cli_id),
                     permission: Some(PermissionMode::ReadOnly),
                     ..h.request("review")
                 })
@@ -357,7 +357,7 @@ async fn antigravity_interactive_mode_rejects_output_schema_before_dispatch() {
     let error = h
         .client
         .start(&StartTaskRequest {
-            cli_id: CliId::Antigravity,
+            cli_id: Some(CliId::Antigravity),
             output_schema: Some(json!({"type":"object"})),
             ..h.request("review")
         })
@@ -450,6 +450,21 @@ async fn mcp_routes_modern_legacy_and_desktop_decisions_without_exposing_a_tool(
     use pivor_service::mcp::{Backend, PivorMcp};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let h = setup(CliId::Codex).await;
+    let agent_id = AgentId("agt_reviewer".into());
+    let mut settings = h.client.settings().await.unwrap();
+    settings.agents.push(AgentConfig {
+        id: agent_id.clone(),
+        name: "Reviewer".into(),
+        cli_id: CliId::Codex,
+        enabled: true,
+        description: None,
+        model: None,
+        reasoning_effort: None,
+        permission: None,
+        worktree: None,
+        instructions: None,
+    });
+    h.client.save_settings(&settings).await.unwrap();
     for (name, legacy) in [
         ("codex-mcp-client", false),
         ("fixture", true),
@@ -503,6 +518,10 @@ async fn mcp_routes_modern_legacy_and_desktop_decisions_without_exposing_a_tool(
             exchange(json!({"id":1,"method":"server/discover","params":{}})).await;
         }
         let mut request = h.request("review");
+        if name == "codex-mcp-client" {
+            request.cli_id = None;
+            request.agent_id = Some(agent_id.clone());
+        }
         let original = if name == "replayed" {
             request.caller = Some("fixture".into());
             request.idempotency_key = Some("original-dispatch".into());
@@ -527,6 +546,12 @@ async fn mcp_routes_modern_legacy_and_desktop_decisions_without_exposing_a_tool(
         let approval = task.pending_approval().unwrap();
         if legacy {
             assert_eq!(reply["method"], "elicitation/create");
+            assert!(
+                reply["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("Pivor · Codex · {id}\n"))
+            );
             let result = exchange(json!({"id":reply["id"],"result":{"action":"decline"}})).await;
             assert_eq!(result["id"], 3);
         } else if matches!(name, "no-form" | "malformed" | "lost-reply" | "replayed") {
@@ -558,12 +583,16 @@ async fn mcp_routes_modern_legacy_and_desktop_decisions_without_exposing_a_tool(
         } else {
             let form = &reply["result"];
             assert_eq!(form["resultType"], "input_required");
-            assert!(
-                form["inputRequests"][&approval.request_id]["params"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("fixture-private-command")
-            );
+            let message = form["inputRequests"][&approval.request_id]["params"]["message"]
+                .as_str()
+                .unwrap();
+            let executor = if name == "codex-mcp-client" {
+                "Reviewer · Codex"
+            } else {
+                "Codex"
+            };
+            assert!(message.starts_with(&format!("Pivor · {executor} · {id}\n")));
+            assert!(message.contains("fixture-private-command"));
             params["requestState"] = form["requestState"].clone();
             params["inputResponses"] = json!({(approval.request_id.clone()):{"action":"accept","content":{"decision":"approve_once"}}});
             let result = exchange(json!({"id":4,"method":"tools/call","params":params})).await;

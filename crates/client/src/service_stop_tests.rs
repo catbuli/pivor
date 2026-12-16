@@ -26,8 +26,6 @@ fn only_matching_application_and_api_versions_are_reused() {
             }
             health.version = env!("CARGO_PKG_VERSION").into();
             assert!(same_version(&health));
-            health.api_version = LEGACY_STOP_COMPAT_VERSION;
-            assert!(!same_version(&health));
             health.api_version = PREVIOUS_SERVICE_COMPAT_VERSION;
             assert!(!same_version(&health));
         }
@@ -44,11 +42,7 @@ async fn switching_either_origin_requires_the_reviewed_instance_and_tasks() {
     for (origin, version, api_version) in [
         (ServiceOrigin::Cli, "999.0.0", SERVICE_COMPAT_VERSION),
         (ServiceOrigin::Desktop, "0.0.1", SERVICE_COMPAT_VERSION),
-        (
-            ServiceOrigin::Desktop,
-            env!("CARGO_PKG_VERSION"),
-            PREVIOUS_SERVICE_COMPAT_VERSION,
-        ),
+        (ServiceOrigin::Desktop, env!("CARGO_PKG_VERSION"), 4),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
@@ -156,7 +150,7 @@ async fn upgrade_stops_only_a_verified_idle_previous_service() {
                 Json(Health {
                     origin: ServiceOrigin::Unknown,
                     mcp_command: None,
-                    api_version: 2,
+                    api_version: 4,
                     version: "old".into(),
                     instance_id: "old-instance".into(),
                     active_tasks: count.load(Ordering::Relaxed),
@@ -181,11 +175,30 @@ async fn upgrade_stops_only_a_verified_idle_previous_service() {
             "old-instance",
             "incompatible_service",
         ),
-        (2, "other", "instance_mismatch"),
-        (2, "old-instance", "active_tasks_running"),
+        (2, "old-instance", "incompatible_service"),
+        (3, "old-instance", "incompatible_service"),
+        (4, "other", "instance_mismatch"),
+        (4, "old-instance", "active_tasks_running"),
     ] {
         let old = serde_json::json!({"api_version":version,"instance_id":instance,"pid":1,"token":"fixture","endpoint":endpoint});
         tokio::fs::write(&runtime, old.to_string()).await.unwrap();
+        if code == "incompatible_service" {
+            assert_eq!(
+                inspect_service_start(dir.path()).await.unwrap_err().code,
+                code
+            );
+            let request = StopServiceRequest {
+                instance_id: instance.into(),
+                active_task_ids: Vec::new(),
+            };
+            assert_eq!(
+                stop_for_switch(dir.path(), &request)
+                    .await
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
         assert_eq!(
             stop_running_service(dir.path(), true)
                 .await
@@ -197,13 +210,6 @@ async fn upgrade_stops_only_a_verified_idle_previous_service() {
     }
     active.store(0, Ordering::Relaxed);
     assert!(ServiceClient::discover(dir.path()).await.is_err());
-    let _session = desktop_session(dir.path()).unwrap();
-    assert!(matches!(
-        start_desktop_service(dir.path(), Path::new("must-not-spawn"))
-            .await
-            .unwrap(),
-        ServiceStart::VersionMismatch(_)
-    ));
     stop_desktop_service_for_update(dir.path(), true)
         .await
         .unwrap();

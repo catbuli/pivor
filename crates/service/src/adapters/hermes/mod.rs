@@ -10,7 +10,7 @@ use tokio::process::Command;
 use yaml_edit::YamlFile;
 
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
-const SKILL_VERSION: &str = "1.4.0";
+const SKILL_VERSION: &str = "1.5.0";
 
 pub const READ_ONLY_RESTRICTION: &str = "Hermes CLI does not support read-only mode";
 pub const UNCONFIRMED_EXECUTION: UnconfirmedExecution = UnconfirmedExecution {
@@ -155,9 +155,20 @@ pub fn mcp_config_path(home: &Path) -> PathBuf {
 }
 
 pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
+    let compact_template = SKILL_TEMPLATE
+        .lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .filter(|description| description.chars().count() > 60)
+        .map(|description| {
+            SKILL_TEMPLATE.replacen(
+                description,
+                "Delegate to named Agents or local CLIs via Pivor MCP.",
+                1,
+            )
+        });
     vec![super::PluginFile::delegation_skill(
         home.join("skills/pivor/SKILL.md"),
-        SKILL_TEMPLATE,
+        compact_template.as_deref().unwrap_or(SKILL_TEMPLATE),
         SKILL_VERSION,
         true,
     )]

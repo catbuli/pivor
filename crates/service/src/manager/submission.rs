@@ -42,19 +42,133 @@ impl Origin {
     }
 }
 
+fn validate_target(cli_id: Option<CliId>, agent_id: Option<&AgentId>) -> Result<(), ApiError> {
+    if cli_id.is_some() == agent_id.is_some() {
+        return Err(ApiError::new(
+            "invalid_request",
+            "Specify exactly one of cli_id or agent_id",
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_dispatch(
+    request: &impl serde::Serialize,
+    agent_id: Option<&AgentId>,
+) -> Result<String, ApiError> {
+    if agent_id.is_none() {
+        return serde_json::to_string(request).map_err(crate::internal);
+    }
+    let mut value = serde_json::to_value(request).map_err(crate::internal)?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+    }
+    serde_json::to_string(&value).map_err(crate::internal)
+}
+
+struct ResolvedTaskInput {
+    cli_id: CliId,
+    agent_id: Option<AgentId>,
+    agent_name: Option<String>,
+    agent_permission: Option<PermissionMode>,
+    agent_fallback_reason: Option<AgentFallbackReason>,
+    instructions: Option<String>,
+}
+
+impl ResolvedTaskInput {
+    fn resolve(
+        request: &mut StartTaskRequest,
+        origin: &Origin,
+        settings: &Settings,
+    ) -> Result<Self, ApiError> {
+        let previous = origin.previous_turn();
+        let lookup = |id: &AgentId| settings.agents.iter().find(|agent| agent.id == *id);
+        let (agent, fallback) = if let Some(task) = previous
+            && let Some(id) = &task.agent_id
+        {
+            match lookup(id) {
+                None => (None, Some(AgentFallbackReason::Deleted)),
+                Some(agent) if !agent.enabled => (None, Some(AgentFallbackReason::Disabled)),
+                Some(agent) if agent.cli_id != task.cli_id => {
+                    (None, Some(AgentFallbackReason::CliChanged))
+                }
+                Some(agent) => (Some(agent), None),
+            }
+        } else if let Some(id) = &request.agent_id {
+            let agent = lookup(id).ok_or_else(|| {
+                ApiError::new("agent_not_found", "The selected agent does not exist")
+            })?;
+            if !agent.enabled {
+                return Err(ApiError::new(
+                    "agent_disabled",
+                    "The selected agent is disabled",
+                ));
+            }
+            (Some(agent), None)
+        } else {
+            (None, None)
+        };
+        let cli_id = request
+            .cli_id
+            .or_else(|| agent.map(|agent| agent.cli_id))
+            .ok_or_else(|| ApiError::new("invalid_request", "Missing task target"))?;
+        if cli_id == CliId::Zcode && previous.is_some() {
+            if request.model.is_some() || request.reasoning_effort.is_some() {
+                return Err(ApiError::new(
+                    "unsupported_capability",
+                    "ZCode resumes with the session's model and reasoning level. Start a new session to override them",
+                ));
+            }
+        } else if let Some(agent) = agent {
+            request.model = request.model.take().or_else(|| agent.model.clone());
+            request.reasoning_effort = request
+                .reasoning_effort
+                .take()
+                .or_else(|| agent.reasoning_effort.clone());
+        }
+        if matches!(origin, Origin::New) {
+            request.worktree = request
+                .worktree
+                .or_else(|| agent.and_then(|agent| agent.worktree));
+        }
+        request.cli_id = Some(cli_id);
+        request.agent_id = None;
+        Ok(Self {
+            cli_id,
+            agent_id: agent.map(|agent| agent.id.clone()),
+            agent_name: agent.map(|agent| agent.name.clone()),
+            agent_permission: agent.and_then(|agent| agent.permission),
+            agent_fallback_reason: fallback,
+            instructions: agent
+                .filter(|_| previous.is_none())
+                .and_then(|agent| agent.instructions.clone()),
+        })
+    }
+}
+
 fn resolve_permissions(
     config: &mut CliConfig,
     requested: Option<PermissionMode>,
+    input: &ResolvedTaskInput,
     origin: &Origin,
     settings_revision: u32,
 ) -> Result<PermissionContext, ApiError> {
     let configured = config.permission;
+    let previous_permission = origin.previous_turn().and_then(|task| task.permission);
     let (permission, source) = match requested {
         Some(value) => (value, PermissionSource::Request),
         None if origin.handoff().is_some() => {
             (PermissionMode::ReadOnly, PermissionSource::HandoffDefault)
         }
-        None => (configured, PermissionSource::Settings),
+        None if input.agent_fallback_reason.is_some()
+            && previous_permission == Some(PermissionMode::ReadOnly) =>
+        {
+            (PermissionMode::ReadOnly, PermissionSource::ResumeFallback)
+        }
+        None => match input.agent_permission {
+            Some(value) => (value, PermissionSource::Agent),
+            None => (configured, PermissionSource::Settings),
+        },
     };
     if configured == PermissionMode::ReadOnly && permission == PermissionMode::AllowEdits {
         return Err(ApiError::new(
@@ -71,15 +185,17 @@ fn resolve_permissions(
     Ok(PermissionContext {
         configured,
         requested,
+        agent_permission: input.agent_permission,
         source,
         settings_revision,
-        previous_permission: origin.previous_turn().and_then(|task| task.permission),
+        previous_permission,
         native_mode: crate::adapters::native_mode(config),
         codex_sandbox: crate::adapters::sandbox_summary(config),
     })
 }
 
 struct Submission {
+    input: ResolvedTaskInput,
     permission_context: PermissionContext,
     request: StartTaskRequest,
     validator: Option<jsonschema::Validator>,
@@ -144,9 +260,10 @@ impl TaskManager {
         &self,
         mut request: HandoffTaskRequest,
     ) -> Result<TaskRecord, ApiError> {
+        validate_target(request.cli_id, request.agent_id.as_ref())?;
         inputs::normalize_files(&mut request.files)?;
         inputs::validate_schema_size(request.output_schema.as_ref())?;
-        let canonical = serde_json::to_string(&request).map_err(crate::internal)?;
+        let canonical = canonical_dispatch(&request, request.agent_id.as_ref())?;
         if let Some(task) = self
             .replay(request.idempotency_key.as_deref(), &canonical)
             .await?
@@ -158,6 +275,7 @@ impl TaskManager {
         self.start_with_session(
             StartTaskRequest {
                 cli_id: request.cli_id,
+                agent_id: request.agent_id,
                 cwd: source.cwd.clone(),
                 worktree: None,
                 prompt: request.prompt,
@@ -189,7 +307,8 @@ impl TaskManager {
         let previous = self.resumable_task(&request.task_id).await?;
         self.start_with_session(
             StartTaskRequest {
-                cli_id: previous.cli_id,
+                cli_id: Some(previous.cli_id),
+                agent_id: None,
                 cwd: previous.cwd.clone(),
                 worktree: None,
                 prompt: request.prompt,
@@ -270,22 +389,9 @@ impl TaskManager {
             return Err(Self::stopping_error());
         }
         if matches!(origin, Origin::New) {
+            validate_target(request.cli_id, request.agent_id.as_ref())?;
             inputs::normalize_files(&mut request.files)?;
             inputs::validate_schema_size(request.output_schema.as_ref())?;
-        }
-        if request.reasoning_effort.is_some()
-            && !crate::adapters::supports_reasoning_override(request.cli_id)
-        {
-            return Err(ApiError::new(
-                "unsupported_capability",
-                "This CLI does not support per-task reasoning effort. Omit reasoning_effort",
-            ));
-        }
-        if request.model.is_some() && !crate::adapters::supports_model_override(request.cli_id) {
-            return Err(ApiError::new(
-                "unsupported_model_override",
-                "This CLI entry point does not support model overrides",
-            ));
         }
         if request
             .model
@@ -344,6 +450,20 @@ impl TaskManager {
                 "The task working path must be a directory",
             ));
         }
+        request.cwd = cwd.to_string_lossy().into_owned();
+        let canonical_request = match canonical_request {
+            Some(value) => value,
+            None => {
+                let canonical = canonical_dispatch(&request, request.agent_id.as_ref())?;
+                if let Some(task) = self
+                    .replay(request.idempotency_key.as_deref(), &canonical)
+                    .await?
+                {
+                    return Ok(self.dispatch_receipt(task, false));
+                }
+                canonical
+            }
+        };
         let (settings, worktree_revision) = {
             let _guard = self.0.starts.lock().await;
             (
@@ -362,20 +482,21 @@ impl TaskManager {
                 "Working directory restrictions are enabled. Add this directory in Settings or turn off the restriction",
             ));
         }
-        request.cwd = cwd.to_string_lossy().into_owned();
-        let canonical_request = match canonical_request {
-            Some(value) => value,
-            None => {
-                let canonical = serde_json::to_string(&request).map_err(crate::internal)?;
-                if let Some(task) = self
-                    .replay(request.idempotency_key.as_deref(), &canonical)
-                    .await?
-                {
-                    return Ok(self.dispatch_receipt(task, false));
-                }
-                canonical
-            }
-        };
+        let input = ResolvedTaskInput::resolve(&mut request, &origin, &settings)?;
+        if request.reasoning_effort.is_some()
+            && !crate::adapters::supports_reasoning_override(input.cli_id)
+        {
+            return Err(ApiError::new(
+                "unsupported_capability",
+                "This CLI does not support per-task reasoning effort. Omit reasoning_effort",
+            ));
+        }
+        if request.model.is_some() && !crate::adapters::supports_model_override(input.cli_id) {
+            return Err(ApiError::new(
+                "unsupported_model_override",
+                "This CLI entry point does not support model overrides",
+            ));
+        }
         let validator = request
             .output_schema
             .as_ref()
@@ -384,7 +505,7 @@ impl TaskManager {
         let mut config = settings
             .clis
             .iter()
-            .find(|cli| cli.id == request.cli_id)
+            .find(|cli| cli.id == input.cli_id)
             .cloned()
             .ok_or_else(|| ApiError::new("cli_unavailable", "This CLI is disabled"))?;
         if config.interactive_approval && !crate::adapters::supports_approval(config.id) {
@@ -406,8 +527,18 @@ impl TaskManager {
         if !config.enabled {
             return Err(ApiError::new("cli_unavailable", "This CLI is disabled"));
         }
-        let permission_context =
-            resolve_permissions(&mut config, request.permission, &origin, settings.revision)?;
+        let permission_context = resolve_permissions(
+            &mut config,
+            request.permission,
+            &input,
+            &origin,
+            settings.revision,
+        )?;
+        inputs::validate_known_input(
+            &request.prompt,
+            request.files.as_deref(),
+            input.instructions.as_deref(),
+        )?;
         let existing_worktree = origin
             .workspace_source()
             .and_then(|task| task.worktree_path.clone());
@@ -441,13 +572,8 @@ impl TaskManager {
             (cwd.clone(), None)
         };
         if config.id == CliId::Zcode && origin.previous_turn().is_some() {
-            if request.model.is_some() || request.reasoning_effort.is_some() {
-                return Err(ApiError::new(
-                    "unsupported_capability",
-                    "ZCode resumes with the session's model and reasoning level. Start a new session to override them",
-                ));
-            }
             config.model = None;
+            config.reasoning_effort = None;
         } else {
             config.model = request.model.clone().or(config.model);
             request.reasoning_effort = request.reasoning_effort.or(config.reasoning_effort.clone());
@@ -527,6 +653,7 @@ impl TaskManager {
             ));
         }
         let submission = Submission {
+            input,
             permission_context,
             request,
             validator,
@@ -563,6 +690,7 @@ impl TaskManager {
             return Err(Self::stopping_error());
         }
         let Submission {
+            input,
             permission_context,
             mut request,
             validator,
@@ -604,7 +732,7 @@ impl TaskManager {
                     "Could not create a Git worktree for the task",
                     Some(format!(
                         "task_id={id} | cli_id={:?} | {}",
-                        request.cli_id, error.code
+                        input.cli_id, error.code
                     )),
                 );
             })?
@@ -642,7 +770,17 @@ impl TaskManager {
             &execution_cwd,
             worktree_path.as_deref().map_or(&execution_cwd, Path::new),
             original_root.map(PathBuf::as_path),
-        ) {
+        )
+        .and_then(|files| {
+            if files != request.files {
+                inputs::validate_known_input(
+                    &request.prompt,
+                    files.as_deref(),
+                    input.instructions.as_deref(),
+                )?;
+            }
+            Ok(files)
+        }) {
             Ok(files) => files,
             Err(error) => {
                 if let Some(tree) = prepared {
@@ -702,7 +840,10 @@ impl TaskManager {
             permission: Some(config.permission),
             permission_context: Some(permission_context),
             execution_cwd: Some(execution_cwd.to_string_lossy().into_owned()),
-            cli_id: request.cli_id,
+            cli_id: input.cli_id,
+            agent_id: input.agent_id,
+            agent_name: input.agent_name,
+            agent_fallback_reason: input.agent_fallback_reason,
             caller: request.caller.clone(),
             cwd: request.cwd.clone(),
             worktree_path,
@@ -806,6 +947,7 @@ impl TaskManager {
                     &config,
                     ExecutionRequest {
                         task: request,
+                        instructions: input.instructions,
                         warning_secs,
                         responses,
                         source_context,

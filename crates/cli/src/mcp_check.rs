@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use pivor_core::{CliId, CliStatus, MAX_OUTPUT_BYTES, PermissionMode, TaskState};
-use pivor_service::mcp::tools_match_contract;
+use pivor_service::mcp::{agent_list_matches_contract, tools_match_contract};
 use rmcp::{Peer, ServiceExt, model::CallToolRequestParams, service::RoleClient};
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -71,7 +71,12 @@ async fn check(
                     == 1),
             "MCP cli_list did not return all supported CLIs"
         );
-        eprintln!("MCP protocol and cli_list passed");
+        let agents = call_tool(service.peer(), "agent_list", json!({})).await?;
+        ensure!(
+            agent_list_matches_contract(agents),
+            "MCP agent_list must return agents with unique IDs and supported CLIs"
+        );
+        eprintln!("MCP protocol, cli_list and agent_list passed");
 
         if let Some(cwd) = cwd {
             check_task(service.peer(), cwd).await?;

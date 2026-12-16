@@ -245,7 +245,8 @@ exit 1
     let prompt = "private-task-prompt-fixture";
     let task = manager
         .with_service_log(manager.start(StartTaskRequest {
-            cli_id: CliId::Codex,
+            cli_id: Some(CliId::Codex),
+            agent_id: None,
             cwd: data.to_string_lossy().into(),
             worktree: None,
             prompt: prompt.into(),

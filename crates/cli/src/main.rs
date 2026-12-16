@@ -61,12 +61,16 @@ enum Action {
     },
     #[command(about = "List the 100 most recent tasks")]
     Tasks,
+    #[command(about = "List enabled agent presets and their availability")]
+    Agents,
     #[command(about = "Find CLI sessions with pagination")]
     Sessions {
         #[arg(long, help = "Match the absolute working directory exactly")]
         cwd: Option<String>,
         #[arg(long, value_parser = ["codex", "antigravity", "zcode", "deepseek", "hermes", "claude"])]
         cli: Option<String>,
+        #[arg(long, help = "Match the first turn's agent ID")]
+        agent: Option<String>,
         #[arg(long, help = "Search the initial prompt")]
         query: Option<String>,
         #[arg(long)]
@@ -82,12 +86,12 @@ enum Action {
         #[arg(long)]
         limit: Option<u32>,
     },
-    #[command(about = "Start a task from a JSON file")]
+    #[command(about = "Start a task from a JSON file with either agent_id or cli_id")]
     Start { file: PathBuf },
     #[command(about = "Resume an existing task's native session from a JSON file")]
     Resume { file: PathBuf },
     #[command(
-        about = "Hand off a finished task to a new session from a JSON file (read-only by default)"
+        about = "Hand off a finished task using a JSON file with either agent_id or cli_id (read-only by default)"
     )]
     Handoff { file: PathBuf },
     #[command(about = "Show a task")]
@@ -118,7 +122,7 @@ enum Action {
     },
     #[command(about = "Generate frontend types from the Rust contracts")]
     Bindings { output: PathBuf },
-    #[command(about = "Check the stdio MCP protocol and CLI list")]
+    #[command(about = "Check the stdio MCP protocol, CLI list and agent list")]
     McpCheck {
         #[arg(long, help = "Also run a read-only Codex test task in this directory")]
         cwd: Option<String>,
@@ -148,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
         Action::Doctor => "doctor",
         Action::Settings { .. } => "settings",
         Action::Tasks => "tasks",
+        Action::Agents => "agents",
         Action::Sessions { .. } => "sessions",
         Action::Session { .. } => "session",
         Action::Start { .. } => "start",
@@ -249,9 +254,11 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                     client.settings().await?
                 })?,
                 Action::Tasks => serde_json::to_value(client.tasks().await?)?,
+                Action::Agents => serde_json::to_value(client.agents().await?)?,
                 Action::Sessions {
                     cwd,
                     cli,
+                    agent,
                     query,
                     cursor,
                     limit,
@@ -259,6 +266,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                     client
                         .sessions(&ListSessionsRequest {
                             cwd,
+                            agent_id: agent.map(AgentId),
                             cli_id: cli
                                 .map(|value| {
                                     serde_json::from_value(serde_json::Value::String(value))

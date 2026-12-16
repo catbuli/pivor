@@ -212,6 +212,7 @@ async fn cli_model_defaults_are_frozen_and_task_parameters_take_precedence() {
     assert_eq!(catalog.models[1].reasoning_efforts, ["high", "turbo"]);
     assert_eq!(catalog.default_model.as_deref(), Some("fixture-fast"));
     let mut settings = harness.client.settings().await.unwrap();
+    settings.max_concurrent_tasks = 1;
     settings.clis[0].model = Some("fixture-deep".into());
     settings.clis[0].reasoning_effort = Some("turbo".into());
     settings = harness.client.save_settings(&settings).await.unwrap();
@@ -223,6 +224,7 @@ async fn cli_model_defaults_are_frozen_and_task_parameters_take_precedence() {
     let mut request = harness.request("remember:overrides");
     request.idempotency_key = Some("frozen-defaults".into());
     let queued = harness.client.start(&request).await.unwrap();
+    assert_eq!(queued.state, TaskState::Queued);
     assert_eq!(queued.model.as_deref(), Some("fixture-deep"));
     assert_eq!(queued.reasoning_effort.as_deref(), Some("turbo"));
     settings.clis[0].model = Some("fixture-fast".into());
@@ -294,7 +296,7 @@ async fn model_catalogs_drive_overrides_and_reject_unsupported_dispatches() {
             .await
             .unwrap();
         let mut request = harness.request("ready");
-        request.cli_id = id;
+        request.cli_id = Some(id);
         request.reasoning_effort = Some("high".into());
         if catalog.reasoning_override {
             let task = harness.client.start(&request).await.unwrap();
@@ -359,7 +361,7 @@ async fn zcode_accepts_fixed_settings_for_new_sessions_and_keeps_native_resume_s
     );
     assert_eq!(catalog.reasoning_efforts, ["low", "high", "max"]);
     let mut start = harness.request("remember:first turn");
-    start.cli_id = CliId::Zcode;
+    start.cli_id = Some(CliId::Zcode);
     start.reasoning_effort = Some("medium".into());
     assert_eq!(
         harness.client.start(&start).await.unwrap_err().code,

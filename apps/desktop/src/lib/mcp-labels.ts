@@ -27,10 +27,12 @@ const checks = (
   [
     'mcp.invalidDirectory',
     'mcp.probeSuccess',
+    'mcp.agentProbeSuccess',
     'mcp.bridgeError',
     'mcp.initError',
     'mcp.discoveryError',
     'mcp.queryError',
+    'mcp.agentQueryError',
   ] as const
 ).map((key) => {
   const [prefix, param, suffix] = en[key].split(/\{\{(\w+)\}\}/)

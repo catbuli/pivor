@@ -1,11 +1,14 @@
 import { getLocale, translate, type MessageKey } from '@/i18n/locale'
 import type {
+  AgentFallbackReason,
+  CliId,
   PermissionMode,
   PermissionSource,
   TaskHandoff,
   TaskRecord,
   TaskState,
 } from '@/bindings'
+import { cliNames } from '@/lib/cli-labels'
 
 const taskStateLabels: Record<TaskState, MessageKey> = {
   queued: 'taskState.queued',
@@ -17,6 +20,21 @@ const taskStateLabels: Record<TaskState, MessageKey> = {
   failed: 'taskState.failed',
   cancelled: 'taskState.cancelled',
   interrupted: 'taskState.interrupted',
+}
+
+const agentFallbackLabels: Record<AgentFallbackReason, MessageKey> = {
+  disabled: 'round.agentFallbackDisabled',
+  deleted: 'round.agentFallbackDeleted',
+  cli_changed: 'round.agentFallbackCliChanged',
+}
+
+export function agentFallbackNotice(reason?: AgentFallbackReason) {
+  return reason ? translate(agentFallbackLabels[reason]) : null
+}
+
+export function taskIdentityLabel(cliId: CliId, agentName?: string | null) {
+  const name = agentName?.trim()
+  return name ? `${name} · ${cliNames[cliId]}` : cliNames[cliId]
 }
 
 export function taskStateName(state: TaskState) {
@@ -32,8 +50,10 @@ export function taskPermission(permission?: PermissionMode) {
 
 const permissionSources: Record<PermissionSource, MessageKey> = {
   request: 'round.permissionRequest',
+  agent: 'round.permissionAgent',
   settings: 'round.permissionSettings',
   handoff_default: 'round.permissionHandoff',
+  resume_fallback: 'round.permissionResumeFallback',
 }
 
 export function permissionSource(task: TaskRecord) {

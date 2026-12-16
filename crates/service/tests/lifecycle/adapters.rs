@@ -288,7 +288,7 @@ async fn adapters_complete_with_native_flags() {
     let harness = Harness::new().await;
     for id in CliId::ALL {
         let mut request = harness.request("ready");
-        request.cli_id = id;
+        request.cli_id = Some(id);
         let started = harness.client.start(&request).await.unwrap();
         assert_eq!(started.session_id, started.id);
         let result = harness.finished(&started.id).await;
@@ -335,7 +335,7 @@ async fn adapters_resume_the_exact_native_session_and_keep_history() {
     let harness = Harness::new().await;
     for cli_id in CliId::ALL {
         let mut request = harness.request("remember:original context");
-        request.cli_id = cli_id;
+        request.cli_id = Some(cli_id);
         let started = harness.client.start(&request).await.unwrap();
         let original = harness.finished(&started.id).await;
         let continued = harness
@@ -414,7 +414,7 @@ async fn deepseek_enforces_permissions_model_and_terminal_outcomes() {
     cli.permission = PermissionMode::AllowEdits;
     harness.client.save_settings(&settings).await.unwrap();
     let mut request = harness.request("--permission-mode danger-full-access");
-    request.cli_id = CliId::Deepseek;
+    request.cli_id = Some(CliId::Deepseek);
     let started = harness.client.start(&request).await.unwrap();
     assert_eq!(
         harness.finished(&started.id).await.state,
@@ -452,7 +452,7 @@ async fn cancelling_during_deepseek_configuration_export_stops_the_subprocess() 
     std::fs::write(harness.workspace.join("fixture-block-config-export"), b"").unwrap();
     let heartbeat = harness.workspace.join("fixture-config-heartbeat");
     let mut request = harness.request("must not start");
-    request.cli_id = CliId::Deepseek;
+    request.cli_id = Some(CliId::Deepseek);
     let started = harness.client.start(&request).await.unwrap();
     tokio::time::timeout(Duration::from_secs(4), async {
         while !heartbeat.is_file() {
@@ -482,7 +482,7 @@ async fn cancelling_during_deepseek_configuration_export_stops_the_subprocess() 
 async fn deepseek_refreshes_native_defaults_on_resume_and_rejects_broken_configuration() {
     let harness = Harness::new().await;
     let mut request = harness.request("first default");
-    request.cli_id = CliId::Deepseek;
+    request.cli_id = Some(CliId::Deepseek);
     let first = harness.client.start(&request).await.unwrap();
     let first = harness.finished(&first.id).await;
     assert_eq!(first.state, TaskState::Succeeded);
@@ -582,7 +582,7 @@ async fn hermes_exposes_native_permissions_and_distinguishes_detached_work() {
     settings.clis[index].model = Some("custom/model".into());
     harness.client.save_settings(&settings).await.unwrap();
     let mut request = harness.request("--yolo --resume=other\nKeep the original text");
-    request.cli_id = CliId::Hermes;
+    request.cli_id = Some(CliId::Hermes);
     let started = harness.client.start(&request).await.unwrap();
     assert_eq!(
         harness.finished(&started.id).await.state,
@@ -680,7 +680,7 @@ async fn hermes_exposes_native_permissions_and_distinguishes_detached_work() {
 async fn claude_reports_tool_steps_failures_timeout_and_process_cancellation() {
     let harness = Harness::new().await;
     let mut request = harness.request("progress");
-    request.cli_id = CliId::Claude;
+    request.cli_id = Some(CliId::Claude);
     let started = harness.client.start(&request).await.unwrap();
     let finished = harness.finished(&started.id).await;
     assert_eq!(finished.state, TaskState::Succeeded);

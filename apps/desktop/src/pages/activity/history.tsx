@@ -11,11 +11,11 @@ import type { CliId, TaskHandoff, TaskRecord, TaskState } from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { StatusBadge, StatusDot } from '@/ui/components/status-badge'
 import { Button } from '@/ui/components/button'
-import { cliNames } from '@/lib/cli-labels'
 import {
   nextRelativeTaskTime,
   relativeTaskTime,
   pathName,
+  taskIdentityLabel,
   taskStateName,
   taskStateTones,
   taskTime,
@@ -103,6 +103,7 @@ function TaskListTime({
 
 export function TaskListRow({
   cli,
+  agentName,
   handoff,
   title,
   state,
@@ -115,6 +116,7 @@ export function TaskListRow({
   onOpen,
 }: {
   cli: CliId
+  agentName?: string | null
   handoff?: TaskHandoff
   title: string
   state: TaskState
@@ -127,8 +129,12 @@ export function TaskListRow({
   onOpen: (button: HTMLButtonElement) => void
 }) {
   const { t } = useI18n()
+  const identity = taskIdentityLabel(cli, agentName)
   const source =
-    handoff && t('handoff.from', { cli: cliNames[handoff.source_cli_id] })
+    handoff &&
+    t('handoff.from', {
+      cli: taskIdentityLabel(handoff.source_cli_id, handoff.source_agent_name),
+    })
   return (
     <div
       className={cn(
@@ -163,7 +169,7 @@ export function TaskListRow({
             )}
             <CliLogo cli={cli} size="sm" />
           </span>
-          <span className="sr-only">{cliNames[cli]}: </span>
+          <span className="sr-only">{identity}: </span>
           <span
             className="relative line-clamp-2 min-w-0 flex-1 font-medium wrap-anywhere select-text"
             title={title}
@@ -186,6 +192,11 @@ export function TaskListRow({
           >
             {taskStateName(state)}
           </StatusDot>
+          {agentName && (
+            <span className="max-w-28 shrink-0 truncate font-medium text-foreground">
+              {agentName}
+            </span>
+          )}
           {metadata && <span className="shrink-0">{metadata}</span>}
           <span
             className="relative inline-flex min-w-0 items-center gap-1"

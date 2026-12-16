@@ -634,7 +634,8 @@ printf 'environment-ok\n'
             codex_sandbox: Default::default(),
         };
         let request = StartTaskRequest {
-            cli_id: id,
+            cli_id: Some(id),
+            agent_id: None,
             cwd: dir.path().to_string_lossy().into_owned(),
             worktree: None,
             prompt: "fixture".into(),
@@ -939,7 +940,8 @@ async fn launches_cli_and_its_runtime_with_the_same_search_environment() {
         codex_sandbox: Default::default(),
     };
     let request = StartTaskRequest {
-        cli_id: CliId::Codex,
+        cli_id: Some(CliId::Codex),
+        agent_id: None,
         cwd: dir.path().to_string_lossy().into_owned(),
         worktree: None,
         prompt: "fixture".into(),

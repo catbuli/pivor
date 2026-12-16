@@ -221,7 +221,8 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
         assert_eq!(cli.resolved_path, scanned.executable);
         let started = client
             .start(&StartTaskRequest {
-                cli_id: CliId::Codex,
+                cli_id: Some(CliId::Codex),
+                agent_id: None,
                 cwd: workspace.to_string_lossy().into_owned(),
                 worktree: None,
                 prompt: "fixture".into(),
@@ -343,7 +344,8 @@ printf '%s\n' '{"type":"thread.started","thread_id":"discovery-fixture"}' '{"typ
         discovered.resolved_path
     );
     let request = StartTaskRequest {
-        cli_id: CliId::Codex,
+        cli_id: Some(CliId::Codex),
+        agent_id: None,
         cwd: workspace.to_string_lossy().into_owned(),
         worktree: None,
         prompt: "fixture".into(),

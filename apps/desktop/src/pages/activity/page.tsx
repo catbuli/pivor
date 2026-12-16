@@ -11,6 +11,7 @@ import {
 import { Activity, ArrowLeft, Search, Terminal, Monitor } from 'lucide-react'
 import { api } from '@/api'
 import type {
+  AgentConfig,
   CliAccountAuth,
   CliId,
   SessionSummary,
@@ -36,7 +37,12 @@ import type { DashboardAlert } from '@/lib/dashboard-alerts'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { cn } from '@/lib/utils'
 
-const emptyFilters: Filters = { cli_id: null, cwd: null, query: null }
+const emptyFilters: Filters = {
+  cli_id: null,
+  agent_id: undefined,
+  cwd: null,
+  query: null,
+}
 const firstPage = [null]
 const groupHeadingClass =
   'sticky top-0 z-10 bg-background px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground'
@@ -72,6 +78,7 @@ function DelegationPath() {
 export function ActivityPage({
   ref,
   tasks,
+  agents,
   taskError,
   retryTasks,
   refreshKey,
@@ -88,6 +95,7 @@ export function ActivityPage({
 }: {
   ref?: Ref<ActivityPageHandle>
   tasks: TaskRecord[] | null
+  agents: AgentConfig[]
   taskError: string
   retryTasks: () => void
   refreshKey: number
@@ -187,6 +195,29 @@ export function ActivityPage({
     )
   }, [activeTurns])
   const activeDetails = useTaskQuery(loadActiveSessions, refreshKey, 'manual')
+  const [historicalAgentNames, setHistoricalAgentNames] = useState(
+    () => new Map<string, string>(),
+  )
+  useEffect(() => {
+    const records = [
+      ...(tasks ?? []),
+      ...(history?.sessions ?? []),
+      ...(activeDetails.value ?? []).map(({ session }) => session),
+      ...(navigationSession ? [navigationSession] : []),
+    ]
+    setHistoricalAgentNames((previous) => {
+      const next = new Map(previous)
+      for (const { agent_id, agent_name } of records) {
+        if (agent_id && agent_name && !next.has(agent_id))
+          next.set(agent_id, agent_name)
+      }
+      return next.size === previous.size ? previous : next
+    })
+  }, [tasks, history, activeDetails.value, navigationSession])
+  const agentOptions = new Map(agents.map(({ id, name }) => [id, name]))
+  for (const [id, name] of historicalAgentNames) {
+    if (!agentOptions.has(id)) agentOptions.set(id, name)
+  }
   const { activeRows, historyRows, hasFilters, summaryFor } = sessionRows(
     tasks ?? [],
     history?.sessions ?? [],
@@ -323,6 +354,7 @@ export function ActivityPage({
       <li key={id}>
         <TaskListRow
           cli={row.cli_id}
+          agentName={row.agent_name}
           handoff={row.handoff}
           title={'prompt' in row ? (session?.title ?? row.prompt) : row.title}
           state={row.state}
@@ -357,6 +389,7 @@ export function ActivityPage({
   const filterControls = (
     <TaskActivityFilters
       searchRef={search}
+      agentOptions={agentOptions}
       filters={filters}
       query={query}
       setQuery={setQuery}

@@ -211,6 +211,8 @@ printf '%s\n' '{"type":"turn.completed"}'
         let text = message["content"]["text"].as_str().unwrap();
         for expected in [
             "cli_list",
+            "agent_list",
+            "agent_id",
             "task_start",
             "task_handoff",
             "read_only",
@@ -241,7 +243,7 @@ printf '%s\n' '{"type":"turn.completed"}'
     })).unwrap();
     for cli_id in [CliId::Zcode, CliId::Deepseek, CliId::Hermes] {
         let unsupported = StartTaskRequest {
-            cli_id,
+            cli_id: Some(cli_id),
             ..task_request.clone()
         };
         assert_eq!(

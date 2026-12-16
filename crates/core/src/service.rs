@@ -1,4 +1,4 @@
-use crate::{CliId, TaskFailureCategory, TaskRecord, TaskState};
+use crate::{AgentId, CliId, TaskFailureCategory, TaskRecord, TaskState};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -81,6 +81,12 @@ pub struct TaskActivitySummary {
     pub session_id: String,
     pub cli_id: CliId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_id: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
     #[serde(default)]
     pub is_resume: bool,
@@ -106,6 +112,8 @@ impl From<&TaskRecord> for TaskActivitySummary {
             id: task.id.clone(),
             session_id: task.session_id.clone(),
             cli_id: task.cli_id,
+            agent_id: task.agent_id.clone(),
+            agent_name: task.agent_name.clone(),
             caller: task.caller.clone(),
             is_resume: task.parent_task_id.is_some(),
             state: task.state,
@@ -238,6 +246,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(activity.failure_category, None);
+        assert_eq!(activity.agent_id, None);
+        assert_eq!(activity.agent_name, None);
         assert!(!activity.stop_unconfirmed);
     }
 }

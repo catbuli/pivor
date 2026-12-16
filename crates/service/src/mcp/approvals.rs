@@ -175,7 +175,8 @@ impl PivorMcp {
         };
         let message = format!(
             "Pivor · {} · {}\n{}\n{}\n{}\n\nApprove once only / 仅本次有效\n{}",
-            task.cli_id.display_name(),
+            task.cli_id
+                .display_name_with_agent(task.agent_name.as_deref()),
             task.id,
             task.execution_cwd.as_deref().unwrap_or(&task.cwd),
             kind,

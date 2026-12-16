@@ -19,7 +19,7 @@ async fn zcode_retains_tools_and_observed_settings_while_streaming_answer_text()
         .unwrap()
         .unwrap();
     let mut request = harness.request("zcode-streaming");
-    request.cli_id = CliId::Zcode;
+    request.cli_id = Some(CliId::Zcode);
     let started = harness.client.start(&request).await.unwrap();
     let streaming = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(event) = events.recv().await {
@@ -362,7 +362,7 @@ async fn cli_warnings_do_not_fail_tasks_but_damaged_output_cannot_report_success
     for id in CliId::ALL {
         for prompt in ["runtime-warning", "oversized-protocol", "invalid-utf8"] {
             let mut request = harness.request(prompt);
-            request.cli_id = id;
+            request.cli_id = Some(id);
             let task = harness.client.start(&request).await.unwrap();
             let result = harness.finished(&task.id).await;
             if prompt == "runtime-warning" {
@@ -416,7 +416,7 @@ async fn timeout_invalid_protocol_and_nonzero_are_not_success() {
     }
     for id in [CliId::Antigravity, CliId::Zcode, CliId::Deepseek] {
         let mut request = harness.request("reported-failure");
-        request.cli_id = id;
+        request.cli_id = Some(id);
         let task = harness.client.start(&request).await.unwrap();
         assert_eq!(harness.finished(&task.id).await.state, TaskState::Failed);
     }

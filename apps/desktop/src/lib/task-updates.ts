@@ -7,6 +7,16 @@ type Observer = (event?: TaskStreamEvent) => void
 const observers = new Set<Observer>()
 let connected = false
 
+export function observeTaskEvents(observer: (event: TaskStreamEvent) => void) {
+  const onUpdate: Observer = (event) => {
+    if (event) observer(event)
+  }
+  observers.add(onUpdate)
+  return () => {
+    observers.delete(onUpdate)
+  }
+}
+
 function taskPollInterval() {
   return connected ? 20_000 : 4_000
 }

@@ -1,9 +1,11 @@
+mod agents;
 mod clis;
 mod connections;
 mod service;
 mod sessions;
 mod tasks;
 
+pub use agents::*;
 pub use clis::*;
 pub use connections::*;
 pub use service::*;
@@ -14,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub const SERVICE_COMPAT_VERSION: u32 = 4;
+pub const SERVICE_COMPAT_VERSION: u32 = 5;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 200;
@@ -39,7 +41,11 @@ impl ApiError {
 pub fn typescript_bindings() -> String {
     [
         CliId::decl(),
+        AgentId::decl(),
         PermissionMode::decl(),
+        AgentConfig::decl(),
+        AgentStatus::decl(),
+        AgentFallbackReason::decl(),
         PermissionSource::decl(),
         CodexSandboxSummary::decl(),
         PermissionContext::decl(),

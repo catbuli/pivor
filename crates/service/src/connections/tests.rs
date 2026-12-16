@@ -561,9 +561,18 @@ fn installs_and_verifies_hermes_config_and_skill() {
     assert_eq!(frontmatter["name"], "pivor");
     let description = frontmatter["description"].as_str().unwrap();
     assert!(description.contains("Pivor MCP"));
+    assert!(description.contains("Agent"));
     assert!(description.chars().count() <= 60);
     assert!(!template.contains("{{SKILL_VERSION}}"));
-    for tool in ["task_start", "task_resume", "wait_command", "task_result"] {
+    for tool in [
+        "agent_list",
+        "agent_id",
+        "task_start",
+        "task_resume",
+        "task_handoff",
+        "wait_command",
+        "task_result",
+    ] {
         assert!(body.contains(tool));
     }
     let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);

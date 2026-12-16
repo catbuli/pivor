@@ -35,7 +35,9 @@ impl From<ApiError> for HttpError {
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let status = match self.0.code.as_str() {
-            "task_not_found" | "session_not_found" | "worktree_not_found" => StatusCode::NOT_FOUND,
+            "task_not_found" | "session_not_found" | "worktree_not_found" | "agent_not_found" => {
+                StatusCode::NOT_FOUND
+            }
             "workspace_denied" | "permission_escalation_denied" | "worktree_not_owner" => {
                 StatusCode::FORBIDDEN
             }
@@ -47,6 +49,7 @@ impl IntoResponse for HttpError {
             | "worktree_changed"
             | "mcp_conflict"
             | "session_busy"
+            | "agent_disabled"
             | "cli_login_busy"
             | "session_advanced"
             | "instance_mismatch"
@@ -103,6 +106,7 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/history/preview", post(preview_history_cleanup))
         .route("/api/v1/history/cleanup", post(cleanup_history))
         .route("/api/v1/clis", get(clis_list))
+        .route("/api/v1/agents", get(agents_list))
         .route("/api/v1/clis/executables", post(discover_executables))
         .route("/api/v1/clis/models", post(discover_cli_models))
         .route("/api/v1/clis/login", post(cli_login))
@@ -313,6 +317,10 @@ async fn cleanup_history(
 }
 async fn clis_list(State(state): State<AppState>) -> ApiResult<Vec<CliStatus>> {
     Ok(Json(state.manager.clis().await?))
+}
+
+async fn agents_list(State(state): State<AppState>) -> ApiResult<Vec<AgentStatus>> {
+    Ok(Json(state.manager.agents().await?))
 }
 async fn cli_login(
     State(state): State<AppState>,

@@ -114,7 +114,22 @@ printf '%s\n' '{"type":"turn.completed"}'
             cli.permission = PermissionMode::AllowEdits;
         }
     }
+    settings.agents.push(
+        serde_json::from_value(json!({
+            "id":"agt_check", "name":"Reviewer", "cli_id":"codex", "enabled":true,
+            "permission":"read_only", "instructions":"Only inspect"
+        }))
+        .unwrap(),
+    );
     client.save_settings(&settings).await.unwrap();
+
+    let listed = cli(&root).arg("agents").output().await.unwrap();
+    assert!(listed.status.success());
+    let agents: Vec<pivor_core::AgentStatus> = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].agent_id.0, "agt_check");
+    assert!(agents[0].has_instructions);
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains("Only inspect"));
 
     let protocol = cli(&root).arg("mcp-check").output().await.unwrap();
     assert!(
@@ -177,6 +192,46 @@ printf '%s\n' '{"type":"turn.completed"}'
     }
     assert_eq!(git(&workspace, &["worktree", "list"]).lines().count(), 1);
     assert!(client.connection_history().await.unwrap().is_empty());
+    let dispatch = async |command: &str, request: serde_json::Value| {
+        let file = root.join("request.json");
+        fs::write(&file, serde_json::to_vec(&request).unwrap()).unwrap();
+        let output = cli(&root).arg(command).arg(file).output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: pivor_core::TaskRecord = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt.agent_id.as_ref(), Some(&agents[0].agent_id));
+        let task = client
+            .wait(&pivor_core::WaitTaskRequest {
+                task_id: receipt.id,
+                timeout_secs: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(task.state, TaskState::Succeeded);
+        task
+    };
+    let source = dispatch(
+        "start",
+        json!({"agent_id":"agt_check","cwd":workspace,"prompt":"Review"}),
+    )
+    .await;
+    let target = dispatch(
+        "handoff",
+        json!({"agent_id":"agt_check","source_task_id":source.id,"prompt":"Check"}),
+    )
+    .await;
+    assert_eq!(target.handoff.unwrap().source_agent_id, source.agent_id);
+    let output = cli(&root)
+        .args(["sessions", "--agent", "agt_check", "--cli", "codex"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    let sessions: pivor_core::SessionList = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(sessions.sessions.len(), 2);
     client.shutdown().await.unwrap();
     assert!(
         timeout(Duration::from_secs(5), server.wait())

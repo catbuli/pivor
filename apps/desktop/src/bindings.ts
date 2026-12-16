@@ -1,9 +1,42 @@
 export type CliId =
   'codex' | 'antigravity' | 'zcode' | 'deepseek' | 'hermes' | 'claude'
 
+export type AgentId = string
+
 export type PermissionMode = 'read_only' | 'allow_edits'
 
-export type PermissionSource = 'request' | 'settings' | 'handoff_default'
+export type AgentConfig = {
+  id: AgentId
+  name: string
+  description: string | null
+  cli_id: CliId
+  enabled: boolean
+  model: string | null
+  reasoning_effort: string | null
+  permission: PermissionMode | null
+  worktree: boolean | null
+  instructions: string | null
+}
+
+export type AgentStatus = {
+  agent_id: AgentId
+  name: string
+  description: string | null
+  cli_id: CliId
+  available: boolean
+  unavailable_reason: string | null
+  model: string | null
+  reasoning_effort: string | null
+  permission: PermissionMode
+  permission_limit: PermissionMode
+  worktree: boolean | null
+  has_instructions: boolean
+}
+
+export type AgentFallbackReason = 'disabled' | 'deleted' | 'cli_changed'
+
+export type PermissionSource =
+  'request' | 'agent' | 'settings' | 'handoff_default' | 'resume_fallback'
 
 export type CodexSandboxSummary = {
   network_access: boolean
@@ -13,6 +46,7 @@ export type CodexSandboxSummary = {
 export type PermissionContext = {
   configured: PermissionMode
   requested: PermissionMode | null
+  agent_permission?: PermissionMode
   source: PermissionSource
   settings_revision: number
   native_mode: string | null
@@ -39,6 +73,7 @@ export type CliConfig = {
 export type Settings = {
   revision: number
   clis: Array<CliConfig>
+  agents: Array<AgentConfig>
   max_concurrent_tasks: number
   task_inactivity_timeout_secs: number | null
   task_inactivity_warning_secs: number | null
@@ -292,7 +327,8 @@ export type CleanupWorktreeRequest = {
 }
 
 export type StartTaskRequest = {
-  cli_id: CliId
+  cli_id?: CliId
+  agent_id?: AgentId
   cwd: string
   worktree?: boolean | null
   prompt: string
@@ -310,7 +346,8 @@ export type HandoffWorkspace = 'source' | 'original'
 
 export type HandoffTaskRequest = {
   source_task_id: string
-  cli_id: CliId
+  cli_id?: CliId
+  agent_id?: AgentId
   prompt: string
   workspace?: HandoffWorkspace
   include_prompt?: boolean
@@ -330,6 +367,8 @@ export type TaskHandoff = {
   source_task_id: string
   source_session_id: string
   source_cli_id: CliId
+  source_agent_id?: AgentId
+  source_agent_name?: string
   workspace: HandoffWorkspace
   include_prompt: boolean
   include_output: boolean
@@ -436,6 +475,9 @@ export type TaskRecord = {
   permission_context?: PermissionContext
   execution_cwd?: string
   cli_id: CliId
+  agent_id?: AgentId
+  agent_name?: string
+  agent_fallback_reason?: AgentFallbackReason
   caller?: string | null
   cwd: string
   worktree_path?: string | null
@@ -473,6 +515,7 @@ export type TaskRecord = {
 export type ListSessionsRequest = {
   cwd: string | null
   cli_id: CliId | null
+  agent_id?: AgentId
   query: string | null
   cursor: string | null
   limit: number | null
@@ -489,6 +532,8 @@ export type SessionSummary = {
   handoff?: TaskHandoff
   title: string
   cli_id: CliId
+  agent_id?: AgentId
+  agent_name?: string
   cwd: string
   created_at: string
   updated_at: string
@@ -506,6 +551,9 @@ export type SessionList = {
 export type SessionTaskSummary = {
   id: string
   parent_task_id: string | null
+  agent_id?: AgentId
+  agent_name?: string
+  agent_fallback_reason?: AgentFallbackReason
   permission?: PermissionMode
   prompt_preview: string
   output_preview: string
@@ -595,6 +643,8 @@ export type TaskActivitySummary = {
   id: string
   session_id: string
   cli_id: CliId
+  agent_id?: AgentId
+  agent_name?: string
   caller?: string | null
   is_resume: boolean
   state: TaskState

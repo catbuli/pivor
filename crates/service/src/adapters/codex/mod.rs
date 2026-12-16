@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use toml_edit::{DocumentMut, Item, Table, value};
 
-const SKILL_VERSION: &str = "5";
+const SKILL_VERSION: &str = "6";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
 pub async fn check_output_schema(

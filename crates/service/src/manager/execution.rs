@@ -64,6 +64,7 @@ struct OutputReaders([tokio::task::JoinHandle<()>; 2]);
 
 pub(super) struct ExecutionRequest {
     pub task: StartTaskRequest,
+    pub instructions: Option<String>,
     pub warning_secs: Option<u32>,
     pub responses: tokio::sync::mpsc::Receiver<super::approvals::Decision>,
     pub source_context: Option<serde_json::Value>,
@@ -316,6 +317,7 @@ impl TaskManager {
         };
         let ExecutionRequest {
             task: mut request,
+            instructions,
             warning_secs,
             mut responses,
             mut source_context,
@@ -343,7 +345,11 @@ impl TaskManager {
                 "A path in files changed while the task was queued",
             ));
         }
-        inputs::attach_references(&mut request, source_context.as_ref())?;
+        inputs::attach_references(
+            &mut request,
+            instructions.as_deref(),
+            source_context.as_ref(),
+        )?;
         let clis::PreparedCommand {
             mut command,
             temporary_file,
@@ -513,7 +519,7 @@ impl TaskManager {
                             stderr_summary.push_str(&text);
                             stderr_summary.push('\n');
                         }
-                        let kind = if channel.is_some() {"interactive".into()} else if stderr { "stderr".into() } else { parsed.ingest(request.cli_id, &line) };
+                        let kind = if channel.is_some() {"interactive".into()} else if stderr { "stderr".into() } else { parsed.ingest(config.id, &line) };
                         if !rollout_started && (parsed.resolved_model.is_none() || parsed.resolved_reasoning_effort.is_none())
                             && let (Some(lookup), Some(thread)) = (
                                 &rollout_lookup,
@@ -531,7 +537,7 @@ impl TaskManager {
                         record.output_truncated |= truncated || parsed.truncated || parsed.answer.len() > bounded_len;
                         let occurred_at = crate::now();
                         let steps = if stderr { Vec::new() } else { std::mem::take(&mut parsed.steps) };
-                        let event_sequence = if adapters::retains_event(request.cli_id, &kind, &steps) {
+                        let event_sequence = if adapters::retains_event(config.id, &kind, &steps) {
                             sequence = sequence.saturating_add(1);
                             let mut text = line;
                             cap(&mut text, MAX_EVENT_TEXT_BYTES);

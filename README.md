@@ -15,10 +15,11 @@ Pivor 不是又一个 AI 聊天窗口，而是一个纯本地运行的 Agent CLI
 
 ## 核心特性
 
-- **统一 MCP 入口**：支持 stdio 与 Streamable HTTP，提供 11 个工具和 3 个协作 Prompt 模板，支持精简返回模式与结构化 `output_schema` 校验。
-- **跨 Agent 交接**：将已完成回合交给另一个 CLI 在同一工作区或 Worktree 中独立复核与继续推进，默认只读并保留来源链路，按需附带指令、输出或变更清单。
+- **统一 MCP 入口**支持 stdio 与 Streamable HTTP、精简返回模式和结构化 `output_schema` 校验，提供 12 个工具和 3 个协作 Prompt 模板。
+- **具名 Agent 预设**可为已安装的 CLI 保存常用模型、推理强度、权限、Worktree 偏好和角色指令。在原客户端按名称或角色委派即可应用预设。
+- **跨 Agent 交接**可将已完成回合交给指定 Agent 或 CLI，在同一工作区或 Worktree 中独立复核或继续执行。交接默认只读，保留来源链路，按需附带指令、输出或变更清单。
 - **独立 Rust 后台**：关闭桌面窗口或断开客户端连接不中断运行中的任务；支持多任务并发、同目录写冲突保护、无响应提醒与自动终止、大输出分页读取及异常进程回收。
-- **原生会话续接与跨聊天检索**：基于各 CLI 原生会话 ID 续接上下文，换了主聊天也能按目录、Agent 和关键词找回历史会话继续推进。
+- **原生会话续接与跨聊天检索**基于各 CLI 原生会话 ID 续接上下文，换了主聊天也能按目录、CLI、具名 Agent 或关键词找回历史会话。
 - **Git Worktree 隔离与人工审批**：可为写任务自动或按需创建独立 Worktree 与 `pivor/*` 分支，在桌面端查看差异、复制合并命令与清理；支持按 CLI 开启写操作人工审批，在原会话或桌面端逐次确认。
 - **一键客户端接入**：自动扫描、备份并写入支持客户端的 MCP 配置与委派技能（`SKILL.md`），内置协议自检与连接诊断。
 - **轻量原生桌面端**：基于 Tauri 2 + React，贴近 macOS 系统设置风格，支持中英双语、深浅色主题、系统托盘状态、任务通知与版本更新检查。
@@ -114,9 +115,10 @@ pivor connect --client codex      # 为指定客户端安装（codex / antigravi
 
 ### 3. 在原客户端中直接委派任务
 
-执行端默认以只读权限运行；需要修改代码时，在 Pivor 的 **「本机 CLI」** 中为对应 CLI 开启 **「允许修改」** 即可。
+支持只读的执行端默认以只读权限运行。需要写入时，在 Pivor 的 **「本机 CLI」** 中为对应 CLI 开启 **「允许修改」**。交接及其每轮续接仍默认只读，写入回合经用户授权后须显式传入 `permission: allow_edits`。
 
 - `用 Codex 只读审查当前目录的改动，列出潜在边界问题`
+- `让设计 Agent 看一下这个设置页，按优先级列出可用性问题`
 - `派发一个独立任务给 Antigravity，排查 src/ 中的这个报错并在独立 worktree 中修复`
 - `找回刚才那个 Codex 会话，继续补充单元测试`
 - `让 Claude Code 在刚才 Codex 的 Worktree 里只读复核改动，别转发 Codex 的回答`
@@ -129,17 +131,22 @@ pivor connect --client codex      # 为指定客户端安装（codex / antigravi
 
 | 工具 | 用途 |
 | --- | --- |
-| `cli_list` | 列出已启用的 Agent、可用状态与能力声明 |
-| `cli_models` | 查询指定 Agent 支持的模型与推理强度目录 |
-| `session_list` | 按工作目录、Agent、关键词分页检索会话 |
-| `session_get` | 查看会话详情、最新任务 ID 与回合摘要 |
-| `task_start` | 派发新任务，支持只读降权、模型/强度覆盖、文件引用、Worktree、输出 Schema 与幂等键 |
-| `task_resume` | 基于最新已结束的原生回合续接，可按 CLI 能力指定文件和输出 Schema |
-| `task_handoff` | 把最新已结束的任务交给指定 CLI，另开会话并记录来源 |
+| `cli_list` | 列出本机 CLI 的启用状态、可用性与能力 |
+| `cli_models` | 查询指定 CLI 支持的模型与推理强度 |
+| `agent_list` | 只读列出已启用的具名 Agent、预设和可用状态，空配置返回 `[]` |
+| `session_list` | 按工作目录、CLI、可选的 `agent_id` 和关键词分页检索会话 |
+| `session_get` | 查看会话详情、最新任务 ID、回合摘要与 Agent 身份 |
+| `task_start` | 选择 `agent_id` 或 `cli_id` 派发新任务，支持权限、模型、文件引用、Worktree、输出 Schema 与幂等键 |
+| `task_resume` | 用最新已结束的 `task_id` 续接原生会话，可显式覆盖本轮模型和推理强度，并按 CLI 能力指定文件和输出 Schema |
+| `task_handoff` | 选择 `agent_id` 或 `cli_id` 接收最新已结束的任务，另开会话并记录来源，默认只读 |
 | `task_status` | 查询任务状态、排队位置与增量执行步骤 |
 | `task_wait` | 有界等待任务进展（支持 MCP 进度通知、人工审批表单与后台 `wait_command`） |
 | `task_result` | 分页读取任务输出，查看退出信息、原始错误和可识别的失败类别 |
 | `task_cancel` | 取消排队或运行中的受管任务 |
+
+点名 Agent 时，从 `agent_list` 选取可用的 `agent_id`。未要求覆盖时省略 `model` 和 `reasoning_effort`，直接使用预设。列表以 `has_instructions` 表示是否配置角色指令。指定 Agent 不可用时报告 `unavailable_reason`。明确指定 CLI 时，通过 `cli_list` 选取 `cli_id`。派发和交接均只传一个目标 ID。
+
+续接仅用 `task_id` 选择目标。原 Agent 停用、删除或改绑其他 CLI 时，按原 CLI 当前配置续接原生会话。若上一轮只读且本轮省略权限，则保持只读。`session_get` 和所有 `task_*` 返回（含精简模式）包含实际 `agent_id`、`agent_name` 及适用的 `agent_fallback_reason`。
 
 同时提供 `code-review`、`second-opinion`、`bug-triage` 三个原生 MCP Prompt 模板。
 
@@ -179,7 +186,7 @@ pnpm run dev
 
 桌面端的仪表盘、任务记录、本机 CLI 和全局设置各有一个 [页面目录](apps/desktop/src/pages)，页面专用组件与入口放在一起。通用控件放在 [ui/components](apps/desktop/src/ui/components)，按槽位组织的样式和外观预设放在 [ui/presenters](apps/desktop/src/ui/presenters)，跨页面的应用内组件放在 [components](apps/desktop/src/components)。[导航类型](apps/desktop/src/navigation.ts) 描述当前页面、CLI 标识或设置页签，侧栏和原生通知共用窗口的导航状态。
 
-本机 HTTP API 的兼容版本为 `4`。`GET /api/v1/clis` 列出执行入口及能力。`/api/v1/clis/login`、`/api/v1/clis/account` 和 `/api/v1/clis/logout` 接受 POST 请求，仅供 `ZCode.app` 内置入口管理账号。请求不支持该能力的 CLI 会返回 `unsupported_capability`。任务预检使用 `cli_unavailable` 和 `cli_startup_failed` 报告入口不可用或启动失败。账号处理实现见 [manager/login.rs](crates/service/src/manager/login.rs)。
+具名 Agent 功能的本机 HTTP API 兼容版本为 `5`。版本 `4` 仅保留状态查询及经确认的切换和停服能力。`GET /api/v1/clis` 列出执行入口及能力。`/api/v1/clis/login`、`/api/v1/clis/account` 和 `/api/v1/clis/logout` 接受 POST 请求，仅供 `ZCode.app` 内置入口管理账号。请求不支持该能力的 CLI 会返回 `unsupported_capability`。任务预检使用 `cli_unavailable` 和 `cli_startup_failed` 报告入口不可用或启动失败。账号处理实现见 [manager/login.rs](crates/service/src/manager/login.rs)。
 
 ### 本地打包与安装（macOS）
 

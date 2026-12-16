@@ -92,9 +92,17 @@ async fn mock_check(cwd: Option<String>, replies: ToolReplies, timeout: Duration
 #[tokio::test]
 async fn mcp_check_rejects_cli_list_errors_without_dispatching() {
     let deadline = Duration::from_secs(2);
-    mock_check(None, [("cli_list", Some(cli_list()))].into(), deadline)
-        .await
-        .unwrap();
+    mock_check(
+        None,
+        [
+            ("cli_list", Some(cli_list())),
+            ("agent_list", Some(CallToolResult::structured(json!([])))),
+        ]
+        .into(),
+        deadline,
+    )
+    .await
+    .unwrap();
     let error = mock_check(
         None,
         [(
@@ -110,6 +118,51 @@ async fn mcp_check_rejects_cli_list_errors_without_dispatching() {
         error.to_string().contains("cli_list returned a tool error"),
         "{error:#}"
     );
+}
+
+#[tokio::test]
+async fn mcp_check_rejects_invalid_agent_lists() {
+    let agent = json!({
+        "agent_id":"agt_a", "name":"Review", "cli_id":"codex", "available":true,
+        "permission":"read_only", "permission_limit":"allow_edits", "has_instructions":false
+    });
+    let mut unknown = agent.clone();
+    unknown["cli_id"] = json!("unknown");
+    let mut blank = agent.clone();
+    blank["agent_id"] = json!(" ");
+    for list in [
+        json!([agent, agent]),
+        json!([unknown]),
+        json!([blank]),
+        json!({}),
+    ] {
+        let error = mock_check(
+            None,
+            [
+                ("cli_list", Some(cli_list())),
+                ("agent_list", Some(CallToolResult::structured(list))),
+            ]
+            .into(),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("agent_list"));
+    }
+    mock_check(
+        None,
+        [
+            ("cli_list", Some(cli_list())),
+            (
+                "agent_list",
+                Some(CallToolResult::structured(json!([agent]))),
+            ),
+        ]
+        .into(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -133,6 +186,7 @@ async fn mcp_check_rejects_wait_errors_and_missing_state_and_times_out() {
             Some(cwd.clone()),
             [
                 ("cli_list", Some(cli_list())),
+                ("agent_list", Some(CallToolResult::structured(json!([])))),
                 (
                     "task_start",
                     Some(CallToolResult::structured(
@@ -181,6 +235,7 @@ async fn mcp_check_validates_all_pages_and_requires_complete_output() {
             Some(cwd.clone()),
             [
                 ("cli_list", Some(cli_list())),
+                ("agent_list", Some(CallToolResult::structured(json!([])))),
                 (
                     "task_start",
                     Some(CallToolResult::structured(

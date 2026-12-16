@@ -1,13 +1,15 @@
 use crate::{
     connections::Connections,
     executables::ExecutableEnvironment,
-    mcp::{MCP_TOOL_NAMES, tools_match_contract},
+    mcp::{MCP_TOOL_NAMES, agent_list_matches_contract, tools_match_contract},
     storage::Store,
 };
 use pivor_core::*;
 use rmcp::{ServiceExt, model::CallToolRequestParams};
 use serde_json::Value;
 use std::{process::Stdio, sync::Arc, time::Duration};
+
+pub(crate) const PROTOCOL_EVIDENCE: &str = "protocol-v5";
 
 pub async fn enrich(store: &Store, clients: &mut [McpClientStatus]) -> Result<(), ApiError> {
     for client in clients {
@@ -79,7 +81,7 @@ pub async fn check(
     .map_err(crate::internal)??;
     store
         .save_mcp_evidence(
-            "protocol",
+            PROTOCOL_EVIDENCE,
             Some(client.id),
             client.config_key.as_deref().unwrap(),
             &checked,
@@ -98,7 +100,7 @@ async fn protocol_check(server: Value) -> McpProtocolCheck {
         passed: result.is_ok(),
         detail: result.err().unwrap_or_else(|| {
             format!(
-                "Initialization, discovery of {} tools, and the cli_list query passed",
+                "Initialization, discovery of {} tools, cli_list and agent_list passed",
                 MCP_TOOL_NAMES.len()
             )
         }),
@@ -140,19 +142,8 @@ async fn probe(server: &Value, timeout: Duration) -> Result<(), String> {
                 .call_tool(CallToolRequestParams::new("cli_list"))
                 .await
                 .map_err(|error| format!("cli_list query failed: {error}"))?;
-            let clis = queried
-                .structured_content
-                .clone()
-                .and_then(|value| serde_json::from_value::<Vec<CliStatus>>(value).ok());
-            let clis = clis.or_else(|| {
-                queried.content.iter().find_map(|content| {
-                    content
-                        .as_text()
-                        .and_then(|text| serde_json::from_str::<Vec<CliStatus>>(&text.text).ok())
-                })
-            });
-            if queried.is_error == Some(true)
-                || clis.as_ref().is_none_or(|clis| {
+            let clis = tool_json(queried).and_then(|value| serde_json::from_value::<Vec<CliStatus>>(value).ok());
+            if clis.as_ref().is_none_or(|clis| {
                     clis.len() != CliId::ALL.len()
                         || CliId::ALL.iter().any(|id| {
                             clis.iter().filter(|cli| cli.config.id == *id).count() != 1
@@ -160,6 +151,13 @@ async fn probe(server: &Value, timeout: Duration) -> Result<(), String> {
                 })
             {
                 return Err("cli_list did not return a valid list of CLIs".into());
+            }
+            let agents = service
+                .call_tool(CallToolRequestParams::new("agent_list"))
+                .await
+                .map_err(|error| format!("agent_list query failed: {error}"))?;
+            if !tool_json(agents).is_some_and(agent_list_matches_contract) {
+                return Err("agent_list did not return valid agents with unique IDs and supported CLIs".into());
             }
             Ok(())
         }
@@ -172,6 +170,19 @@ async fn probe(server: &Value, timeout: Duration) -> Result<(), String> {
     let _ = child.kill().await;
     let _ = child.wait().await;
     checked
+}
+
+fn tool_json(response: rmcp::model::CallToolResult) -> Option<Value> {
+    if response.is_error == Some(true) {
+        return None;
+    }
+    response.structured_content.or_else(|| {
+        response.content.iter().find_map(|content| {
+            content
+                .as_text()
+                .and_then(|text| serde_json::from_str(&text.text).ok())
+        })
+    })
 }
 
 #[cfg(test)]

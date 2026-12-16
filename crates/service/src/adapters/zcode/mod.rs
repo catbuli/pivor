@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-const SKILL_VERSION: &str = "5";
+const SKILL_VERSION: &str = "6";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 const PERSONAL_CONFIG: &str = "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE";
 

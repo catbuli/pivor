@@ -203,7 +203,7 @@ async fn handoff_rejects_unknown_gateway_outcomes_and_unsupported_read_only_mode
     let harness = Harness::new().await;
     let client = &harness.client;
     let mut source = harness.request("detached");
-    source.cli_id = CliId::Hermes;
+    source.cli_id = Some(CliId::Hermes);
     let detached = client.start(&source).await.unwrap();
     let detached = harness.finished(&detached.id).await;
     assert_eq!(detached.state, TaskState::Interrupted);
@@ -211,9 +211,9 @@ async fn handoff_rejects_unknown_gateway_outcomes_and_unsupported_read_only_mode
     let failed = start(&harness, "provider-rate-limit").await;
     assert_eq!(failed.state, TaskState::Failed);
     let mut request = review(&failed);
-    request.cli_id = CliId::Hermes;
+    request.cli_id = Some(CliId::Hermes);
     rejected(client, &request, "unsupported_permission").await;
-    request.cli_id = CliId::Claude;
+    request.cli_id = Some(CliId::Claude);
     let target = handoff(&harness, &request).await;
     assert_eq!(target.handoff.unwrap().source_task_id, failed.id);
     harness.close().await;
@@ -418,7 +418,7 @@ async fn shared_worktree_keeps_its_owner_and_cannot_be_cleaned_during_a_borrowed
     );
 
     let mut again = review(&borrowed);
-    again.cli_id = CliId::Codex;
+    again.cli_id = Some(CliId::Codex);
     again.prompt = "sleep".into();
     let active = client.handoff(&again).await.unwrap();
     wait_until_running(client, &active.id).await;
