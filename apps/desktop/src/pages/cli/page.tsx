@@ -2,7 +2,6 @@ import { useI18n } from '@/i18n'
 import { useState } from 'react'
 import { Collapsible } from 'radix-ui'
 import {
-  Info,
   SlidersHorizontal,
   Terminal,
   TriangleAlert,
@@ -24,6 +23,7 @@ import { ExecutablePicker } from '@/pages/cli/executable-picker'
 import { ZcodeAccount } from '@/pages/cli/zcode-account'
 import type { useCliLogin } from './use-cli-login'
 import { Section } from '@/components/shared/section'
+import { HelpTooltip } from '@/components/shared/help-tooltip'
 import { SurfaceCard } from '@/ui/components/surface-card'
 import { SettingRow } from '@/components/shared/setting-row'
 import { SegmentedControl } from '@/ui/components/segmented-control'
@@ -48,6 +48,7 @@ export function CliPage({
   onCliChange: (id: CliId, patch: Partial<CliConfig>) => void
 }) {
   const { t } = useI18n()
+  const supportsApproval = status?.capabilities.interactive_approval
   const [verifiedExecutable, setVerifiedExecutable] = useState<{
     executable: string
     resolvedPath: string
@@ -82,7 +83,11 @@ export function CliPage({
           : null
   return (
     <div className="space-y-6">
-      <Section title={t('cli.executionSettings')} icon={Terminal}>
+      <Section
+        title={t('cli.executionSettings')}
+        icon={Terminal}
+        hint={cli.id === 'deepseek' && t('cli.harnessProfiles')}
+      >
         <SurfaceCard padding="none">
           <ExecutablePicker
             cliId={cli.id}
@@ -115,13 +120,12 @@ export function CliPage({
           )}
           <SettingRow
             title={t('cli.permissions')}
-            description={t(
+            description={t('cli.permissionHint')}
+            hint={
               cli.id === 'hermes'
-                ? 'cli.hermesPermissionHint'
-                : cli.id === 'codex' && cli.permission === 'read_only'
-                  ? 'cli.codexReadOnly'
-                  : 'cli.permissionHint',
-            )}
+                ? t('cli.hermesPermissionHint')
+                : cli.id === 'codex' && t('cli.codexReadOnly')
+            }
             responsive
           >
             {(descriptionId) => (
@@ -145,24 +149,25 @@ export function CliPage({
           <SettingRow
             title={t('cli.approval')}
             htmlFor="interactive-approval"
-            description={
-              status?.capabilities.interactive_approval
-                ? [
-                    t('cli.approvalHint'),
-                    cli.id === 'antigravity' && t('cli.acpApproval'),
-                  ]
-                    .filter(Boolean)
-                    .join(' ')
-                : t('cli.noApproval')
+            description={t(
+              supportsApproval ? 'cli.approvalDescription' : 'cli.noApproval',
+            )}
+            hint={
+              supportsApproval &&
+              [
+                t('cli.approvalHint'),
+                cli.id === 'antigravity' && t('cli.acpApproval'),
+                cli.id === 'codex' && t('cli.codexApprovalHint'),
+              ]
+                .filter(Boolean)
+                .join(' ')
             }
           >
             {(descriptionId) => (
               <Switch
                 id="interactive-approval"
                 checked={cli.interactive_approval}
-                disabled={
-                  disabled || !status?.capabilities.interactive_approval
-                }
+                disabled={disabled || !supportsApproval}
                 aria-describedby={descriptionId}
                 onCheckedChange={(interactive_approval) =>
                   onCliChange(cli.id, { interactive_approval })
@@ -182,7 +187,8 @@ export function CliPage({
                 <SettingRow
                   title={t('cli.codexNetworkAccess')}
                   htmlFor="codex-network-access"
-                  description={t('cli.codexNetworkHint')}
+                  description={t('cli.codexNetworkDescription')}
+                  hint={t('cli.codexNetworkHint')}
                 >
                   {(descriptionId) => (
                     <Switch
@@ -204,14 +210,17 @@ export function CliPage({
                 </SettingRow>
                 <div className="inset-divider px-3.5 py-3">
                   <Field className="gap-2">
-                    <FieldLabel htmlFor="codex-writable-roots">
-                      {t('cli.codexWritableRoots')}
-                    </FieldLabel>
+                    <div className="inline-flex items-center gap-1.5">
+                      <FieldLabel htmlFor="codex-writable-roots">
+                        {t('cli.codexWritableRoots')}
+                      </FieldLabel>
+                      <HelpTooltip content={t('cli.codexWritableRootsHint')} />
+                    </div>
                     <p
                       id="codex-writable-roots-description"
                       className="text-xs text-muted-foreground"
                     >
-                      {t('cli.codexWritableRootsHint')}
+                      {t('cli.codexWritableRootsDescription')}
                     </p>
                     <Textarea
                       id="codex-writable-roots"
@@ -240,7 +249,7 @@ export function CliPage({
             </Collapsible.Root>
           )}
         </SurfaceCard>
-        {cli.id === 'hermes' ? (
+        {cli.id === 'hermes' && (
           <p className="mt-2 flex items-start gap-1.5 px-1 text-xs text-warning">
             <TriangleAlert
               className="mt-0.5 size-3.5 shrink-0"
@@ -248,16 +257,7 @@ export function CliPage({
             />
             {t('cli.hermesPermissions')}
           </p>
-        ) : cli.id === 'codex' || cli.id === 'deepseek' ? (
-          <p className="mt-2 flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
-            <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-            {t(
-              cli.id === 'codex'
-                ? 'cli.codexApprovalHint'
-                : 'cli.harnessProfiles',
-            )}
-          </p>
-        ) : null}
+        )}
       </Section>
       {cliAccountAuth(cli, status) === 'zcode_coding_plan' && api.native && (
         <Section

@@ -1,10 +1,12 @@
 import { useId, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { HelpTooltip } from './help-tooltip'
 
 export function SettingRow({
   title,
   htmlFor,
   description,
+  hint,
   children,
   className,
   responsive = false,
@@ -12,6 +14,7 @@ export function SettingRow({
   title: ReactNode
   htmlFor?: string
   description?: ReactNode
+  hint?: ReactNode
   children: ReactNode | ((descriptionId: string | undefined) => ReactNode)
   className?: string
   responsive?: boolean | 'wide'
@@ -31,13 +34,16 @@ export function SettingRow({
       )}
     >
       <div className="min-w-0 flex-1">
-        {htmlFor ? (
-          <label className="font-medium" htmlFor={htmlFor}>
-            {title}
-          </label>
-        ) : (
-          <span className="font-medium">{title}</span>
-        )}
+        <div className="flex max-w-full items-center gap-1.5">
+          {htmlFor ? (
+            <label className="font-medium" htmlFor={htmlFor}>
+              {title}
+            </label>
+          ) : (
+            <span className="font-medium">{title}</span>
+          )}
+          <HelpTooltip content={hint} />
+        </div>
         {description && (
           <div
             id={id}

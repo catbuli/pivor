@@ -4,10 +4,12 @@ import { Dialog } from 'radix-ui'
 import { useI18n } from '@/i18n'
 import { Button } from '@/ui/components/button'
 import { cn } from '@/lib/utils'
+import { HelpTooltip } from './help-tooltip'
 
 export function ContentDialog({
   title,
   description,
+  hint,
   actions,
   closeDisabled,
   className,
@@ -16,6 +18,7 @@ export function ContentDialog({
 }: ComponentProps<typeof Dialog.Content> & {
   title: string
   description?: ReactNode
+  hint?: ReactNode
   actions?: ReactNode
   closeDisabled?: boolean
 }) {
@@ -34,9 +37,12 @@ export function ContentDialog({
       >
         <div className="flex shrink-0 items-start justify-between gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-lg font-semibold">
-              {title}
-            </Dialog.Title>
+            <div className="inline-flex items-center gap-1.5">
+              <Dialog.Title className="text-lg font-semibold">
+                {title}
+              </Dialog.Title>
+              <HelpTooltip content={hint} />
+            </div>
             {description && (
               <Dialog.Description asChild>
                 <div className="mt-1 text-xs text-muted-foreground">

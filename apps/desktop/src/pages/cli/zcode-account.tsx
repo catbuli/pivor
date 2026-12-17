@@ -155,9 +155,10 @@ export function ZcodeAccount({
     <SurfaceCard padding="none">
       <SettingRow
         title={t('zcode.plan')}
+        hint={t('zcode.bundledAccountHint')}
         description={
           <div aria-live="polite">
-            <p>{t('zcode.bundledAccountHint')}</p>
+            <p>{t('zcode.bundledAccountDescription')}</p>
             {savedProvider && <div>{t(providers[savedProvider])}</div>}
             {waiting
               ? t('zcode.waitForAccount', { account })

@@ -149,6 +149,7 @@ export function ServiceSettings({
       <Section
         icon={Server}
         title={t('service.title')}
+        hint={online && managed && t('service.desktopManagedHint')}
         headingRef={title}
         actions={
           <StatusBadge

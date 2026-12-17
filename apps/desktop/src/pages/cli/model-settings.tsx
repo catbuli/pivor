@@ -69,14 +69,16 @@ const zcodeSelections = [
     field: 'model',
     id: 'model-zcode',
     title: 'models.override',
-    description: 'zcode.fixedModelHint',
+    description: 'zcode.fixedModelDescription',
+    hint: 'zcode.fixedModelHint',
     options: zcodePlanModels.models.map((id) => ({ id })),
   },
   {
     field: 'reasoning_effort',
     id: 'effort-zcode',
     title: 'models.effortOverride',
-    description: 'zcode.fixedEffortHint',
+    description: 'models.effortDescription',
+    hint: 'zcode.fixedEffortHint',
     options: zcodePlanModels.reasoningLevels.map((id) => ({ id })),
   },
 ] as const
@@ -138,27 +140,30 @@ export function ZcodeModelSettings({
 }: Pick<Props, 'cli' | 'disabled' | 'defaultLabel' | 'idPrefix' | 'onChange'>) {
   const { t } = useI18n()
 
-  return zcodeSelections.map(({ field, id, title, description, options }) => (
-    <SettingRow
-      key={field}
-      title={t(title)}
-      htmlFor={`${idPrefix}${id}`}
-      description={t(description)}
-      responsive
-    >
-      {(descriptionId) => (
-        <ModelSelect
-          id={`${idPrefix}${id}`}
-          disabled={disabled}
-          descriptionId={descriptionId}
-          defaultLabel={defaultLabel}
-          value={cli[field]}
-          options={options}
-          onChange={(value) => onChange({ [field]: value })}
-        />
-      )}
-    </SettingRow>
-  ))
+  return zcodeSelections.map(
+    ({ field, id, title, description, hint, options }) => (
+      <SettingRow
+        key={field}
+        title={t(title)}
+        htmlFor={`${idPrefix}${id}`}
+        description={t(description)}
+        hint={t(hint)}
+        responsive
+      >
+        {(descriptionId) => (
+          <ModelSelect
+            id={`${idPrefix}${id}`}
+            disabled={disabled}
+            descriptionId={descriptionId}
+            defaultLabel={defaultLabel}
+            value={cli[field]}
+            options={options}
+            onChange={(value) => onChange({ [field]: value })}
+          />
+        )}
+      </SettingRow>
+    ),
+  )
 }
 
 export function ModelSettings({
@@ -443,19 +448,25 @@ export function ModelSettings({
         title={t('models.override')}
         htmlFor={`${idPrefix}model-${cli.id}`}
         responsive
+        hint={
+          modelSupported &&
+          (catalogOnly
+            ? t('models.deepseekHint')
+            : cli.id === 'claude' &&
+              !catalog?.model_list_supported &&
+              t('models.claudeHint'))
+        }
         description={
           <div className="space-y-1">
             <p>
               {t(
                 !modelSupported
                   ? 'models.usesCli'
-                  : catalogOnly
-                    ? 'models.deepseekHint'
-                    : catalog?.model_list_supported
-                      ? 'models.catalogHint'
-                      : cli.id === 'claude'
-                        ? 'models.claudeHint'
-                        : 'models.manualHint',
+                  : catalogOnly || catalog?.model_list_supported
+                    ? 'models.catalogDescription'
+                    : cli.id === 'claude'
+                      ? 'models.claudeDescription'
+                      : 'models.manualDescription',
               )}
             </p>
             {catalog &&
@@ -583,6 +594,9 @@ export function ModelSettings({
         <SettingRow
           title={t('models.effortOverride')}
           htmlFor={`${idPrefix}effort-${cli.id}`}
+          hint={
+            reasoningSupported && catalogOnly && t('models.deepseekEffortHint')
+          }
           description={
             <div className="space-y-1">
               <p>
@@ -591,9 +605,7 @@ export function ModelSettings({
                     ? 'models.usesCli'
                     : effortState === 'unsupported'
                       ? 'models.effortUnsupported'
-                      : catalogOnly
-                        ? 'models.deepseekEffortHint'
-                        : 'models.effortHint',
+                      : 'models.effortDescription',
                 )}
               </p>
               {effortState === 'loading' && (

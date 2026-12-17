@@ -355,7 +355,11 @@ export function AgentsPage({
         )}
       </Section>
 
-      <Section title={t('contextSummary.sectionTitle')} icon={Bot}>
+      <Section
+        title={t('contextSummary.sectionTitle')}
+        icon={Bot}
+        hint={t('contextSummary.hint')}
+      >
         <SurfaceCard padding="none">
           <ul>
             <AgentRow

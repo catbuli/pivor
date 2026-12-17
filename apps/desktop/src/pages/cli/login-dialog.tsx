@@ -55,6 +55,7 @@ export function LoginDialog({
       <ContentDialog
         title={selection?.title ?? t('cliLogin.dialogTitle', { account })}
         description={selection?.description}
+        hint={!selection && status === 'pending' && t('cliLogin.timeoutHint')}
         closeDisabled={closeDisabled}
         className="max-w-sm"
         onCloseAutoFocus={onCloseAutoFocus}

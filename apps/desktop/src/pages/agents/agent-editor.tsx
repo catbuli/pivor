@@ -10,6 +10,7 @@ import type {
 } from '@/bindings'
 import { ContentDialog } from '@/components/shared/content-dialog'
 import { CopyButton } from '@/components/shared/copy-button'
+import { HelpTooltip } from '@/components/shared/help-tooltip'
 import { SettingRow } from '@/components/shared/setting-row'
 import { ModelSettings, ZcodeModelSettings } from '@/pages/cli/model-settings'
 import { Button } from '@/ui/components/button'
@@ -79,8 +80,7 @@ export function AgentEditor({
   const [error, setError] = useState('')
   const [effortPending, setEffortPending] = useState(false)
 
-  const boundCli =
-    clis.find((item) => item.id === draft.cli_id) ?? clis[0]
+  const boundCli = clis.find((item) => item.id === draft.cli_id) ?? clis[0]
   const boundStatus = cliStatuses.find(
     (item) => item.config.id === draft.cli_id,
   )
@@ -169,7 +169,9 @@ export function AgentEditor({
       }}
     >
       <ContentDialog
-        title={mode === 'create' ? t('agents.createTitle') : t('agents.editTitle')}
+        title={
+          mode === 'create' ? t('agents.createTitle') : t('agents.editTitle')
+        }
         description={t('agents.editorDescription')}
         className="h-auto max-h-[88vh] max-w-2xl"
       >
@@ -279,7 +281,8 @@ export function AgentEditor({
               <SettingRow
                 title={t('agents.enabled')}
                 htmlFor="agent-enabled"
-                description={t('agents.enabledHint')}
+                description={t('agents.enabledDescription')}
+                hint={t('agents.enabledHint')}
               >
                 {(descriptionId) => (
                   <Switch
@@ -357,22 +360,16 @@ export function AgentEditor({
                 title={t('cli.permissions')}
                 htmlFor="agent-permission"
                 description={
-                  <div className="space-y-1">
-                    <p>
-                      {t('agents.permissionInherit', {
+                  cliReadOnlyLimit
+                    ? t('agents.permissionLimitedByCli', {
                         cli: cliNames[draft.cli_id],
-                        permission: taskPermission(boundCli?.permission),
-                      })}
-                    </p>
-                    {cliReadOnlyLimit && (
-                      <p className="text-muted-foreground">
-                        {t('agents.permissionLimitedByCli', {
-                          cli: cliNames[draft.cli_id],
-                        })}
-                      </p>
-                    )}
-                  </div>
+                      })
+                    : t('cli.permissionHint')
                 }
+                hint={t('agents.permissionInherit', {
+                  cli: cliNames[draft.cli_id],
+                  permission: taskPermission(boundCli?.permission),
+                })}
                 responsive
               >
                 {(descriptionId) => (
@@ -410,7 +407,8 @@ export function AgentEditor({
               <SettingRow
                 title={t('agents.worktree')}
                 htmlFor="agent-worktree"
-                description={t(
+                description={t('agents.worktreeDescription')}
+                hint={t(
                   defaultWorktree
                     ? 'agents.worktreeGlobalOn'
                     : 'agents.worktreeGlobalOff',
@@ -428,8 +426,7 @@ export function AgentEditor({
                         const value = event.target.value
                         setDraft((current) => ({
                           ...current,
-                          worktree:
-                            value === '' ? null : value === 'true',
+                          worktree: value === '' ? null : value === 'true',
                         }))
                       }}
                     >
@@ -451,23 +448,30 @@ export function AgentEditor({
             <SurfaceCard padding="none">
               <div className="space-y-2 p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="agent-instructions"
-                    className="text-sm font-medium text-foreground"
-                  >
-                    {t('agents.instructions')}
-                  </label>
+                  <div className="inline-flex items-center gap-1.5">
+                    <label
+                      htmlFor="agent-instructions"
+                      className="text-sm font-medium text-foreground"
+                    >
+                      {t('agents.instructions')}
+                    </label>
+                    <HelpTooltip content={t('agents.instructionsHint')} />
+                  </div>
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {utf8Bytes(draft.instructions ?? '')} / 8192 B
                   </span>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {t('agents.instructionsHint')}
+                <p
+                  id="agent-instructions-description"
+                  className="text-xs text-muted-foreground"
+                >
+                  {t('agents.instructionsDescription')}
                 </p>
                 <Textarea
                   id="agent-instructions"
                   disabled={disabled}
                   rows={5}
+                  aria-describedby="agent-instructions-description"
                   value={draft.instructions ?? ''}
                   placeholder={t('agents.instructionsPlaceholder')}
                   onChange={(event) => {
@@ -487,12 +491,7 @@ export function AgentEditor({
             {error}
           </div>
           <div className="flex shrink-0 gap-2">
-            <Button
-              type="button"
-              size="sm"
-              preset="outline"
-              onClick={onClose}
-            >
+            <Button type="button" size="sm" preset="outline" onClick={onClose}>
               {t('common.cancel')}
             </Button>
             <Button

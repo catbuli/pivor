@@ -127,7 +127,8 @@ export function PreferenceSettings({
           <SettingRow
             title={t('preferences.autoCheckUpdates')}
             htmlFor="auto-check-updates"
-            description={t('preferences.autoCheckUpdatesHint')}
+            description={t('preferences.autoCheckUpdatesDescription')}
+            hint={t('preferences.autoCheckUpdatesHint')}
           >
             {(descriptionId) => (
               <Switch

@@ -114,6 +114,7 @@ export function McpConnection({
     <Section
       title={t('mcp.title')}
       icon={Plug}
+      hint={t('mcp.installHint')}
       aria-busy={scanning || installing === cli || checking === cli}
     >
       <SurfaceCard padding="none">

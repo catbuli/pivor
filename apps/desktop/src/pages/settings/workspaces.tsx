@@ -3,6 +3,7 @@ import { useI18n } from '@/i18n'
 import { EmptyState } from '@/ui/components/empty-state'
 import { Section } from '@/components/shared/section'
 import { SettingRow } from '@/components/shared/setting-row'
+import { HelpTooltip } from '@/components/shared/help-tooltip'
 import { SurfaceCard } from '@/ui/components/surface-card'
 import { Field, FieldLabel } from '@/ui/components/field'
 import { Switch } from '@/ui/components/switch'
@@ -28,7 +29,8 @@ export function WorkspaceSettings({
         <SettingRow
           title={t('workspaces.restrict')}
           htmlFor="restrict-workspaces"
-          description={t('workspaces.restrictHint')}
+          description={t('workspaces.restrictDescription')}
+          hint={t('workspaces.restrictHint')}
         >
           {(descriptionId) => (
             <Switch
@@ -42,9 +44,12 @@ export function WorkspaceSettings({
         {restricted && (
           <div className="p-3.5">
             <Field className="gap-2">
-              <FieldLabel htmlFor="workspaces">
-                {t('workspaces.allowed')}
-              </FieldLabel>
+              <div className="inline-flex items-center gap-1.5">
+                <FieldLabel htmlFor="workspaces">
+                  {t('workspaces.allowed')}
+                </FieldLabel>
+                <HelpTooltip content={t('workspaces.allowedHint')} />
+              </div>
               <Textarea
                 id="workspaces"
                 aria-invalid={invalid}

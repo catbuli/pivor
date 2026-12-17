@@ -4,6 +4,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { App } from './App'
 import { I18nProvider } from '@/i18n'
 import { ToastProvider } from '@/lib/use-toast'
+import { TooltipProvider } from '@/ui/components/tooltip'
 import '@/lib/theme'
 import './tailwind.css'
 
@@ -35,7 +36,9 @@ createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <I18nProvider>
       <ToastProvider>
-        <App />
+        <TooltipProvider delayDuration={250} skipDelayDuration={150}>
+          <App />
+        </TooltipProvider>
       </ToastProvider>
     </I18nProvider>
   </React.StrictMode>,

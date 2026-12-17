@@ -244,7 +244,7 @@ export function ExecutablePicker({
       </SettingRow>
       <ContentDialog
         title={t('executables.title', { cli: cliNames[cliId] })}
-        description={t(
+        hint={t(
           isPinnedExecutable(executable)
             ? 'executables.pinnedHint'
             : 'executables.selectionHint',

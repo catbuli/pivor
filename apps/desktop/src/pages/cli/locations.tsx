@@ -68,6 +68,7 @@ export function ReviewTarget({
     <ContentDialog
       title={t('locations.title', { cli: cliNames[client.id] })}
       description={t(`locations.${locations.review_reason}`)}
+      hint={t('locations.hint')}
       onOpenAutoFocus={(event) => {
         event.preventDefault()
         cancel.current?.focus()
@@ -95,7 +96,6 @@ export function ReviewTarget({
           client.state === 'different_command') && (
           <p className="text-xs text-warning">{t('mcp.replaceHint')}</p>
         )}
-        <p className="text-xs text-muted-foreground">{t('locations.hint')}</p>
       </div>
       <div className="flex shrink-0 flex-wrap justify-end gap-2 px-5 py-3.5">
         <Dialog.Close asChild>

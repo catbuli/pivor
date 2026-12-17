@@ -30,12 +30,14 @@ const inactivityOptions = [
   {
     field: 'task_inactivity_warning_secs',
     title: 'storage.inactivityWarning',
+    description: 'storage.inactivityWarningDescription',
     hint: 'storage.inactivityWarningHint',
     seconds: [null, 180, 300, 600, 900, 1800],
   },
   {
     field: 'task_inactivity_timeout_secs',
     title: 'storage.inactivityTimeout',
+    description: 'storage.inactivityTimeoutDescription',
     hint: 'storage.inactivityTimeoutHint',
     seconds: [300, 900, 1800, 3600, 7200, null],
   },
@@ -166,7 +168,8 @@ export function TaskSettings({
           <SettingRow
             title={t('storage.concurrency')}
             htmlFor="max-concurrent-tasks"
-            description={t('storage.concurrencyHint')}
+            description={t('storage.concurrencyDescription')}
+            hint={t('storage.concurrencyHint')}
           >
             {(descriptionId) => (
               <NativeSelect
@@ -194,53 +197,57 @@ export function TaskSettings({
               </NativeSelect>
             )}
           </SettingRow>
-          {inactivityOptions.map(({ field, title, hint, seconds }) => {
-            const value = settings[field]
-            const choices: (number | null)[] = [...seconds]
-            if (value != null && !choices.includes(value)) choices.push(value)
-            return (
-              <SettingRow
-                key={field}
-                title={t(title)}
-                htmlFor={field}
-                description={t(hint)}
-                responsive
-              >
-                {(descriptionId) => (
-                  <NativeSelect
-                    id={field}
-                    size="sm"
-                    className="tabular-nums"
-                    aria-describedby={descriptionId}
-                    disabled={disabled}
-                    value={value ?? ''}
-                    onChange={(event) =>
-                      onChange({
-                        [field]: event.target.value
-                          ? Number(event.target.value)
-                          : null,
-                      })
-                    }
-                  >
-                    {choices.map((choice) => (
-                      <NativeSelectOption
-                        key={choice ?? 'off'}
-                        value={choice ?? ''}
-                      >
-                        {choice === null
-                          ? t('common.off')
-                          : inactivityDuration(choice)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                )}
-              </SettingRow>
-            )
-          })}
+          {inactivityOptions.map(
+            ({ field, title, description, hint, seconds }) => {
+              const value = settings[field]
+              const choices: (number | null)[] = [...seconds]
+              if (value != null && !choices.includes(value)) choices.push(value)
+              return (
+                <SettingRow
+                  key={field}
+                  title={t(title)}
+                  htmlFor={field}
+                  description={t(description)}
+                  hint={t(hint)}
+                  responsive
+                >
+                  {(descriptionId) => (
+                    <NativeSelect
+                      id={field}
+                      size="sm"
+                      className="tabular-nums"
+                      aria-describedby={descriptionId}
+                      disabled={disabled}
+                      value={value ?? ''}
+                      onChange={(event) =>
+                        onChange({
+                          [field]: event.target.value
+                            ? Number(event.target.value)
+                            : null,
+                        })
+                      }
+                    >
+                      {choices.map((choice) => (
+                        <NativeSelectOption
+                          key={choice ?? 'off'}
+                          value={choice ?? ''}
+                        >
+                          {choice === null
+                            ? t('common.off')
+                            : inactivityDuration(choice)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </SettingRow>
+              )
+            },
+          )}
           <SettingRow
             title={t('storage.gitWorktree')}
             htmlFor="default-worktree"
-            description={t('storage.worktreeHint')}
+            description={t('storage.worktreeDescription')}
+            hint={t('storage.worktreeHint')}
           >
             {(descriptionId) => (
               <Switch
@@ -257,7 +264,8 @@ export function TaskSettings({
           <SettingRow
             title={t('storage.concurrentWrites')}
             htmlFor="concurrent-directory-writes"
-            description={t('storage.concurrentWritesHint')}
+            description={t('storage.concurrentWritesDescription')}
+            hint={t('storage.concurrentWritesHint')}
           >
             {(descriptionId) => (
               <Switch
@@ -339,7 +347,8 @@ export function TaskSettings({
             <SettingRow
               title={t('storage.automaticCleanup')}
               htmlFor="auto-cleanup"
-              description={t('storage.automaticCleanupHint')}
+              description={t('storage.automaticCleanupDescription')}
+              hint={t('storage.automaticCleanupHint')}
             >
               {(descriptionId) => (
                 <Switch
@@ -380,7 +389,8 @@ export function TaskSettings({
             <SettingRow
               title={t('storage.cleanupRange')}
               htmlFor="cleanup-range"
-              description={t('storage.cleanupHint')}
+              description={t('storage.cleanupDescription')}
+              hint={t('storage.cleanupHint')}
               responsive="wide"
             >
               {(descriptionId) => (
