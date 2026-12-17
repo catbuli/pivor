@@ -513,7 +513,7 @@ fn keeps_an_existing_builtin_provider_config() {
 
 #[test]
 fn captures_execution_settings_across_session_turn_and_result_events() {
-    let mut output = crate::clis::ParsedOutput::default();
+    let mut output = ParsedOutput::default();
     for (line, model, effort) in [
         (
             r#"{"type":"session.created","model":"initial"}"#,

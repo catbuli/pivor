@@ -1,5 +1,7 @@
 use super::*;
-use crate::{clis, manager::execution::read_lines, service_log::ServiceLog, storage::Store};
+use crate::{
+    adapters::ParsedOutput, manager::execution::read_lines, service_log::ServiceLog, storage::Store,
+};
 use pivor_core::{CleanupHistoryRequest, CliId};
 use std::sync::Arc;
 
@@ -108,7 +110,7 @@ async fn stored_output_preserves_long_protocol_lines_and_utf8_page_boundaries() 
     read_lines(line.as_slice(), sender, false).await;
     let (_, line, truncated) = receiver.recv().await.unwrap().unwrap();
     assert!(!truncated);
-    let mut parsed = clis::ParsedOutput::default();
+    let mut parsed = ParsedOutput::default();
     parsed.ingest(CliId::Codex, &line);
     assert_eq!(parsed.answer, answer);
 

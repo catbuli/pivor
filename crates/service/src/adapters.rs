@@ -5,17 +5,15 @@ pub(crate) use codex::RolloutLookup;
 pub(crate) mod deepseek;
 mod hermes;
 pub(crate) mod interaction;
+mod output;
+pub(crate) use output::ParsedOutput;
 mod zcode;
 pub(crate) use zcode::zcode_logged_settings;
 
 #[cfg(test)]
 mod tests;
 
-use crate::{
-    clis::{ParsedOutput, PreparedCommand, ResolvedSettings},
-    executables::ExecutableEnvironment,
-    files::RuntimeFileKind,
-};
+use crate::{executables::ExecutableEnvironment, files::RuntimeFileKind};
 use pivor_core::{
     ApiError, CliAccountAuth, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep,
     ExecutionStepKind, ExecutionStepState, McpCheckItem, McpCheckItemState, OutputValidation,
@@ -338,6 +336,33 @@ pub(crate) fn sandbox_summary(config: &CliConfig) -> Option<pivor_core::CodexSan
     })
 }
 
+pub(crate) struct PreparedCommand {
+    pub command: Command,
+    pub temporary_file: Option<tempfile::TempPath>,
+    pub resolved_settings: ResolvedSettings,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ResolvedSettings {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+impl ResolvedSettings {
+    pub fn new(model: Option<&str>, reasoning_effort: Option<&str>) -> Self {
+        Self {
+            model: model
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            reasoning_effort: reasoning_effort
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+        }
+    }
+}
+
 pub(crate) async fn prepare_command(
     config: &CliConfig,
     request: &StartTaskRequest,
@@ -458,7 +483,7 @@ fn first_nonblank<'a>(values: impl IntoIterator<Item = &'a Value>) -> Option<&'a
         .find(|value| !value.is_empty())
 }
 
-pub fn ingest_output(output: &mut ParsedOutput, id: CliId, kind: &str, value: &Value) {
+fn ingest_output(output: &mut ParsedOutput, id: CliId, kind: &str, value: &Value) {
     match id {
         CliId::Codex => codex::ingest_output(output, kind, value),
         CliId::Antigravity => antigravity::ingest_output(output, kind, value),
@@ -469,7 +494,7 @@ pub fn ingest_output(output: &mut ParsedOutput, id: CliId, kind: &str, value: &V
     }
 }
 
-pub fn execution_steps(id: CliId, kind: &str, value: &Value) -> Vec<ExecutionStep> {
+fn execution_steps(id: CliId, kind: &str, value: &Value) -> Vec<ExecutionStep> {
     match id {
         CliId::Codex => codex::execution_steps(kind, value),
         CliId::Antigravity => antigravity::execution_steps(kind, value),

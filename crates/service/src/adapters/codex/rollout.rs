@@ -1,4 +1,4 @@
-use crate::{clis::ResolvedSettings, executables::ExecutableEnvironment};
+use crate::{adapters::ResolvedSettings, executables::ExecutableEnvironment};
 use chrono::{DateTime, Utc};
 use pivor_core::{CliConfig, CliId};
 use serde_json::Value;

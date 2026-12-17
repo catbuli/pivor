@@ -1,8 +1,5 @@
 use super::{model::parse_config_options, permission::Permissions};
-use crate::{
-    adapters::interaction::*,
-    clis::{ParsedOutput, ResolvedSettings},
-};
+use crate::adapters::{ParsedOutput, ResolvedSettings, interaction::*};
 use pivor_core::*;
 use serde_json::{Value, json};
 use std::{

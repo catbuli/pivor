@@ -1,6 +1,9 @@
 use super::{Active, TaskManager, inputs, validation};
 use crate::{
-    adapters::{self, RolloutLookup, interaction::Interaction},
+    adapters::{
+        self, ParsedOutput, PreparedCommand, ResolvedSettings, RolloutLookup,
+        interaction::Interaction,
+    },
     clis,
     executables::ExecutableEnvironment,
     process::ManagedChild,
@@ -76,8 +79,8 @@ fn event_text_bytes(event: &TaskEvent) -> usize {
 }
 
 async fn rollout_observation(
-    receiver: &mut Option<tokio::sync::mpsc::Receiver<clis::ResolvedSettings>>,
-) -> Option<clis::ResolvedSettings> {
+    receiver: &mut Option<tokio::sync::mpsc::Receiver<ResolvedSettings>>,
+) -> Option<ResolvedSettings> {
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
@@ -86,8 +89,8 @@ async fn rollout_observation(
 
 fn sync_resolved_settings(
     record: &mut TaskRecord,
-    parsed: &clis::ParsedOutput,
-    rollout: &clis::ResolvedSettings,
+    parsed: &ParsedOutput,
+    rollout: &ResolvedSettings,
 ) -> bool {
     let model = parsed.resolved_model.as_ref().or(rollout.model.as_ref());
     let effort = parsed
@@ -439,7 +442,7 @@ impl TaskManager {
             inputs::handoff_budget(&request, instructions.as_deref())?,
         )?;
         inputs::attach_references(&mut request, instructions.as_deref(), reference.as_deref())?;
-        let clis::PreparedCommand {
+        let PreparedCommand {
             mut command,
             temporary_file,
             resolved_settings,
@@ -458,9 +461,9 @@ impl TaskManager {
         };
         let (interaction, resolved_settings) = if config.interactive_approval {
             let (desired, resolved) = if config.id == CliId::Deepseek {
-                (resolved_settings, clis::ResolvedSettings::default())
+                (resolved_settings, ResolvedSettings::default())
             } else {
-                (clis::ResolvedSettings::default(), resolved_settings)
+                (ResolvedSettings::default(), resolved_settings)
             };
             (
                 Some(Interaction::start(
@@ -539,13 +542,13 @@ impl TaskManager {
                     read_lines(stderr, sender, true).await;
                 }),
             ]);
-            let mut parsed = clis::ParsedOutput {
+            let mut parsed = ParsedOutput {
                 resolved_model: resolved_settings.model,
                 resolved_reasoning_effort: resolved_settings.reasoning_effort,
                 output_schema: request.output_schema.is_some(),
                 ..Default::default()
             };
-            let mut rollout_settings = clis::ResolvedSettings::default();
+            let mut rollout_settings = ResolvedSettings::default();
             {
                 let mut record = active.record.lock().await;
                 sync_resolved_settings(&mut record, &parsed, &rollout_settings);

@@ -2,10 +2,7 @@ use super::{
     display_command, execution_settings, file_change_summary, ingest_execution_settings,
     native_mode, sandbox_options,
 };
-use crate::{
-    adapters::{execution_step, interaction::*},
-    clis::{ParsedOutput, ResolvedSettings},
-};
+use crate::adapters::{ParsedOutput, ResolvedSettings, execution_step, interaction::*};
 use pivor_core::*;
 use serde_json::{Value, json};
 use std::{

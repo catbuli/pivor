@@ -3,8 +3,10 @@ pub(crate) mod catalog;
 pub(crate) mod model;
 mod permission;
 
-use super::{EvidencePolicy, TurnEvidence, invalid_mcp_config, mcp_conflict};
-use crate::clis::{ParsedOutput, ResolvedSettings};
+use super::{
+    EvidencePolicy, ParsedOutput, PreparedCommand, ResolvedSettings, TurnEvidence,
+    invalid_mcp_config, mcp_conflict,
+};
 use crate::executables::ExecutableEnvironment;
 use crate::files::RuntimeFileKind;
 use model::{ModelRoute, effective_selection};
@@ -600,7 +602,7 @@ pub(super) async fn prepare_interactive_command(
     cwd: &Path,
     environment: &ExecutableEnvironment,
     data_dir: &Path,
-) -> Result<crate::clis::PreparedCommand, ApiError> {
+) -> Result<PreparedCommand, ApiError> {
     let (patch, resolved_settings) = write_profile_config(
         data_dir,
         executable,
@@ -612,7 +614,7 @@ pub(super) async fn prepare_interactive_command(
     )
     .await?;
     command.args(["--profile", "acp", "--patch"]).arg(&patch);
-    Ok(crate::clis::PreparedCommand {
+    Ok(PreparedCommand {
         command,
         temporary_file: Some(patch),
         resolved_settings,

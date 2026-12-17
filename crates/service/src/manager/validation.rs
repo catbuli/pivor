@@ -1,4 +1,4 @@
-use crate::clis::ParsedOutput;
+use crate::adapters::ParsedOutput;
 use jsonschema::Validator;
 use pivor_core::{ApiError, OutputValidation};
 use serde_json::Value;

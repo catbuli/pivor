@@ -1,7 +1,4 @@
-use crate::{
-    adapters::{execution_step, first_nonblank, interaction::*},
-    clis::ParsedOutput,
-};
+use crate::adapters::{ParsedOutput, execution_step, first_nonblank, interaction::*};
 use pivor_core::*;
 use serde_json::{Value, json};
 use std::{

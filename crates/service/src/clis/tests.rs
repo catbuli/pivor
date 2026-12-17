@@ -1,4 +1,5 @@
-use super::*;
+use crate::adapters::ParsedOutput;
+use pivor_core::{CliId, TaskFailureCategory, TaskFailureSource};
 use serde_json::json;
 
 #[test]
@@ -126,7 +127,7 @@ fn native_sessions_are_read_from_each_adapters_lifecycle_events() {
 }
 #[test]
 fn resolved_settings_ignore_blank_values_and_track_observed_changes() {
-    let mut output = super::ParsedOutput::default();
+    let mut output = ParsedOutput::default();
     assert!(!output.set_resolved_model(Some("  ")));
     assert!(!output.set_resolved_reasoning_effort(None));
     assert!(output.set_resolved_model(Some("  actual  ")));

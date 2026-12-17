@@ -111,7 +111,7 @@ fn preserves_yaml_settings_and_handles_install_conflicts() {
 }
 #[test]
 fn captures_reported_model_and_reasoning_in_init_and_result() {
-    let mut output = crate::clis::ParsedOutput::default();
+    let mut output = ParsedOutput::default();
     output.ingest(
         pivor_core::CliId::Hermes,
         r#"{"type":"system","subtype":"init","model":"initial","reasoning":"low"}"#,

@@ -432,7 +432,7 @@ fn parses_wrapped_effort_options_without_guessing_model_lists() {
 }
 #[test]
 fn model_from_assistant_overrides_init_and_result_is_only_a_fallback() {
-    let mut output = crate::clis::ParsedOutput::default();
+    let mut output = ParsedOutput::default();
     output.ingest(
         pivor_core::CliId::Claude,
         r#"{"type":"system","subtype":"init","model":"sonnet","effort":"high"}"#,
@@ -449,7 +449,7 @@ fn model_from_assistant_overrides_init_and_result_is_only_a_fallback() {
     );
     assert_eq!(output.resolved_model.as_deref(), Some("sonnet-version"));
 
-    let mut output = crate::clis::ParsedOutput::default();
+    let mut output = ParsedOutput::default();
     output.ingest(
         pivor_core::CliId::Claude,
         r#"{"type":"result","modelUsage":{"a":{},"b":{}}}"#,

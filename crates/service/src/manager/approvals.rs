@@ -1,7 +1,7 @@
 use super::{Active, TaskManager};
-use crate::{
-    adapters::interaction::{Action, Interaction, NativeApproval, acp_cancelled},
-    clis::ParsedOutput,
+use crate::adapters::{
+    ParsedOutput,
+    interaction::{Action, Interaction, NativeApproval, acp_cancelled},
 };
 use pivor_core::*;
 use serde_json::Value;
