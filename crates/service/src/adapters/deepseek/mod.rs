@@ -33,20 +33,25 @@ pub(crate) const UNCONFIRMED_STOP: super::UnconfirmedExecution = super::Unconfir
 };
 
 pub(crate) fn record_unconfirmed_stop(task: &mut TaskRecord) {
+    let failure = unconfirmed_stop_failure(task.error.take());
+    task.state = TaskState::Interrupted;
+    task.error = Some(failure.message.clone());
+    task.failure = Some(failure);
+}
+
+pub(crate) fn unconfirmed_stop_failure(error: Option<String>) -> pivor_core::TaskFailure {
     let message = UNCONFIRMED_STOP.disconnect_message;
-    let error = match task.error.take() {
+    let message = match error {
         Some(error) => format!("{error}. {message}"),
         None => message.into(),
     };
-    task.state = TaskState::Interrupted;
-    task.failure = Some(pivor_core::TaskFailure {
+    pivor_core::TaskFailure {
         source: pivor_core::TaskFailureSource::Service,
         category: pivor_core::TaskFailureCategory::Interrupted,
-        message: error.clone(),
+        message,
         http_status: None,
         code: Some(UNCONFIRMED_STOP_CODE.into()),
-    });
-    task.error = Some(error);
+    }
 }
 
 const MODEL_ENTRIES: [&str; 7] = [
