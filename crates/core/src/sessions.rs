@@ -14,6 +14,9 @@ pub struct ListSessionsRequest {
     pub query: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -56,6 +59,9 @@ pub struct SessionSummary {
 pub struct SessionList {
     pub sessions: Vec<SessionSummary>,
     pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub total: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]

@@ -89,6 +89,7 @@ async fn worktree_tasks_run_in_parallel_resume_in_place_and_remain_listed_by_ori
         .client
         .sessions(&ListSessionsRequest {
             cwd: Some(repository.to_string_lossy().into_owned()),
+            page: None,
             ..Default::default()
         })
         .await

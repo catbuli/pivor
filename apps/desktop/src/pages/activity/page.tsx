@@ -44,7 +44,7 @@ const emptyFilters: Filters = {
   cwd: null,
   query: null,
 }
-const firstPage = [null]
+const pageSize = 20
 const groupHeadingClass =
   'sticky top-0 z-10 bg-background px-4 pt-3 pb-1.5 text-xs font-medium text-muted-foreground'
 type Selection = {
@@ -119,7 +119,7 @@ export function ActivityPage({
   const [directoryOpen, setDirectoryOpen] = useState(false)
   const [status, setStatus] = useState<StatusFilter>('all')
   const [kind, setKind] = useState<TaskKind>('standard')
-  const [cursors, setCursors] = useState<(string | null)[]>(firstPage)
+  const [page, setPage] = useState(1)
   const [selection, setSelection] = useState<Selection | null>(null)
   const [navigationSession, setNavigationSession] =
     useState<SessionSummary | null>(null)
@@ -166,10 +166,10 @@ export function ActivityPage({
     },
     [],
   )
-  const cursor = cursors.at(-1) ?? null
   const load = useCallback(
-    () => api.sessions({ ...filters, cursor, limit: 20 }, kind),
-    [filters, cursor, kind],
+    () =>
+      api.sessions({ ...filters, cursor: null, page, limit: pageSize }, kind),
+    [filters, page, kind],
   )
   const {
     value: history,
@@ -177,6 +177,16 @@ export function ActivityPage({
     loading,
     retry,
   } = useTaskQuery(load, refreshKey, { kind })
+  const total = history?.total ?? null
+  const totalPages =
+    total !== null ? Math.max(1, Math.ceil(total / pageSize)) : null
+  const hasNext =
+    totalPages !== null ? page < totalPages : !!history?.next_cursor
+
+  useEffect(() => {
+    if (totalPages !== null && page > totalPages) setPage(totalPages)
+  }, [page, totalPages])
+
   const scopedTasks =
     tasks?.filter((task) => (task.kind ?? 'standard') === kind) ?? []
   const activeTurns = scopedTasks
@@ -236,11 +246,7 @@ export function ActivityPage({
   const showActive = !tasks || !!taskError || activeRows.length > 0
   const showHistory =
     status === 'all' &&
-    (!history ||
-      !!error ||
-      historyRows.length > 0 ||
-      !!history.next_cursor ||
-      !!cursor)
+    (!history || !!error || historyRows.length > 0 || hasNext || page > 1)
   const queryValue = query.trim() || null
   const hasReset = hasFilters || !!query || status !== 'all'
   const defaultSessionId =
@@ -253,11 +259,7 @@ export function ActivityPage({
     !(filters.query && activeTurns && activeDetails.loading) &&
     !activeRows.length &&
     (status === 'active' ||
-      (history &&
-        !error &&
-        !historyRows.length &&
-        !history.next_cursor &&
-        !cursor)) &&
+      (history && !error && !historyRows.length && !hasNext && page <= 1)) &&
     !openTask &&
     !selection?.navigationKey
   const current: Selection | null =
@@ -280,10 +282,15 @@ export function ActivityPage({
     setShowDetail(false)
   }, [])
 
+  const goToPage = (next: number) => {
+    clearSelection()
+    setPage(next)
+  }
+
   const applyFilters = useCallback(
     (patch: Partial<Filters>) => {
       setFilters((current) => ({ ...current, ...patch }))
-      setCursors(firstPage)
+      setPage(1)
       clearSelection()
     },
     [clearSelection],
@@ -302,7 +309,7 @@ export function ActivityPage({
     if (!openTask) return
     setQuery('')
     setFilters(emptyFilters)
-    setCursors(firstPage)
+    setPage(1)
     setStatus('all')
     setKind(openTask.kind ?? 'standard')
     setDirectoryOpen(false)
@@ -321,7 +328,7 @@ export function ActivityPage({
 
   useEffect(() => {
     if (listScroll.current) listScroll.current.scrollTop = 0
-  }, [filters, cursor, status, kind])
+  }, [filters, page, status, kind])
 
   const back = () => {
     setShowDetail(false)
@@ -576,21 +583,22 @@ export function ActivityPage({
               )}
             </ScrollArea>
             {status === 'all' &&
-              (cursors.length > 1 || history?.next_cursor) && (
+              (page > 1 ||
+                hasNext ||
+                (totalPages !== null && totalPages > 1)) && (
                 <div className="flex shrink-0 justify-center border-t border-border py-2">
                   <HistoryPagination
-                    page={cursors.length - 1}
-                    nextCursor={history?.next_cursor ?? null}
+                    page={page}
+                    totalPages={totalPages}
+                    total={total}
+                    hasNext={hasNext}
                     loading={loading}
                     label={t('history.sessions')}
-                    onPrevious={() => {
-                      clearSelection()
-                      setCursors((value) => value.slice(0, -1))
-                    }}
-                    onNext={() => {
-                      if (!history?.next_cursor) return
-                      clearSelection()
-                      setCursors((value) => [...value, history.next_cursor])
+                    onFirst={() => goToPage(1)}
+                    onPrevious={() => goToPage(page - 1)}
+                    onNext={() => goToPage(page + 1)}
+                    onLast={() => {
+                      if (totalPages !== null) goToPage(totalPages)
                     }}
                   />
                 </div>

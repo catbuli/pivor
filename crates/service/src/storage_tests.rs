@@ -796,6 +796,7 @@ async fn kind_filters_apply_before_limits_and_session_history_aggregation() {
     );
     let query = ListSessionsRequest {
         limit: Some(1),
+        page: None,
         ..Default::default()
     };
     let standard = store
@@ -805,6 +806,7 @@ async fn kind_filters_apply_before_limits_and_session_history_aggregation() {
     assert_eq!(standard.sessions[0].title, "Project review Review API");
     assert_eq!(standard.sessions[0].latest_task_id, "latest-standard");
     assert_eq!(standard.sessions[0].task_count, 2);
+    assert_eq!(standard.total, Some(1));
     let summaries = store
         .sessions(query, TaskKind::ContextSummary)
         .await
@@ -812,6 +814,7 @@ async fn kind_filters_apply_before_limits_and_session_history_aggregation() {
     assert_eq!(summaries.sessions[0].title, "Internal summary prompt");
     assert_eq!(summaries.sessions[0].latest_task_id, summary.id);
     assert_eq!(summaries.sessions[0].task_count, 102);
+    assert_eq!(summaries.total, Some(1));
 
     let query = GetSessionRequest {
         session_id: "mixed".into(),
@@ -1286,6 +1289,121 @@ async fn concurrent_directory_write_setting_survives_reopening_storage() {
 }
 
 #[tokio::test]
+async fn session_directory_counts_filtered_sessions_and_supports_page_numbers() {
+    use pivor_core::{AgentId, ListSessionsRequest};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    let agent = AgentId("agt_review".into());
+    for id in ["a", "b", "c", "d", "e"] {
+        let mut task = session_task(id, id);
+        if id == "a" || id == "c" {
+            task.cli_id = CliId::Zcode;
+            task.agent_id = Some(agent.clone());
+            task.cwd = "/other-workspace".into();
+            task.prompt = "Audit pagination".into();
+        }
+        store.insert(task, None, "{}".into()).await.unwrap();
+    }
+    store
+        .insert(session_task("followup", "a"), None, "{}".into())
+        .await
+        .unwrap();
+    let mut system = session_task("system", "system");
+    system.kind = TaskKind::ContextSummary;
+    store.insert(system, None, "{}".into()).await.unwrap();
+
+    let request = ListSessionsRequest {
+        limit: Some(2),
+        page: Some(1),
+        ..Default::default()
+    };
+    for (page, expected, has_next) in [
+        (1, &["a", "e"][..], true),
+        (2, &["d", "c"], true),
+        (3, &["b"], false),
+        (4, &[], false),
+        (u32::MAX, &[], false),
+    ] {
+        let result = store
+            .sessions(
+                ListSessionsRequest {
+                    page: Some(page),
+                    ..request.clone()
+                },
+                TaskKind::Standard,
+            )
+            .await
+            .unwrap();
+        let ids: Vec<_> = result
+            .sessions
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, expected, "page {page}");
+        assert_eq!(result.total, Some(5), "page {page}");
+        assert_eq!(result.next_cursor.is_some(), has_next, "page {page}");
+    }
+
+    for (page, id, has_next) in [(1, "a", true), (2, "c", false)] {
+        let filtered = store
+            .sessions(
+                ListSessionsRequest {
+                    cli_id: Some(CliId::Zcode),
+                    agent_id: Some(agent.clone()),
+                    cwd: Some("/other-workspace".into()),
+                    query: Some(" AUDIT ".into()),
+                    limit: Some(1),
+                    page: Some(page),
+                    ..Default::default()
+                },
+                TaskKind::Standard,
+            )
+            .await
+            .unwrap();
+        assert_eq!(filtered.total, Some(2));
+        assert_eq!(filtered.sessions.len(), 1);
+        assert_eq!(filtered.sessions[0].id, id);
+        assert_eq!(filtered.next_cursor.is_some(), has_next);
+    }
+
+    let summaries = store
+        .sessions(request, TaskKind::ContextSummary)
+        .await
+        .unwrap();
+    assert_eq!(summaries.total, Some(1));
+    assert_eq!(summaries.sessions.len(), 1);
+    assert_eq!(summaries.sessions[0].id, "system");
+    assert!(summaries.next_cursor.is_none());
+}
+
+#[tokio::test]
+async fn session_directory_rejects_zero_page_and_combined_pagination() {
+    use pivor_core::ListSessionsRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("tasks.sqlite3"))
+        .await
+        .unwrap();
+    for (page, cursor) in [(0, None), (1, Some("0:1".into()))] {
+        let error = store
+            .sessions(
+                ListSessionsRequest {
+                    page: Some(page),
+                    cursor,
+                    ..Default::default()
+                },
+                TaskKind::Standard,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+    }
+}
+
+#[tokio::test]
 async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
     use pivor_core::{GetSessionRequest, ListSessionsRequest};
 
@@ -1313,6 +1431,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         .sessions(
             ListSessionsRequest {
                 limit: Some(50),
+                page: None,
                 ..Default::default()
             },
             TaskKind::Standard,
@@ -1320,6 +1439,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         .await
         .unwrap();
     assert_eq!(first.sessions.len(), 50);
+    assert_eq!(first.total, Some(105));
     assert_eq!(first.sessions[0].id, "session-104");
     assert_eq!(first.sessions[0].title, "Project review Review API");
     assert!(first.sessions[0].has_native_session);
@@ -1340,6 +1460,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
             ListSessionsRequest {
                 limit: Some(50),
                 cursor: first.next_cursor,
+                page: None,
                 ..Default::default()
             },
             TaskKind::Standard,
@@ -1351,6 +1472,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
             ListSessionsRequest {
                 limit: Some(50),
                 cursor: second.next_cursor,
+                page: None,
                 ..Default::default()
             },
             TaskKind::Standard,
@@ -1359,6 +1481,8 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         .unwrap();
     assert_eq!(second.sessions.len(), 50);
     assert_eq!(third.sessions.len(), 5);
+    assert_eq!(second.total, Some(105));
+    assert_eq!(third.total, Some(105));
     assert_eq!(third.sessions.last().unwrap().id, "session-0");
     assert!(third.next_cursor.is_none());
     let ids: std::collections::HashSet<_> = first
@@ -1373,6 +1497,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         .sessions(ListSessionsRequest::default(), TaskKind::Standard)
         .await
         .unwrap();
+    assert_eq!(latest.total, Some(106));
     assert_eq!(latest.sessions[0].id, "session-0");
     assert_eq!(latest.sessions[0].latest_task_id, "followup");
     assert_eq!(latest.sessions[0].task_count, 2);
@@ -1382,6 +1507,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
                 cwd: Some(workspace),
                 cli_id: Some(CliId::Zcode),
                 query: Some("REVIEW".into()),
+                page: None,
                 ..Default::default()
             },
             TaskKind::Standard,
@@ -1389,6 +1515,7 @@ async fn session_directory_pages_all_history_and_keeps_snapshot_membership() {
         .await
         .unwrap();
     assert_eq!(filtered.sessions.len(), 1);
+    assert_eq!(filtered.total, Some(1));
     assert_eq!(filtered.sessions[0].id, "session-0");
     let detail = store
         .session(

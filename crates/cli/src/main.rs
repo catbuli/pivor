@@ -275,6 +275,7 @@ async fn run(data_dir: PathBuf, action: Action) -> anyhow::Result<()> {
                             query,
                             cursor,
                             limit,
+                            page: None,
                         })
                         .await?,
                 )?,

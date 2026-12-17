@@ -144,8 +144,8 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
-| Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
-| CLI runtime verification | Verified | Verified | Pending | Partial | Verified | Partial |
+| Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.4` | `0.2.2-rc.5` | `v0.23.6` |
+| CLI runtime verification | Verified | Verified | Pending | Verified | Verified | Partial |
 | Native account authentication | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
 | Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -158,9 +158,9 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Output schema constraints | ✅ | ✅³ | ✅ | ❌ | ❌ | ❔ |
 | Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Human approval | ✅ | ✅ | 🚧 | 🚧 | ✅ | 🚧 |
-| Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
-| Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
-| Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
+| Automatic review | 🚧 | 🚧 | 🚧 | ❌ | 🚧 | ❔ |
+| Command network controls | ✅ | 🚧 | 🚧 | ❌ | ❌ | ❔ |
+| Additional writable directories | ✅ | 🚧 | 🚧 | ❌ | 🚧 | ❔ |
 
 <sub>¹ Built-in fixed Coding Plan catalog only (GLM-5.4 / GLM-5.3 / GLM-5.3-Flash). · ² Applies to new sessions only; resumed sessions keep native settings. · ³ Standard mode only; unsupported in ACP approval mode.</sub>
 
@@ -172,7 +172,7 @@ Connect Pivor from any of these clients to dispatch tasks to any available CLI a
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | One-click MCP setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Delegation skill setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| macOS desktop version | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.1.2` | — | — |
+| macOS desktop version | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.2.1` | — | — |
 
 <details>
 <summary><strong>Platform-Specific Notes (DeepSeek Harness / ZCode / Claude Code / Hermes)</strong></summary>
@@ -184,7 +184,7 @@ Connect Pivor from any of these clients to dispatch tasks to any available CLI a
   - **Approval off (default)**: Runs on the `headless` channel using `read-only` or `workspace-write` with `--approval-policy never`.
   - **Approval on**: Switches to the standard ACP channel with a fixed `read-only + ask` baseline sandbox, disables `tool-working-directory`, and requires absolute paths (`file_path` / `workdir`) for escalated operations. Read-only tasks deny all escalations; edit-capable tasks prompt for one-time approval in your conversation or the desktop app whenever `write`, `edit`, or `bash` (`pwsh` on Windows, unverified on live Windows hosts) requests `workspace-write` access. Full-access and automatic approval are never granted.
   - **Session isolation & protection**: The two channels keep separate native session stores and do not support cross-channel resume (restore the original approval switch to resume, or start a new session / `task_handoff`). If an approved tool cannot be confirmed stopped after an unexpected disconnect or cancel timeout, the task settles as `Interrupted` (`deepseek_stop_unconfirmed`) and retains directory write protection until its record is cleared.
-  - **Other limits**: Context summary tasks always run on the read-only `headless` channel; `output_schema` is unsupported on both channels.
+  - **Other limits**: Context summary tasks always run on the read-only `headless` channel; `output_schema` is unsupported on both channels. The upstream sandbox restricts file operations only and does not restrict command network access. Upstream `headless` supports `--add-dir` (additional writable directories), which Pivor does not yet expose. Upstream Auto review is an experimental plugin disabled by default that runs approved actions with full access and no file sandbox; Pivor does not yet integrate it.
 
 #### ZCode (`zcode`)
 - **Authentication**: Authenticate the standalone `zcode` CLI in your terminal. When using the CLI bundled with `ZCode.app`, open **Local CLIs → ZCode → ZCode bundled CLI authorization** to reuse saved authorization or sign in via browser with BigModel (China) or Z.AI (Global). Signing out clears local Coding Plan authorization and keys shared by the ZCode desktop app and standalone CLI.

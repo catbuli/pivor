@@ -78,6 +78,7 @@ async fn management_and_mcp_keep_summary_tasks_in_separate_views() {
     );
     let session_query = ListSessionsRequest {
         limit: Some(1),
+        page: None,
         ..Default::default()
     };
     let summaries = h

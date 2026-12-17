@@ -4,6 +4,8 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Folder,
   Terminal,
 } from 'lucide-react'
@@ -231,21 +233,30 @@ export function TaskStatus({
 
 export function HistoryPagination({
   page,
-  nextCursor,
+  totalPages,
+  total,
+  hasNext,
   loading,
   label,
+  onFirst,
   onPrevious,
   onNext,
+  onLast,
 }: {
   page: number
-  nextCursor: string | null
+  totalPages: number | null
+  total: number | null
+  hasNext: boolean
   loading: boolean
   label: string
+  onFirst: () => void
   onPrevious: () => void
   onNext: () => void
+  onLast: () => void
 }) {
   const { t } = useI18n()
-  if (page === 0 && !nextCursor) return null
+  if (page <= 1 && !hasNext && (totalPages === null || totalPages <= 1))
+    return null
   return (
     <nav
       className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-muted-foreground tabular-nums"
@@ -255,24 +266,57 @@ export function HistoryPagination({
         type="button"
         preset="ghost"
         size="icon-xs"
-        disabled={loading || page === 0}
+        disabled={loading || page <= 1}
+        onClick={onFirst}
+        aria-label={t('history.firstPage', { label })}
+        title={t('history.firstPage', { label })}
+      >
+        <ChevronsLeft />
+      </Button>
+      <Button
+        type="button"
+        preset="ghost"
+        size="icon-xs"
+        disabled={loading || page <= 1}
         onClick={onPrevious}
         aria-label={t('history.previousPage', { label })}
         title={t('history.previousPage', { label })}
       >
         <ChevronLeft />
       </Button>
-      <span>{t('history.page', { page: page + 1 })}</span>
+      <span
+        className="px-1"
+        title={
+          totalPages !== null && total !== null
+            ? t('history.totalCount', { count: total })
+            : undefined
+        }
+      >
+        {totalPages !== null
+          ? t('history.pageOf', { page, totalPages })
+          : t('history.page', { page })}
+      </span>
       <Button
         type="button"
         preset="ghost"
         size="icon-xs"
-        disabled={loading || !nextCursor}
+        disabled={loading || !hasNext}
         onClick={onNext}
         aria-label={t('history.nextPage', { label })}
         title={t('history.nextPage', { label })}
       >
         <ChevronRight />
+      </Button>
+      <Button
+        type="button"
+        preset="ghost"
+        size="icon-xs"
+        disabled={loading || totalPages === null || page >= totalPages}
+        onClick={onLast}
+        aria-label={t('history.lastPage', { label })}
+        title={t('history.lastPage', { label })}
+      >
+        <ChevronsRight />
       </Button>
     </nav>
   )

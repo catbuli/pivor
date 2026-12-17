@@ -6,8 +6,10 @@ use pivor_core::{
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
-const SESSION_QUERY: &str = "
-SELECT json_object(
+macro_rules! session_query {
+    (summary $tail:literal) => {
+        session_query!(
+            "json_object(
   'id', grouped.session_id,
   'handoff', json_extract(first.data, '$.handoff'),
   'title', substr(json_extract(first.data, '$.prompt'), 1, 1024),
@@ -21,7 +23,17 @@ SELECT json_object(
   'state', json_extract(latest.data, '$.state'),
   'task_count', grouped.task_count,
   'has_native_session', json(CASE WHEN length(trim(COALESCE(json_extract(latest.data, '$.provider_session_id'), ''))) > 0 THEN 'true' ELSE 'false' END)
-), grouped.latest_row
+), grouped.latest_row",
+            "JOIN tasks latest ON latest.rowid = grouped.latest_row
+",
+            $tail
+        )
+    };
+    ($select:literal, $joins:literal, $tail:literal) => {
+        concat!(
+            "SELECT ",
+            $select,
+            "
 FROM (
   SELECT json_extract(data, '$.session_id') AS session_id,
     min(rowid) AS first_row, max(rowid) AS latest_row, count(*) AS task_count
@@ -31,14 +43,27 @@ FROM (
   GROUP BY json_extract(data, '$.session_id')
 ) grouped
 JOIN tasks first ON first.rowid = grouped.first_row
-JOIN tasks latest ON latest.rowid = grouped.latest_row
-WHERE (?3 IS NULL OR json_extract(first.data, '$.cli_id') = json_extract(?3, '$'))
+",
+            $joins,
+            "WHERE (?3 IS NULL OR json_extract(first.data, '$.cli_id') = json_extract(?3, '$'))
   AND (?4 IS NULL OR json_extract(first.data, '$.cwd') = ?4)
   AND (?5 IS NULL OR instr(lower(json_extract(first.data, '$.prompt')), lower(?5)) > 0)
-  AND (?6 IS NULL OR json_extract(first.data, '$.agent_id') = ?6)
+  AND (?6 IS NULL OR json_extract(first.data, '$.agent_id') = ?6)",
+            $tail
+        )
+    };
+}
+
+const SESSION_QUERY: &str = session_query!(summary "
   AND grouped.latest_row < ?7
 ORDER BY grouped.latest_row DESC
-LIMIT ?8";
+LIMIT ?8");
+
+const SESSION_PAGE_QUERY: &str = session_query!(summary "
+ORDER BY grouped.latest_row DESC
+LIMIT ?7 OFFSET ?8");
+
+const SESSION_COUNT_QUERY: &str = session_query!("count(*)", "", "");
 
 fn limit(value: Option<u32>) -> Result<usize, ApiError> {
     match value.unwrap_or(20) {
@@ -265,6 +290,15 @@ impl Store {
         kind: TaskKind,
     ) -> Result<SessionList, ApiError> {
         let limit = limit(request.limit)?;
+        if request.cursor.is_some() && request.page.is_some() {
+            return Err(ApiError::new(
+                "invalid_request",
+                "Cannot specify both cursor and page",
+            ));
+        }
+        if request.page == Some(0) {
+            return Err(ApiError::new("invalid_request", "Page must be at least 1"));
+        }
         if request
             .query
             .as_ref()
@@ -314,7 +348,33 @@ impl Store {
                 .map(|id| serde_json::to_string(&id))
                 .transpose()
                 .map_err(failure)?;
-            let mut statement = transaction.prepare(SESSION_QUERY).map_err(failure)?;
+            let agent = request.agent_id.map(|id| id.0);
+            let (sql, seventh, eighth) = match request.page {
+                Some(page) => (
+                    SESSION_PAGE_QUERY,
+                    limit as i64 + 1,
+                    i64::from(page - 1).saturating_mul(limit as i64),
+                ),
+                None => (SESSION_QUERY, before, limit as i64 + 1),
+            };
+            let total: i64 = transaction
+                .query_row(
+                    SESSION_COUNT_QUERY,
+                    params![
+                        snapshot,
+                        None::<String>,
+                        cli,
+                        request.cwd,
+                        request.query,
+                        agent,
+                        None::<i64>,
+                        None::<i64>,
+                        kind.as_str()
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(failure)?;
+            let mut statement = transaction.prepare(sql).map_err(failure)?;
             let rows = statement
                 .query_map(
                     params![
@@ -323,9 +383,9 @@ impl Store {
                         cli,
                         request.cwd,
                         request.query,
-                        request.agent_id.map(|id| id.0),
-                        before,
-                        limit as u32 + 1,
+                        agent,
+                        seventh,
+                        eighth,
                         kind.as_str()
                     ],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
@@ -346,6 +406,7 @@ impl Store {
             Ok(SessionList {
                 sessions,
                 next_cursor,
+                total: Some(u32::try_from(total).unwrap_or(u32::MAX)),
             })
         })
         .await

@@ -239,6 +239,7 @@ async fn queue_freezes_instructions_and_identity_but_retries_use_the_original_re
         .client
         .sessions(&ListSessionsRequest {
             query: Some("仅限首轮".into()),
+            page: None,
             ..Default::default()
         })
         .await
@@ -306,6 +307,7 @@ async fn fallback_keeps_native_session_read_only_and_historical_identity() {
         let mut filters = ListSessionsRequest {
             cli_id: Some(CliId::Codex),
             agent_id: first.agent_id.clone(),
+            page: None,
             ..Default::default()
         };
         let list = h.client.sessions(&filters).await.unwrap();

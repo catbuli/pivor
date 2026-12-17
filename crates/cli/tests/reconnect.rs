@@ -161,6 +161,7 @@ async fn existing_stdio_bridge_and_client_reconnect_after_service_restart() {
     let sessions = client
         .sessions(&ListSessionsRequest {
             query: Some("Unique task".into()),
+            page: None,
             ..Default::default()
         })
         .await

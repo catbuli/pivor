@@ -204,6 +204,7 @@ async fn persisted_sessions_resume_after_service_restart() {
             cwd: Some(harness.workspace.to_string_lossy().into_owned()),
             cli_id: Some(CliId::Codex),
             query: Some("persisted".into()),
+            page: None,
             ..Default::default()
         })
         .await
@@ -264,6 +265,7 @@ async fn session_directory_reports_busy_and_missing_native_sessions_and_rejects_
         .client
         .sessions(&ListSessionsRequest {
             cwd: Some(request.cwd.clone()),
+            page: None,
             ..Default::default()
         })
         .await
@@ -278,6 +280,7 @@ async fn session_directory_reports_busy_and_missing_native_sessions_and_rejects_
             .client
             .sessions(&ListSessionsRequest {
                 limit: Some(0),
+                page: None,
                 ..Default::default()
             })
             .await
@@ -290,6 +293,7 @@ async fn session_directory_reports_busy_and_missing_native_sessions_and_rejects_
             .client
             .sessions(&ListSessionsRequest {
                 limit: Some(51),
+                page: None,
                 ..Default::default()
             })
             .await
@@ -303,6 +307,7 @@ async fn session_directory_reports_busy_and_missing_native_sessions_and_rejects_
                 .client
                 .sessions(&ListSessionsRequest {
                     cursor: Some(cursor.into()),
+                    page: None,
                     ..Default::default()
                 })
                 .await
@@ -316,6 +321,7 @@ async fn session_directory_reports_busy_and_missing_native_sessions_and_rejects_
             .client
             .sessions(&ListSessionsRequest {
                 cwd: Some("relative".into()),
+                page: None,
                 ..Default::default()
             })
             .await

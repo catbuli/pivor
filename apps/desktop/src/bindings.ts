@@ -580,6 +580,7 @@ export type ListSessionsRequest = {
   query: string | null
   cursor: string | null
   limit: number | null
+  page?: number
 }
 
 export type GetSessionRequest = {
@@ -607,6 +608,7 @@ export type SessionSummary = {
 export type SessionList = {
   sessions: Array<SessionSummary>
   next_cursor: string | null
+  total?: number
 }
 
 export type SessionTaskSummary = {

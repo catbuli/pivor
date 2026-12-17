@@ -207,7 +207,7 @@ export function CliPage({
               className="empty:hidden"
             >
               <Collapsible.Content
-                className="animate-collapse bg-accent"
+                className="animate-collapse"
                 inert={cli.permission === 'read_only'}
               >
                 <SettingRow
