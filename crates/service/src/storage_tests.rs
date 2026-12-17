@@ -1,6 +1,236 @@
 use super::*;
 use pivor_core::{CliId, McpConnectionEvent, McpProtocolCheck, Settings, TaskState};
 
+#[derive(serde::Deserialize)]
+struct TaskStateCase {
+    state: TaskState,
+    active: bool,
+    terminal: bool,
+    recovered: TaskState,
+    history_cleanup: bool,
+    diagnostic: bool,
+}
+
+fn task_state_cases() -> Vec<TaskStateCase> {
+    serde_json::from_str(include_str!("../../core/tests/fixtures/task-states.json")).unwrap()
+}
+
+#[tokio::test]
+async fn task_state_contract_controls_recovery_and_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pivor.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let mut records = Vec::new();
+    for case in task_state_cases() {
+        let id = serde_json::to_value(case.state).unwrap();
+        let id = id.as_str().unwrap();
+        let mut task = session_task(id, id);
+        task.state = case.state;
+        task.updated_at = "2020-01-01T00:00:00.000Z".into();
+        task.output = format!("{id} output");
+        task.error = Some(format!("{id} detail"));
+        store.insert(task.clone(), None, "{}".into()).await.unwrap();
+        records.push((case, task));
+    }
+    let candidates = store
+        .history_candidates("2021-01-01T00:00:00.000Z".into(), vec![])
+        .await
+        .unwrap();
+    for (case, task) in &records {
+        assert_eq!(
+            candidates.task_ids.contains(&task.id),
+            case.history_cleanup,
+            "{}",
+            task.id
+        );
+    }
+    drop(store);
+
+    let store = Store::open(&path).await.unwrap();
+    for (case, task) in records {
+        let recovered = store.task(task.id.clone()).await.unwrap();
+        assert_eq!(recovered.state, case.recovered, "{}", task.id);
+        if case.terminal {
+            assert_eq!(
+                serde_json::to_value(recovered).unwrap(),
+                serde_json::to_value(task).unwrap()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn task_state_contract_controls_worktree_occupancy() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("pivor.sqlite3"))
+        .await
+        .unwrap();
+    for case in task_state_cases() {
+        let id = serde_json::to_value(case.state).unwrap();
+        let id = id.as_str().unwrap();
+        let session = id.replace('_', "-");
+        let mut task = session_task(id, &session);
+        task.state = case.state;
+        store.insert(task, None, "{}".into()).await.unwrap();
+        let (task, occupied) = store.session_worktree_task(session).await.unwrap();
+        assert_eq!(task.id, id);
+        assert_eq!(occupied, case.active, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_selects_only_terminal_task_states() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("pivor.sqlite3"))
+        .await
+        .unwrap();
+    let cases = task_state_cases();
+    for (index, case) in cases.iter().filter(|case| !case.diagnostic).enumerate() {
+        let id = format!("active-{index}");
+        let mut task = session_task(&id, &id);
+        task.state = case.state;
+        task.updated_at = "2025-01-01T00:00:00.000Z".into();
+        store.insert(task, None, "{}".into()).await.unwrap();
+        assert!(
+            store
+                .mcp_diagnostics(CliId::Codex, None)
+                .await
+                .unwrap()
+                .task
+                .is_none()
+        );
+    }
+    for (index, case) in cases.iter().filter(|case| case.diagnostic).enumerate() {
+        let id = format!("terminal-{index}");
+        let mut task = session_task(&id, &id);
+        task.state = case.state;
+        task.updated_at = format!("2020-01-0{}T00:00:00.000Z", index + 1);
+        task.error = Some(format!("{id} detail"));
+        store.insert(task.clone(), None, "{}".into()).await.unwrap();
+        let evidence = store
+            .mcp_diagnostics(CliId::Codex, None)
+            .await
+            .unwrap()
+            .task
+            .unwrap();
+        assert_eq!(evidence.task_id, id);
+        assert_eq!(evidence.state, case.state);
+        assert_eq!(evidence.finished_at, task.updated_at);
+        assert_eq!(evidence.error, task.error);
+    }
+}
+
+#[tokio::test]
+async fn legacy_task_defaults_survive_save_and_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pivor.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    let legacy = include_str!("../../core/tests/fixtures/legacy-task.json");
+    let request = r#"{ "cli_id": "codex", "prompt": "Continue the original work" }"#;
+    store
+        .insert(
+            session_task("legacy-first", "legacy-session"),
+            None,
+            "{}".into(),
+        )
+        .await
+        .unwrap();
+    store.run(move |connection| {
+        connection.execute(
+            "INSERT INTO tasks(id,idempotency_key,request,data) VALUES('legacy-turn','legacy-key',?1,?2)",
+            params![request, legacy],
+        ).map_err(failure)?;
+        Ok(())
+    }).await.unwrap();
+    let mut settings = store.settings().await.unwrap();
+    let cli = settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Codex)
+        .unwrap();
+    cli.permission = pivor_core::PermissionMode::AllowEdits;
+    store.save_settings(settings).await.unwrap();
+    let task = store.task("legacy-turn".into()).await.unwrap();
+    store.save_task(task).await.unwrap();
+    drop(store);
+
+    let store = Store::open(&path).await.unwrap();
+    let task = store.task("legacy-turn".into()).await.unwrap();
+    assert_eq!(task.kind, TaskKind::Standard);
+    assert!(!task.interactive_approval);
+    assert!(task.approvals.is_empty());
+    assert!(task.permission.is_none());
+    assert!(task.permission_context.is_none());
+    assert!(task.validation.is_none());
+    assert!(task.agent_id.is_none());
+    assert!(task.agent_name.is_none());
+    assert!(task.agent_fallback_reason.is_none());
+    assert!(task.summary_origin.is_none());
+    assert!(task.resolved_model.is_none());
+    assert!(task.resolved_reasoning_effort.is_none());
+    assert_eq!(
+        task.provider_session_id.as_deref(),
+        Some("legacy-native-session")
+    );
+    assert_eq!(task.output, "Original output ✓");
+    assert_eq!(task.session_id, "legacy-session");
+    assert_eq!(task.parent_task_id.as_deref(), Some("legacy-first"));
+    let history = store
+        .session(
+            pivor_core::GetSessionRequest {
+                session_id: task.session_id.clone(),
+                limit: None,
+                cursor: None,
+            },
+            TaskKind::Standard,
+        )
+        .await
+        .unwrap();
+    assert_eq!(history.session.latest_task_id, task.id);
+    assert!(history.session.has_native_session);
+    assert_eq!(
+        history
+            .tasks
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        ["legacy-first", "legacy-turn"]
+    );
+    assert_eq!(
+        store
+            .latest_session_task(CliId::Codex, "legacy-native-session".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        task.id
+    );
+    assert_eq!(
+        store
+            .idempotent_task(Some("legacy-key".into()), request.into())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        task.id
+    );
+    store
+        .run(move |connection| {
+            let (original, key): (String, String) = connection
+                .query_row(
+                    "SELECT request,idempotency_key FROM tasks WHERE id='legacy-turn'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(failure)?;
+            assert_eq!(original, request);
+            assert_eq!(key, "legacy-key");
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn recovery_marks_only_unresolved_deepseek_approvals_as_stop_unconfirmed() {
     let directory = tempfile::tempdir().unwrap();
@@ -1057,9 +1287,21 @@ async fn history_preserves_entire_session_until_process_cleanup_is_confirmed() {
         .unwrap();
     for id in ["first", "second"] {
         let mut task = session_task(id, "session");
+        if id == "second" {
+            task.state = TaskState::Running;
+        }
         task.updated_at = "2020-01-01T00:00:00.000Z".into();
         store.insert(task, None, "{}".into()).await.unwrap();
     }
+    let before = "2021-01-01T00:00:00.000Z";
+    assert!(
+        store
+            .history_candidates(before.into(), vec![])
+            .await
+            .unwrap()
+            .task_ids
+            .is_empty()
+    );
     store
         .save_task_process(
             "second".into(),
@@ -1071,10 +1313,10 @@ async fn history_preserves_entire_session_until_process_cleanup_is_confirmed() {
         )
         .await
         .unwrap();
-    let (selected, _) = store
-        .cleanup_history("2021-01-01T00:00:00.000Z".into(), vec![])
-        .await
-        .unwrap();
+    let mut task = store.task("second".into()).await.unwrap();
+    task.state = TaskState::Succeeded;
+    store.save_task(task.clone()).await.unwrap();
+    let (selected, _) = store.cleanup_history(before.into(), vec![]).await.unwrap();
     assert!(selected.task_ids.is_empty());
     store
         .run(|connection| {
@@ -1087,7 +1329,6 @@ async fn history_preserves_entire_session_until_process_cleanup_is_confirmed() {
         })
         .await
         .unwrap();
-    let task = store.task("second".into()).await.unwrap();
     store.save_task_and_clear_process(task).await.unwrap();
     let (selected, _) = store
         .cleanup_history("2021-01-01T00:00:00.000Z".into(), vec![])
@@ -1127,7 +1368,7 @@ async fn history_cleanup_keeps_complete_live_sessions_and_never_reuses_deleted_k
         (
             "live-second",
             "live",
-            TaskState::Queued,
+            TaskState::WaitingInput,
             "2020-01-02T00:00:00.000Z",
         ),
         (
@@ -1231,6 +1472,13 @@ async fn history_cleanup_keeps_complete_live_sessions_and_never_reuses_deleted_k
         .await
         .unwrap();
     assert_eq!(sessions.sessions[0].id, "new");
+    let live = sessions
+        .sessions
+        .iter()
+        .find(|session| session.id == "live")
+        .unwrap();
+    assert_eq!(live.latest_task_id, "live-second");
+    assert_eq!(live.state, TaskState::WaitingInput);
     assert_eq!(
         sessions
             .sessions

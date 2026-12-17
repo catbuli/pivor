@@ -1,0 +1,15 @@
+{
+  "id": "legacy-turn",
+  "session_id": "legacy-session",
+  "parent_task_id": "legacy-first",
+  "cli_id": "codex",
+  "cwd": "/workspace",
+  "prompt": "Continue the original work",
+  "state": "succeeded",
+  "created_at": "2020-01-01T00:00:00.000Z",
+  "updated_at": "2020-01-01T00:00:01.000Z",
+  "provider_session_id": "legacy-native-session",
+  "output": "Original output ✓",
+  "output_truncated": false,
+  "events": []
+}

@@ -140,6 +140,9 @@ impl Harness {
         .unwrap()
     }
     async fn mcp(&self) -> RunningService<RoleClient, ()> {
+        self.mcp_with(()).await
+    }
+    async fn mcp_with<C: rmcp::ClientHandler>(&self, client: C) -> RunningService<RoleClient, C> {
         static HTTP_TEST_TLS: std::sync::Once = std::sync::Once::new();
         HTTP_TEST_TLS.call_once(|| {
             let _ = rustls::ClientConfig::builder();
@@ -153,7 +156,8 @@ impl Harness {
                 format!("{}/mcp", discovery.endpoint),
             )
             .auth_header(discovery.mcp_token);
-        ().serve(StreamableHttpClientTransport::from_config(config))
+        client
+            .serve(StreamableHttpClientTransport::from_config(config))
             .await
             .unwrap()
     }
@@ -215,6 +219,7 @@ mod handoff;
 mod handoff_context;
 mod history;
 mod inputs;
+mod mcp_parity;
 mod models;
 mod output;
 mod scheduling;

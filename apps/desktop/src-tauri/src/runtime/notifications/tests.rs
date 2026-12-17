@@ -37,21 +37,56 @@ fn summary_tasks_neither_notify_nor_advance_the_business_watermark() {
 }
 
 #[test]
-fn notifications_skip_history_and_track_preexisting_active_tasks() {
-    let mut tracker = TaskTracker::default();
-    let old = task("old", TaskState::Succeeded, "1");
-    assert!(
-        tracker
-            .observe(&[old.clone(), task("running", TaskState::Running, "2")])
-            .is_empty()
-    );
-    let completed = [task("running", TaskState::Failed, "3")];
-    let notifications = tracker.observe(&completed);
-    assert_eq!(notifications.len(), 1);
-    assert_eq!(notifications[0].0.id, "running");
-    assert_eq!(notifications[0].1, TaskNotification::Failed);
-    assert!(tracker.observe(&completed).is_empty());
-    assert!(tracker.observe(&[old]).is_empty());
+fn shared_task_states_preserve_notification_transitions() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        state: TaskState,
+        terminal: bool,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../../../../crates/core/tests/fixtures/task-states.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let mut tracker = TaskTracker::default();
+        let observed = [task("current", TaskState::Running, "2")];
+        let old = [task("history", case.state, "1")];
+        if case.terminal {
+            assert!(
+                tracker
+                    .observe(&[old[0].clone(), observed[0].clone()])
+                    .is_empty()
+            );
+            assert!(tracker.observe(&observed).is_empty());
+            assert!(tracker.observe(&old).is_empty());
+        }
+        assert!(TaskTracker::default().observe(&old).is_empty());
+        let mut tracker = TaskTracker::default();
+        tracker.observe(&observed);
+        let updated = [task("current", case.state, "3")];
+        let expected = match case.state {
+            TaskState::Succeeded => Some(TaskNotification::Completed),
+            TaskState::Failed => Some(TaskNotification::Failed),
+            TaskState::Interrupted => Some(TaskNotification::Interrupted),
+            TaskState::WaitingInput => Some(TaskNotification::Approval),
+            _ => None,
+        };
+        assert_eq!(
+            tracker
+                .observe(&updated)
+                .into_iter()
+                .map(|(task, notification)| (task.id.as_str(), notification))
+                .collect::<Vec<_>>(),
+            expected
+                .map(|notification| ("current", notification))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{:?}",
+            case.state
+        );
+        let same_state = [task("current", case.state, "4")];
+        assert!(tracker.observe(&same_state).is_empty());
+    }
 }
 
 #[test]

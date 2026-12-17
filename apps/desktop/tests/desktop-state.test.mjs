@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
@@ -23,6 +24,7 @@ const {
   approvalStatus,
   handoffContext,
   handoffWorkspace,
+  isTaskActive,
   taskPermission,
   permissionChange,
   permissionSource,
@@ -122,6 +124,33 @@ const { demoEpoch, motionForTask, transitionProgress } = await load(
 const { demoAgents, demoTimeline } = await load('../src/pages/topology/demo.ts')
 const { palettes } = await load('../src/pages/topology/palette.ts')
 await loader.unregister()
+
+test('task state fixture matches desktop activity and generated bindings', async () => {
+  const read = (path) => readFile(new URL(path, import.meta.url), 'utf8')
+  const [fixture, bindings] = await Promise.all([
+    read('../../../crates/core/tests/fixtures/task-states.json'),
+    read('../src/bindings.ts'),
+  ])
+  const rows = JSON.parse(fixture)
+  const declaration = bindings.match(
+    /^export type TaskState =([\s\S]*?)(?=^export |$(?![\s\S]))/m,
+  )
+  assert.ok(declaration)
+  const variants = declaration[1]
+    .trim()
+    .replace(/^\|/, '')
+    .split('|')
+    .map((token) => {
+      const variant = token.trim().match(/^'([a-z_]+)'$/)
+      assert.ok(variant, token)
+      return variant[1]
+    })
+  assert.equal(new Set(rows.map(({ state }) => state)).size, rows.length)
+  assert.deepEqual(variants.sort(), rows.map(({ state }) => state).sort())
+  for (const { state, active } of rows) {
+    assert.equal(isTaskActive(state), active, state)
+  }
+})
 
 test('account settings require the current CLI entry to report authorization', () => {
   const config = { id: 'zcode', executable: '/bin/zcode' }

@@ -22,6 +22,46 @@ const DEEPSEEK_CANCEL_CLOSE_GRACE: Duration = Duration::from_secs(1);
 const DEEPSEEK_ACP_EOF: &str = "deepseek_acp_eof";
 type OutputEvent = Result<(bool, String, bool), ApiError>;
 
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct ExecutionGates {
+    pub retry: Option<ExecutionGate<()>>,
+    pub settlement: Option<ExecutionGate<bool>>,
+    pub approval: Option<ExecutionGate<ApprovalExpiry>>,
+}
+
+#[cfg(test)]
+pub(super) struct ApprovalExpiry {
+    pub deadline: Instant,
+    pub decisions_at_expiry: oneshot::Sender<usize>,
+}
+
+#[cfg(test)]
+pub(super) struct ExecutionGate<T> {
+    pub prompt: String,
+    pub ready: oneshot::Sender<String>,
+    pub release: oneshot::Receiver<T>,
+}
+
+#[cfg(test)]
+async fn wait_for_execution_gate<T>(gate: Option<ExecutionGate<T>>, id: &str) -> Option<T> {
+    let ExecutionGate { ready, release, .. } = gate?;
+    ready.send(id.into()).ok()?;
+    release.await.ok()
+}
+
+#[cfg(test)]
+fn take_matching_gate<T>(
+    gate: &mut Option<ExecutionGate<T>>,
+    prompt: &str,
+) -> Option<ExecutionGate<T>> {
+    if gate.as_ref().is_some_and(|gate| gate.prompt == prompt) {
+        gate.take()
+    } else {
+        None
+    }
+}
+
 fn event_text_bytes(event: &TaskEvent) -> usize {
     event.text.len()
         + event
@@ -280,6 +320,14 @@ impl TaskManager {
         );
         let mut result = self.save_finished_task(task, cleanup_confirmed).await;
         if result.is_err() {
+            #[cfg(test)]
+            {
+                let gate = take_matching_gate(
+                    &mut self.0.execution_gates.lock().await.retry,
+                    &task.prompt,
+                );
+                wait_for_execution_gate(gate, &task.id).await;
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
             result = self.save_finished_task(task, cleanup_confirmed).await;
         }
@@ -530,11 +578,24 @@ impl TaskManager {
             let mut ended = None;
             let mut output_open = true;
             let mut stop_reason = None;
+            #[cfg(test)]
+            let mut decisions_at_expiry = None;
             loop {
                 if ended.is_some() && !output_open {
                     break;
                 }
                 let expires = channel.as_ref().and_then(|c| c.deadline());
+                #[cfg(test)]
+                let expires = if let Some(channel) = channel.as_mut().filter(|channel| channel.waiting_for_input()) {
+                    let gate = take_matching_gate(&mut self.0.execution_gates.lock().await.approval, &request.prompt);
+                    if let Some(expiry) = wait_for_execution_gate(gate, &id).await {
+                        channel.set_pending_deadlines(expiry.deadline);
+                        decisions_at_expiry = Some(expiry.decisions_at_expiry);
+                    }
+                    channel.deadline()
+                } else {
+                    expires
+                };
                 let waiting = channel.as_ref().is_some_and(|c| c.waiting_for_input());
                 tokio::select! {
                     biased;
@@ -548,6 +609,10 @@ impl TaskManager {
                         break;
                     }
                     _ = tokio::time::sleep_until(expires.unwrap_or_else(Instant::now)), if expires.is_some() => {
+                        #[cfg(test)]
+                        if let Some(observed) = decisions_at_expiry.take() {
+                            let _ = observed.send(responses.len());
+                        }
                         stop_reason = Some(if active.record.lock().await.state == TaskState::WaitingInput {
                             "approval_timeout"
                         } else {
@@ -752,6 +817,18 @@ impl TaskManager {
         let cleanup = match timeout_cleanup {
             Some(result) => result,
             None => process.terminate_process_tree().await,
+        };
+        #[cfg(test)]
+        let cleanup = {
+            let gate = take_matching_gate(
+                &mut self.0.execution_gates.lock().await.settlement,
+                &request.prompt,
+            );
+            if wait_for_execution_gate(gate, &id).await == Some(false) {
+                Err(std::io::Error::other("fixture cleanup unconfirmed"))
+            } else {
+                cleanup
+            }
         };
         if cleanup.is_err() && deepseek_acp {
             if let Some(patch) = temporary_file {

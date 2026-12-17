@@ -115,6 +115,13 @@ impl<'a> Channel<'a> {
             .min()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_pending_deadlines(&mut self, deadline: Instant) {
+        for pending in &mut self.pending {
+            pending.deadline = deadline;
+        }
+    }
+
     async fn send(&mut self, frame: &Value) -> Result<(), ApiError> {
         let stdin = self.input.as_mut().ok_or_else(stale)?;
         let mut bytes = Vec::new();

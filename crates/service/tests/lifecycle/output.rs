@@ -1,6 +1,212 @@
 use super::*;
 
 #[tokio::test]
+async fn summary_and_standard_tasks_have_distinct_output_rules() {
+    let harness = Harness::new().await;
+    context_summary::configure(&harness, CliId::Codex, 2).await;
+    let mut request = harness.request("schema-final");
+    request.output_schema = Some(json!({
+        "type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}
+    }));
+    let standard = harness.client.start(&request).await.unwrap();
+    let standard = harness.finished(&standard.id).await;
+    assert_eq!(standard.state, TaskState::Succeeded);
+    assert_eq!(standard.validation, Some(OutputValidation::Valid));
+    assert_eq!(standard.output, "Checking\n{\"answer\":\"complete\"}");
+    assert!(standard.answer_span.is_some());
+    assert!(standard.provider_session_id.is_some());
+    assert!(!standard.events.is_empty());
+    let logs = harness.dir.path().join("data/logs");
+    assert_eq!(
+        std::fs::read_to_string(logs.join(format!("{}.output.txt", standard.id))).unwrap(),
+        standard.output
+    );
+
+    let source = handoff::start(&harness, "summary-source:success").await;
+    let request = context_summary::request(&source, CliId::Codex);
+    let target = handoff::handoff(&harness, &request).await;
+    let summary = harness.finished(context_summary::summary_id(&target)).await;
+    assert_eq!(summary.kind, TaskKind::ContextSummary);
+    assert_eq!(summary.state, TaskState::Succeeded);
+    assert_eq!(summary.validation, Some(OutputValidation::Valid));
+    assert_eq!(
+        serde_json::from_str::<Value>(&summary.output).unwrap()["objective"],
+        "native schema"
+    );
+    assert!(summary.provider_session_id.is_none());
+    assert!(summary.answer_span.is_none());
+    assert!(summary.events.is_empty());
+    assert!(!logs.join(format!("{}.output.txt", summary.id)).exists());
+    assert!(!logs.join(format!("{}.jsonl", summary.id)).exists());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn unpersisted_terminal_task_recovers_as_interrupted_without_replay() {
+    let harness = Harness::new().await;
+    let data = harness.dir.path().join("data");
+    let database = data.join("pivor.sqlite3");
+    let mut settings = harness.client.settings().await.unwrap();
+    settings.max_concurrent_tasks = 1;
+    harness.client.save_settings(&settings).await.unwrap();
+    let stable = handoff::start(&harness, "already completed").await;
+    assert_eq!(stable.state, TaskState::Succeeded);
+    let read_persisted = |id: &str| -> Value {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let record: String = connection
+            .query_row("SELECT data FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .unwrap();
+        serde_json::from_str(&record).unwrap()
+    };
+    let stable_data = read_persisted(&stable.id);
+    let stable_done = harness.completion(&stable.id).await;
+
+    let (connected, ready) = tokio::sync::oneshot::channel();
+    let (updates, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let client = harness.client.clone();
+    let listener = tokio::spawn(async move {
+        client
+            .watch_task_events(
+                || connected.send(()).unwrap(),
+                |event| updates.send(event).unwrap(),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection.busy_timeout(Duration::from_secs(5)).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_settlement BEFORE UPDATE ON tasks
+         WHEN json_extract(NEW.data, '$.prompt')='settlement-gate'
+         AND json_extract(NEW.data, '$.state') IN ('succeeded','failed','cancelled','interrupted')
+         BEGIN SELECT RAISE(ABORT, 'fixture settlement rejected'); END",
+        )
+        .unwrap();
+    let mut request = harness.request("settlement-gate");
+    request.idempotency_key = Some("settlement-recovery".into());
+    let task = harness.client.start(&request).await.unwrap();
+    wait_until_running(&harness.client, &task.id).await;
+    let queued = harness
+        .client
+        .start(&harness.request("next slot"))
+        .await
+        .unwrap();
+    assert_eq!(
+        harness.client.task(&queued.id).await.unwrap().state,
+        TaskState::Queued
+    );
+    std::fs::write(
+        harness
+            .workspace
+            .join(format!("fixture-release-{}", task.id)),
+        "",
+    )
+    .unwrap();
+    let terminal = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.task_id == task.id && event.state.is_terminal() {
+                break event;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(terminal.state, TaskState::Succeeded);
+    assert_eq!(terminal.session_id, task.session_id);
+    assert_eq!(terminal.kind, TaskKind::Standard);
+    let snapshot = harness.client.task(&task.id).await.unwrap();
+    assert_eq!(snapshot.state, TaskState::Succeeded);
+    assert_eq!(snapshot.output, "fixture ready");
+    assert!(snapshot.provider_session_id.is_some());
+    let done = harness.completion(&task.id).await;
+    assert_eq!(done["state"], "succeeded");
+    assert_eq!(done["output"], snapshot.output);
+    assert_eq!(
+        done["provider_session_id"],
+        json!(snapshot.provider_session_id)
+    );
+    assert_eq!(read_persisted(&task.id)["state"], "running");
+    assert_eq!(
+        harness.finished(&queued.id).await.state,
+        TaskState::Succeeded
+    );
+    let queued_data = read_persisted(&queued.id);
+    let queued_done = harness.completion(&queued.id).await;
+    let executions = harness.workspace.join("settlement-executions");
+    let expected_executions = format!("{}\n", task.id);
+    assert_eq!(
+        std::fs::read_to_string(&executions).unwrap(),
+        expected_executions
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while harness.client.health().await.unwrap().active_tasks != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    harness.client.shutdown().await.unwrap();
+    harness.server.await.unwrap().unwrap();
+    listener.await.unwrap().unwrap();
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            event.task_id != task.id || !event.state.is_terminal(),
+            "{event:?}"
+        );
+    }
+
+    connection
+        .execute_batch("DROP TRIGGER reject_settlement")
+        .unwrap();
+    drop(connection);
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    let recovered = client.task(&task.id).await.unwrap();
+    assert_eq!(recovered.id, task.id);
+    assert_eq!(recovered.session_id, task.session_id);
+    assert_eq!(recovered.state, TaskState::Interrupted);
+    let error = recovered.error.unwrap();
+    assert!(
+        error.contains("background service exited unexpectedly"),
+        "{error}"
+    );
+    assert!(error.contains("The task was not replayed"), "{error}");
+    assert_eq!(
+        recovered.failure.unwrap().category,
+        TaskFailureCategory::Interrupted
+    );
+    assert_eq!(read_persisted(&task.id)["state"], "interrupted");
+    assert_eq!(read_persisted(&stable.id), stable_data);
+    assert_eq!(read_persisted(&queued.id), queued_data);
+    let read_done = |id: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(harness.ipc.0.join(format!("{id}.done"))).unwrap())
+            .unwrap()
+    };
+    assert_eq!(read_done(&stable.id), stable_done);
+    assert_eq!(read_done(&queued.id), queued_done);
+    let done = read_done(&task.id);
+    assert_eq!(done["state"], "interrupted");
+    assert_eq!(done["error"], error);
+    let replay = client.start(&request).await.unwrap();
+    assert_eq!(
+        (replay.id, replay.state, replay.dispatch_created),
+        (task.id, TaskState::Interrupted, Some(false))
+    );
+    assert_eq!(client.health().await.unwrap().active_tasks, 0);
+    assert_eq!(
+        std::fs::read_to_string(executions).unwrap(),
+        expected_executions
+    );
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn zcode_retains_tools_and_observed_settings_while_streaming_answer_text() {
     let harness = Harness::new().await;
     let client = harness.client.clone();

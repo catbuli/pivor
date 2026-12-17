@@ -11,6 +11,12 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+#[cfg(test)]
+pub(super) struct AdmissionGate {
+    pub keys: Vec<String>,
+    pub ready: tokio::sync::mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
+}
+
 enum Origin {
     New,
     Resume(Box<TaskRecord>),
@@ -873,6 +879,9 @@ impl TaskManager {
                 return Err(error);
             }
         };
+        #[cfg(test)]
+        self.wait_before_admission(request.idempotency_key.as_deref(), &id)
+            .await;
         let guard = self.0.starts.lock().await;
         let checked = self
             .recheck_submission(
@@ -981,6 +990,26 @@ impl TaskManager {
         Ok(None)
     }
 
+    #[cfg(test)]
+    async fn wait_before_admission(&self, key: Option<&str>, id: &str) {
+        let ready = self
+            .0
+            .admission_gate
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|gate| {
+                key.filter(|key| gate.keys.iter().any(|expected| expected == key))
+                    .map(|_| gate.ready.clone())
+            });
+        if let Some(ready) = ready {
+            let (release, released) = oneshot::channel();
+            if ready.send((id.into(), release)).is_ok() {
+                let _ = released.await;
+            }
+        }
+    }
+
     fn dispatch_receipt(&self, mut record: TaskRecord, created: bool) -> TaskRecord {
         record.dispatch_created = Some(created);
         if record.interactive_approval {
@@ -994,5 +1023,278 @@ impl TaskManager {
             record.wait_command = None;
         }
         record
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn legacy_turn() -> TaskRecord {
+        serde_json::from_str(include_str!(
+            "../../../core/tests/fixtures/legacy-task.json"
+        ))
+        .unwrap()
+    }
+
+    fn request() -> StartTaskRequest {
+        serde_json::from_value(json!({"cli_id":"codex","cwd":"/workspace","prompt":"run"})).unwrap()
+    }
+
+    fn cli(id: CliId, permission: PermissionMode) -> CliConfig {
+        let mut config = Settings::default()
+            .clis
+            .into_iter()
+            .find(|cli| cli.id == id)
+            .unwrap();
+        config.permission = permission;
+        config
+    }
+
+    fn handoff_info() -> TaskHandoff {
+        serde_json::from_value(json!({
+            "source_task_id": "source",
+            "source_session_id": "source-session",
+            "source_cli_id": "codex",
+            "workspace": "source",
+            "include_prompt": false,
+            "include_output": false,
+            "include_changes": false
+        }))
+        .unwrap()
+    }
+
+    fn preset(cli_id: CliId, permission: Option<PermissionMode>) -> AgentConfig {
+        AgentConfig {
+            id: AgentId("agt_rules".into()),
+            name: "Rules".into(),
+            cli_id,
+            enabled: true,
+            description: None,
+            model: None,
+            reasoning_effort: None,
+            permission,
+            worktree: None,
+            instructions: None,
+        }
+    }
+
+    #[test]
+    fn permission_precedence_preserves_handoff_and_fallback() {
+        use PermissionMode::{AllowEdits, ReadOnly};
+        let mut task = legacy_turn();
+        task.permission = Some(ReadOnly);
+        let mut input = ResolvedTaskInput::context_summary(CliId::Codex);
+        input.agent_permission = Some(AllowEdits);
+        input.agent_fallback_reason = Some(AgentFallbackReason::Deleted);
+        let fallback = Origin::Resume(Box::new(task.clone()));
+        let handoff = Origin::Handoff(Box::new(task), handoff_info(), false);
+        for (origin, requested, expected, source) in [
+            (
+                &handoff,
+                Some(AllowEdits),
+                AllowEdits,
+                PermissionSource::Request,
+            ),
+            (&handoff, None, ReadOnly, PermissionSource::HandoffDefault),
+            (
+                &fallback,
+                Some(AllowEdits),
+                AllowEdits,
+                PermissionSource::Request,
+            ),
+            (&fallback, None, ReadOnly, PermissionSource::ResumeFallback),
+            (&Origin::New, None, AllowEdits, PermissionSource::Agent),
+        ] {
+            let mut config = cli(CliId::Codex, AllowEdits);
+            let context = resolve_permissions(&mut config, requested, &input, origin, 17).unwrap();
+            assert_eq!(context.source, source);
+            assert_eq!(context.configured, AllowEdits);
+            assert_eq!(context.settings_revision, 17);
+            assert_eq!(config.permission, expected);
+        }
+    }
+
+    #[test]
+    fn resume_without_agent_fallback_uses_current_defaults() {
+        use PermissionMode::{AllowEdits, ReadOnly};
+        let mut previous = legacy_turn();
+        previous.permission = Some(ReadOnly);
+        let mut agent = preset(CliId::Codex, Some(AllowEdits));
+        previous.agent_id = Some(agent.id.clone());
+        agent.instructions = Some("Only on the first turn".into());
+        let origin = Origin::Resume(Box::new(previous));
+        let settings = Settings {
+            agents: vec![agent.clone()],
+            ..Settings::default()
+        };
+        let input = ResolvedTaskInput::resolve(&mut request(), &origin, &settings).unwrap();
+        assert_eq!(input.agent_id, Some(agent.id));
+        assert!(input.agent_fallback_reason.is_none());
+        assert!(input.instructions.is_none());
+        let mut config = cli(CliId::Codex, AllowEdits);
+        let context = resolve_permissions(&mut config, None, &input, &origin, 2).unwrap();
+        assert_eq!(context.previous_permission, Some(ReadOnly));
+        assert_eq!(context.source, PermissionSource::Agent);
+        assert_eq!(config.permission, AllowEdits);
+
+        let mut settings = settings;
+        settings.agents[0].permission = None;
+        let input = ResolvedTaskInput::resolve(&mut request(), &origin, &settings).unwrap();
+        let context = resolve_permissions(&mut config, None, &input, &origin, 3).unwrap();
+        assert_eq!(context.source, PermissionSource::Settings);
+        assert_eq!(config.permission, AllowEdits);
+    }
+
+    #[test]
+    fn legacy_missing_permission_does_not_imply_read_only() {
+        let mut previous = legacy_turn();
+        previous.agent_id = Some(preset(CliId::Codex, None).id);
+        let origin = Origin::Resume(Box::new(previous));
+        let input =
+            ResolvedTaskInput::resolve(&mut request(), &origin, &Settings::default()).unwrap();
+        assert_eq!(
+            input.agent_fallback_reason,
+            Some(AgentFallbackReason::Deleted)
+        );
+        let mut config = cli(CliId::Codex, PermissionMode::AllowEdits);
+        let context = resolve_permissions(&mut config, None, &input, &origin, 2).unwrap();
+        assert_eq!(context.previous_permission, None);
+        assert_eq!(context.source, PermissionSource::Settings);
+        assert_eq!(config.permission, PermissionMode::AllowEdits);
+    }
+
+    #[test]
+    fn agent_permission_never_exceeds_the_cli_limit() {
+        let agent = preset(CliId::Codex, Some(PermissionMode::AllowEdits));
+        let mut request = request();
+        request.cli_id = None;
+        request.agent_id = Some(agent.id.clone());
+        let settings = Settings {
+            agents: vec![agent],
+            ..Settings::default()
+        };
+        let input = ResolvedTaskInput::resolve(&mut request, &Origin::New, &settings).unwrap();
+        let mut config = cli(CliId::Codex, PermissionMode::ReadOnly);
+        let error = resolve_permissions(&mut config, None, &input, &Origin::New, 1).unwrap_err();
+        assert_eq!(error.code, "permission_escalation_denied");
+        let context = resolve_permissions(
+            &mut config,
+            Some(PermissionMode::ReadOnly),
+            &input,
+            &Origin::New,
+            1,
+        )
+        .unwrap();
+        assert_eq!(context.source, PermissionSource::Request);
+        assert_eq!(config.permission, PermissionMode::ReadOnly);
+    }
+
+    #[test]
+    fn handoff_resume_cannot_inherit_previous_write_permission() {
+        let mut previous = legacy_turn();
+        previous.permission = Some(PermissionMode::AllowEdits);
+        previous.handoff = Some(handoff_info());
+        let origin = Origin::Resume(Box::new(previous));
+        let mut config = cli(CliId::Codex, PermissionMode::AllowEdits);
+        let input = ResolvedTaskInput::context_summary(CliId::Codex);
+        let context = resolve_permissions(&mut config, None, &input, &origin, 1).unwrap();
+        assert_eq!(
+            context.previous_permission,
+            Some(PermissionMode::AllowEdits)
+        );
+        assert_eq!(context.source, PermissionSource::HandoffDefault);
+        assert_eq!(config.permission, PermissionMode::ReadOnly);
+    }
+
+    #[test]
+    fn zcode_resume_distinguishes_explicit_and_preset_overrides() {
+        let mut agent = preset(CliId::Zcode, None);
+        agent.model = Some("preset-model".into());
+        agent.reasoning_effort = Some("high".into());
+        let mut previous = legacy_turn();
+        previous.cli_id = CliId::Zcode;
+        previous.agent_id = Some(agent.id.clone());
+        let origin = Origin::Resume(Box::new(previous));
+        let settings = Settings {
+            agents: vec![agent.clone()],
+            ..Settings::default()
+        };
+        let mut request = request();
+        request.cli_id = Some(CliId::Zcode);
+        let input = ResolvedTaskInput::resolve(&mut request, &origin, &settings).unwrap();
+        assert_eq!(input.agent_id, Some(agent.id));
+        assert_eq!((request.model, request.reasoning_effort), (None, None));
+        for (model, effort) in [(Some("explicit"), None), (None, Some("high"))] {
+            request.model = model.map(str::to_owned);
+            request.reasoning_effort = effort.map(str::to_owned);
+            let error = ResolvedTaskInput::resolve(&mut request, &origin, &settings)
+                .err()
+                .unwrap();
+            assert_eq!(error.code, "unsupported_capability");
+            assert!(error.message.contains("ZCode resumes with the session"));
+        }
+    }
+
+    #[tokio::test]
+    async fn capability_errors_keep_their_current_precedence() {
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().canonicalize().unwrap();
+        let store = crate::storage::Store::open(&data.join("pivor.sqlite3"))
+            .await
+            .unwrap();
+        let manager = TaskManager::new(
+            store.clone(),
+            data.clone(),
+            Arc::new(service_log::ServiceLog::new(data.clone())),
+            ServiceOrigin::Cli,
+        );
+        let mut request = request();
+        request.cwd = data.display().to_string();
+        request.cli_id = Some(CliId::Hermes);
+        request.reasoning_effort = Some("high".into());
+        request.model = Some("".into());
+        request.output_schema = Some(json!({"type":"unknown"}));
+        let error = manager.start(request.clone()).await.unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("Model and reasoning effort"));
+        request.model = None;
+        request.reasoning_effort = None;
+        let error = manager.start(request.clone()).await.unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("Invalid output_schema"));
+        request.output_schema = Some(json!({"type":"object"}));
+        let error = manager.start(request.clone()).await.unwrap_err();
+        assert_eq!(error.code, "unsupported_capability");
+        assert!(error.message.contains("output_schema"));
+        request.output_schema = None;
+        assert_eq!(
+            manager.start(request).await.unwrap_err().code,
+            "cli_unavailable"
+        );
+        assert!(store.task_ids().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn canonical_requests_preserve_legacy_and_agent_shapes() {
+        let direct = r#"{"cli_id":"codex","cwd":"/workspace","prompt":"run","idempotency_key":"key","timeout_secs":null}"#;
+        let mut start: StartTaskRequest = serde_json::from_str(direct).unwrap();
+        assert_eq!(canonical_dispatch(&start, None).unwrap(), direct);
+        let agent = preset(CliId::Codex, None).id;
+        start.cli_id = None;
+        start.agent_id = Some(agent.clone());
+        assert_eq!(
+            canonical_dispatch(&start, Some(&agent)).unwrap(),
+            r#"{"agent_id":"agt_rules","cwd":"/workspace","idempotency_key":"key","prompt":"run"}"#
+        );
+        let handoff: HandoffTaskRequest = serde_json::from_value(json!({
+            "source_task_id": "previous", "agent_id": agent, "prompt":"run", "idempotency_key":"key"
+        }))
+        .unwrap();
+        assert_eq!(
+            canonical_dispatch(&handoff, handoff.agent_id.as_ref()).unwrap(),
+            r#"{"agent_id":"agt_rules","idempotency_key":"key","prompt":"run","source_task_id":"previous"}"#
+        );
     }
 }

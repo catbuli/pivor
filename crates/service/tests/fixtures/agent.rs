@@ -337,7 +337,21 @@ fn main() {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
-    if prompt == "dependency-gate" {
+    if prompt == "settlement-gate" {
+        use std::io::Write;
+        let mut executions = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("settlement-executions")
+            .unwrap();
+        writeln!(
+            executions,
+            "{}",
+            std::env::var("PIVOR_PARENT_TASK_ID").unwrap()
+        )
+        .unwrap();
+    }
+    if matches!(prompt, "dependency-gate" | "settlement-gate") {
         let id = std::env::var("PIVOR_PARENT_TASK_ID").unwrap();
         let release = format!("fixture-release-{id}");
         while !Path::new(&release).exists() {

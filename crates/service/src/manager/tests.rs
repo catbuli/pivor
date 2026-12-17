@@ -1,5 +1,6 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path};
+use tokio::sync::{mpsc, oneshot};
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -665,6 +666,7 @@ async fn dropping_submission_after_insert_registers_and_runs_once_on_same_key_re
 async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
     let fixture = Fixture::new().await;
     let manager = &fixture.manager;
+    let mut updates = manager.subscribe();
     rusqlite::Connection::open(fixture.directory.path().join("pivor.sqlite3"))
         .unwrap()
         .execute_batch(
@@ -683,6 +685,32 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
     assert_eq!(terminal.state, TaskState::Succeeded);
     assert_eq!(terminal.output, "fixture answer");
     fixture.wait_until_idle().await;
+    assert_eq!(manager.active_count().await, 0);
+    let mut finished_events = Vec::new();
+    while let Ok(event) = updates.try_recv() {
+        if event.task_id == task.id && event.state.is_terminal() {
+            finished_events.push(event);
+        }
+    }
+    assert_eq!(finished_events.len(), 1);
+    let event = &finished_events[0];
+    assert_eq!(event.task_id, task.id);
+    assert_eq!(event.session_id, task.session_id);
+    assert_eq!(event.state, TaskState::Succeeded);
+    assert_eq!(event.kind, TaskKind::Standard);
+    let done: serde_json::Value = serde_json::from_slice(
+        &fs::read(crate::ipc::ipc_dir(&manager.0.data_dir).join(format!("{}.done", task.id)))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done["state"], "succeeded");
+    assert_eq!(done["output"], "fixture answer");
+    assert_eq!(done["provider_session_id"], "native-session");
+    assert!(
+        manager.0.active.lock().await[&task.id]
+            .persistence_failed
+            .load(Ordering::Relaxed)
+    );
     assert_eq!(
         manager.0.store.task(task.id.clone()).await.unwrap().state,
         TaskState::Running
@@ -695,6 +723,7 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
     assert!(!manager.0.active.lock().await.is_empty());
     assert!(manager.active_tasks().await.is_empty());
     let retried = manager.start(request).await.unwrap();
+    assert_eq!(retried.dispatch_created, Some(false));
     assert_eq!((retried.id, retried.state), (task.id, terminal.state));
     let sessions = manager
         .sessions(ListSessionsRequest::default(), TaskKind::Standard)
@@ -730,6 +759,710 @@ async fn failed_terminal_write_retains_snapshot_and_releases_scheduler_slot() {
     assert_eq!(
         manager.0.store.task(next.id).await.unwrap().state,
         TaskState::Succeeded
+    );
+}
+
+fn admission_repository(fixture: &Fixture) -> std::path::PathBuf {
+    let repository = fixture.manager.0.data_dir.join("admission-repository");
+    fs::create_dir(&repository).unwrap();
+    let git = crate::git::Git::new(&repository);
+    git.output(["init", "-q"]).unwrap();
+    git.output([
+        "-c",
+        "user.name=Pivor Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=.git/no-hooks",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "Initial",
+    ])
+    .unwrap();
+    repository
+}
+
+fn worktree_request(fixture: &Fixture, repo: &Path, key: &str) -> StartTaskRequest {
+    StartTaskRequest {
+        cwd: repo.to_str().unwrap().into(),
+        worktree: Some(true),
+        idempotency_key: Some(key.into()),
+        ..fixture.request(key)
+    }
+}
+
+type AdmissionArrival = (String, oneshot::Sender<()>);
+
+async fn install_admission_gate(
+    manager: &TaskManager,
+    keys: &[&str],
+) -> mpsc::UnboundedReceiver<AdmissionArrival> {
+    let (ready, arrivals) = mpsc::unbounded_channel();
+    *manager.0.admission_gate.lock().await = Some(super::submission::AdmissionGate {
+        keys: keys.iter().map(|key| (*key).into()).collect(),
+        ready,
+    });
+    arrivals
+}
+
+async fn admission_arrival(
+    arrivals: &mut mpsc::UnboundedReceiver<AdmissionArrival>,
+) -> AdmissionArrival {
+    tokio::time::timeout(Duration::from_secs(10), arrivals.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn assert_worktree_registrations(fixture: &Fixture, repo: &Path, ids: &[&str]) {
+    let git = crate::git::Git::new(repo);
+    let managed = fixture.manager.0.data_dir.join("worktrees");
+    let expected_paths: BTreeSet<_> = ids
+        .iter()
+        .map(|id| managed.join(id).display().to_string())
+        .collect();
+    let directories: BTreeSet<_> = fs::read_dir(&managed)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().display().to_string())
+        .collect();
+    assert_eq!(directories, expected_paths);
+    let listed =
+        String::from_utf8(git.output(["worktree", "list", "--porcelain"]).unwrap()).unwrap();
+    let listed: BTreeSet<_> = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .collect();
+    let mut expected = expected_paths;
+    expected.insert(repo.display().to_string());
+    assert_eq!(listed, expected.iter().map(String::as_str).collect());
+    let branches = String::from_utf8(
+        git.output(["branch", "--list", "--format=%(refname:short)", "pivor/*"])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        branches
+            .lines()
+            .map(str::trim)
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        ids.iter()
+            .map(|id| format!("pivor/{}", &id[..12]))
+            .collect()
+    );
+}
+
+#[tokio::test]
+async fn prepared_worktrees_with_the_same_key_register_only_one_task() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let repo = admission_repository(&fixture);
+    let executions = manager.0.data_dir.join("admission-executions");
+    fixture.before_output(&format!(
+        "printf '%s\\n' \"$PIVOR_PARENT_TASK_ID\" >> '{}'",
+        executions.display()
+    ));
+    let request = worktree_request(&fixture, &repo, "same-prepared-key");
+    let mut arrivals = install_admission_gate(manager, &["same-prepared-key"]).await;
+    let dispatch = async |request: StartTaskRequest| manager.start(request).await.unwrap();
+    let release = async {
+        let (left, release_left) = admission_arrival(&mut arrivals).await;
+        let (right, release_right) = admission_arrival(&mut arrivals).await;
+        assert_ne!(left, right);
+        assert_worktree_registrations(&fixture, &repo, &[&left, &right]);
+        release_left.send(()).unwrap();
+        release_right.send(()).unwrap();
+    };
+    let (left, right, ()) = tokio::join!(
+        dispatch(request.clone()),
+        dispatch(request.clone()),
+        release
+    );
+    *manager.0.admission_gate.lock().await = None;
+    assert_eq!(left.id, right.id);
+    assert_eq!(
+        [left.dispatch_created, right.dispatch_created]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        [Some(true), Some(false)].into_iter().collect()
+    );
+    assert_eq!(
+        manager.0.store.task_ids().await.unwrap(),
+        [left.id.clone()].into_iter().collect()
+    );
+    assert_eq!(
+        manager.wait(&left.id, 5, None).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+    assert_worktree_registrations(&fixture, &repo, &[&left.id]);
+    let replay = manager.start(request).await.unwrap();
+    assert_eq!(replay.id, left.id);
+    assert_eq!(replay.dispatch_created, Some(false));
+    fixture.wait_until_idle().await;
+    assert_eq!(
+        fs::read_to_string(executions).unwrap(),
+        format!("{}\n", left.id)
+    );
+}
+
+#[tokio::test]
+async fn prepared_worktrees_compete_for_the_last_active_slot() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let repo = admission_repository(&fixture);
+    fixture.before_output(&fixture.gate("capacity-ready", "release-capacity"));
+    let running = manager
+        .start(StartTaskRequest {
+            timeout_secs: Some(60),
+            ..fixture.request("hold the only running slot")
+        })
+        .await
+        .unwrap();
+    fixture.wait_for("capacity-ready").await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while manager.task(&running.id).await.unwrap().state != TaskState::Running {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut queued = Vec::new();
+    for index in 0..30 {
+        let task = manager
+            .start(fixture.request(&format!("queued {index}")))
+            .await
+            .unwrap();
+        assert_eq!(task.state, TaskState::Queued);
+        queued.push(task.id);
+    }
+    assert_eq!(manager.active_count().await, 31);
+    let keys = ["prepared-left", "prepared-right"];
+    let mut arrivals = install_admission_gate(manager, &keys).await;
+    let [left, right] = keys.map(|key| worktree_request(&fixture, &repo, key));
+    let release = async {
+        let (left, release_left) = admission_arrival(&mut arrivals).await;
+        let (right, release_right) = admission_arrival(&mut arrivals).await;
+        assert_ne!(left, right);
+        assert_worktree_registrations(&fixture, &repo, &[&left, &right]);
+        release_left.send(()).unwrap();
+        release_right.send(()).unwrap();
+        [left, right]
+    };
+    let (left_result, right_result, prepared) = tokio::join!(
+        manager.start(left.clone()),
+        manager.start(right.clone()),
+        release
+    );
+    *manager.0.admission_gate.lock().await = None;
+    let (winner, error, accepted, rejected) = match (left_result, right_result) {
+        (Ok(task), Err(error)) => (task, error, left, right),
+        (Err(error), Ok(task)) => (task, error, right, left),
+        (left, right) => panic!("expected one acceptance, got {left:?} and {right:?}"),
+    };
+    assert_eq!(winner.dispatch_created, Some(true));
+    assert_eq!(error.code, "queue_full");
+    assert_eq!(manager.active_count().await, 32);
+    assert!(prepared.contains(&winner.id));
+    let records = manager.0.store.task_ids().await.unwrap();
+    assert_eq!(records.len(), 32);
+    assert!(
+        prepared
+            .iter()
+            .filter(|id| **id != winner.id)
+            .all(|id| !records.contains(id))
+    );
+    assert_worktree_registrations(&fixture, &repo, &[&winner.id]);
+    let key = rejected.idempotency_key.clone().unwrap();
+    let connection = rusqlite::Connection::open(manager.0.data_dir.join("pivor.sqlite3")).unwrap();
+    let counts: (u32, u32) = connection.query_row(
+        "SELECT (SELECT count(*) FROM tasks WHERE idempotency_key=?1), (SELECT count(*) FROM removed_task_keys WHERE key=?1)",
+        [&key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(counts, (0, 0));
+    let replay = manager.start(accepted).await.unwrap();
+    assert_eq!(
+        (replay.id, replay.dispatch_created),
+        (winner.id.clone(), Some(false))
+    );
+    manager.cancel(queued.last().unwrap(), None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while manager.active_count().await == 32 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let retried = manager.start(rejected).await.unwrap();
+    assert_eq!(retried.dispatch_created, Some(true));
+    assert!(!prepared.contains(&retried.id));
+    assert_worktree_registrations(&fixture, &repo, &[&winner.id, &retried.id]);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn rejected_borrowed_worktree_never_discards_the_owner() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let repo = admission_repository(&fixture);
+    let owner = manager
+        .start(worktree_request(&fixture, &repo, "original-owner"))
+        .await
+        .unwrap();
+    assert_eq!(
+        manager.wait(&owner.id, 5, None).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+    let before = manager.0.store.task(owner.id.clone()).await.unwrap();
+    let request: HandoffTaskRequest = serde_json::from_value(serde_json::json!({
+        "source_task_id": owner.id,
+        "cli_id": "codex",
+        "workspace": "source",
+        "idempotency_key": "borrowed-rejected",
+        "prompt": "borrow the owner worktree",
+    }))
+    .unwrap();
+    let mut arrivals = install_admission_gate(manager, &["borrowed-rejected"]).await;
+    let change_settings = async {
+        let (_, release) = admission_arrival(&mut arrivals).await;
+        let mut settings = manager.settings().await.unwrap();
+        settings.max_concurrent_tasks += 1;
+        manager.save_settings(settings).await.unwrap();
+        assert_worktree_registrations(&fixture, &repo, &[&owner.id]);
+        release.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(manager.handoff(request), change_settings);
+    assert_eq!(result.unwrap_err().code, "settings_changed");
+    assert_worktree_registrations(&fixture, &repo, &[&owner.id]);
+    assert_eq!(
+        manager.0.store.task_ids().await.unwrap(),
+        [owner.id.clone()].into_iter().collect()
+    );
+    let history = manager
+        .session(
+            GetSessionRequest {
+                session_id: owner.session_id,
+                limit: None,
+                cursor: None,
+            },
+            TaskKind::Standard,
+        )
+        .await
+        .unwrap();
+    assert_eq!(history.session.latest_task_id, owner.id);
+    assert_eq!(history.tasks.len(), 1);
+    assert_eq!(
+        serde_json::to_value(manager.0.store.task(owner.id).await.unwrap()).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+}
+
+fn execution_gate<T>(
+    prompt: &str,
+) -> (
+    super::execution::ExecutionGate<T>,
+    oneshot::Receiver<String>,
+    oneshot::Sender<T>,
+) {
+    let (ready, arrived) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    (
+        super::execution::ExecutionGate {
+            prompt: prompt.into(),
+            ready,
+            release: released,
+        },
+        arrived,
+        release,
+    )
+}
+
+async fn execution_arrival(arrived: oneshot::Receiver<String>, id: &str) {
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), arrived)
+            .await
+            .unwrap()
+            .unwrap(),
+        id
+    );
+}
+
+fn settlement_database(fixture: &Fixture) -> rusqlite::Connection {
+    let connection =
+        rusqlite::Connection::open(fixture.manager.0.data_dir.join("pivor.sqlite3")).unwrap();
+    connection.busy_timeout(Duration::from_secs(5)).unwrap();
+    connection
+}
+
+fn process_rows(fixture: &Fixture) -> Vec<(String, crate::process::ProcessIdentity)> {
+    settlement_database(fixture)
+        .prepare("SELECT task_id,pid,pgid,started_at_us FROM task_processes ORDER BY task_id")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                crate::process::ProcessIdentity {
+                    pid: row.get(1)?,
+                    pgid: row.get(2)?,
+                    started_at_us: row
+                        .get::<_, Option<i64>>(3)?
+                        .map(|value| value.try_into().unwrap()),
+                },
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn terminal_save_retries_after_the_first_attempt_fails() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let prompt = "retry terminal storage";
+    let db = settlement_database(&fixture);
+    db.execute_batch(
+        "CREATE TRIGGER reject_first_terminal BEFORE UPDATE ON tasks
+         WHEN json_extract(NEW.data,'$.state')='succeeded'
+         BEGIN SELECT RAISE(ABORT, 'first terminal attempt rejected'); END",
+    )
+    .unwrap();
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.retry = Some(gate);
+    let mut events = manager.subscribe();
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    assert_eq!(
+        manager.0.store.task(task.id.clone()).await.unwrap().state,
+        TaskState::Running
+    );
+    assert!(
+        !crate::ipc::ipc_dir(&manager.0.data_dir)
+            .join(format!("{}.done", task.id))
+            .exists()
+    );
+    assert!(process_rows(&fixture).iter().any(|(id, _)| id == &task.id));
+    db.execute_batch("DROP TRIGGER reject_first_terminal")
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        manager.wait(&task.id, 5, None).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    fixture.wait_until_idle().await;
+    assert_eq!(
+        manager.0.store.task(task.id.clone()).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    assert!(!manager.0.active.lock().await.contains_key(&task.id));
+    assert!(process_rows(&fixture).is_empty());
+    let mut terminal = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.task_id == task.id && event.state.is_terminal() {
+            terminal.push(event.state);
+        }
+    }
+    assert_eq!(terminal, [TaskState::Succeeded]);
+}
+
+#[tokio::test]
+async fn terminal_save_falls_back_when_process_cleanup_transaction_fails() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let prompt = "reject the process delete";
+    let db = settlement_database(&fixture);
+    db.execute_batch(
+        "CREATE TRIGGER reject_process_delete BEFORE DELETE ON task_processes
+         BEGIN SELECT RAISE(ABORT, 'fixture process deletion rejected'); END",
+    )
+    .unwrap();
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.settlement = Some(gate);
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    let identities = process_rows(&fixture);
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].0, task.id);
+    assert_eq!(
+        manager.0.store.task(task.id.clone()).await.unwrap().state,
+        TaskState::Running
+    );
+    release.send(true).unwrap();
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
+    fixture.wait_until_idle().await;
+    assert_eq!(finished.state, TaskState::Succeeded);
+    assert_eq!(
+        manager.0.store.task(task.id.clone()).await.unwrap().state,
+        TaskState::Succeeded
+    );
+    assert!(!manager.0.active.lock().await.contains_key(&task.id));
+    assert_eq!(process_rows(&fixture), identities);
+}
+
+#[tokio::test]
+async fn unconfirmed_cleanup_keeps_process_identity() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let prompt = "unconfirmed cleanup";
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.settlement = Some(gate);
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    let identities = process_rows(&fixture);
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].0, task.id);
+    release.send(false).unwrap();
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
+    fixture.wait_until_idle().await;
+    assert_eq!(finished.state, TaskState::Failed);
+    assert_eq!(
+        (finished.exit_code, finished.output.as_str()),
+        (Some(0), "fixture answer")
+    );
+    assert!(
+        finished
+            .error
+            .unwrap()
+            .contains("fixture cleanup unconfirmed")
+    );
+    assert_eq!(process_rows(&fixture), identities);
+    assert_eq!(
+        manager.0.store.task(task.id).await.unwrap().state,
+        TaskState::Failed
+    );
+}
+
+#[tokio::test]
+async fn cancel_observed_before_settlement_overrides_normal_exit() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let prompt = "cancel after normal exit";
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.settlement = Some(gate);
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    assert_eq!(
+        manager.cancel(&task.id, None).await.unwrap().state,
+        TaskState::Cancelling
+    );
+    release.send(true).unwrap();
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
+    assert_eq!(finished.state, TaskState::Cancelled);
+    assert_eq!(finished.exit_code, Some(0));
+    assert_eq!(finished.output, "fixture answer");
+    assert!(finished.error.is_none());
+    assert!(finished.failure.is_none());
+}
+
+#[tokio::test]
+async fn cancel_and_output_failure_preserve_current_precedence() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    fixture.before_output("printf '\\377\\n'\nexit 0");
+    for cancel in [false, true] {
+        let prompt = format!("invalid output with cancellation {cancel}");
+        let (gate, arrived, release) = execution_gate(&prompt);
+        manager.0.execution_gates.lock().await.settlement = Some(gate);
+        let task = manager.start(fixture.request(&prompt)).await.unwrap();
+        execution_arrival(arrived, &task.id).await;
+        if cancel {
+            assert_eq!(
+                manager.cancel(&task.id, None).await.unwrap().state,
+                TaskState::Cancelling
+            );
+        }
+        release.send(true).unwrap();
+        let finished = manager.wait(&task.id, 5, None).await.unwrap();
+        if cancel {
+            assert_eq!(finished.state, TaskState::Cancelled);
+            assert!(finished.error.is_none());
+            assert!(finished.failure.is_none());
+        } else {
+            assert_eq!(finished.state, TaskState::Failed);
+            assert!(
+                finished
+                    .error
+                    .unwrap()
+                    .contains("stdout contains invalid UTF-8")
+            );
+            assert_eq!(
+                finished.failure.unwrap().category,
+                TaskFailureCategory::Protocol
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn approval_expiry_wins_over_a_ready_decision() {
+    use serde_json::json;
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    let config = settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Codex)
+        .unwrap();
+    config.interactive_approval = true;
+    config.permission = PermissionMode::AllowEdits;
+    manager.save_settings(settings).await.unwrap();
+    let cwd = &manager.0.data_dir;
+    let thread = json!({"id":2,"result":{
+        "thread":{"id":"native-session"},"approvalPolicy":"untrusted","approvalsReviewer":"user",
+        "cwd":cwd,"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]}
+    }});
+    let approval = json!({"id":0,"method":"item/commandExecution/requestApproval","params":{
+        "threadId":"native-session","turnId":"turn","kind":"command","environmentId":"local","cwd":cwd,
+        "itemId":"item","command":"fixture command","availableDecisions":["accept","cancel"]
+    }});
+    fixture.before_output(&format!(
+        "IFS= read -r frame\nprintf '%s\\n' '{{\"id\":1,\"result\":{{}}}}'\n\
+         IFS= read -r frame\nIFS= read -r frame\nprintf '%s\\n' '{thread}'\n\
+         IFS= read -r frame\nprintf '%s\\n' '{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"turn\"}}}}}}' '{approval}'\n\
+         while IFS= read -r frame; do\n case \"$frame\" in *'\"id\":0'*) printf '%s\\n' decided > decision-sent ;; esac\ndone\nexit 0"
+    ));
+    let prompt = "approval expiration";
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.approval = Some(gate);
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    let waiting = manager.task(&task.id).await.unwrap();
+    assert_eq!(waiting.state, TaskState::WaitingInput);
+    let request_id = waiting.pending_approval().unwrap().request_id.clone();
+    let decision = manager.answer_approval(
+        &task.id,
+        ApprovalResponse {
+            request_id,
+            decision: ApprovalDecision::ApproveOnce,
+        },
+    );
+    tokio::pin!(decision);
+    assert!(futures_util::poll!(&mut decision).is_pending());
+    let (decisions_at_expiry, observed) = oneshot::channel();
+    assert!(
+        release
+            .send(super::execution::ApprovalExpiry {
+                deadline: Instant::now() - Duration::from_secs(1),
+                decisions_at_expiry,
+            })
+            .is_ok()
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), observed)
+            .await
+            .unwrap()
+            .unwrap(),
+        1
+    );
+    assert_eq!(decision.await.unwrap_err().code, "approval_closed");
+    fixture.wait_until_idle().await;
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
+    assert_eq!(finished.state, TaskState::Failed);
+    assert_eq!(finished.error.as_deref(), Some("Approval timed out"));
+    assert!(finished.approvals[0].decision.is_none());
+    assert!(!cwd.join("decision-sent").exists());
+}
+
+#[tokio::test]
+async fn post_spawn_protocol_error_preserves_cancellation_rules() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let mut settings = manager.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Codex)
+        .unwrap()
+        .interactive_approval = true;
+    manager.save_settings(settings).await.unwrap();
+    fixture.before_output("IFS= read -r frame\nprintf '%s\\n' '{\"id\":99,\"result\":{}}'\nexit 0");
+    for cancel in [false, true] {
+        let prompt = format!("bad handshake with cancellation {cancel}");
+        let (gate, arrived, release) = execution_gate(&prompt);
+        manager.0.execution_gates.lock().await.settlement = Some(gate);
+        let task = manager.start(fixture.request(&prompt)).await.unwrap();
+        execution_arrival(arrived, &task.id).await;
+        assert_eq!(
+            manager.task(&task.id).await.unwrap().state,
+            TaskState::Running
+        );
+        if cancel {
+            assert_eq!(
+                manager.cancel(&task.id, None).await.unwrap().state,
+                TaskState::Cancelling
+            );
+        }
+        release.send(true).unwrap();
+        let finished = manager.wait(&task.id, 5, None).await.unwrap();
+        assert!(finished.provider_session_id.is_none());
+        if cancel {
+            assert_eq!(finished.state, TaskState::Cancelled);
+            assert!(finished.error.is_none());
+        } else {
+            assert_eq!(finished.state, TaskState::Failed);
+            assert_eq!(finished.error.as_deref(), Some("Unexpected Codex response"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn answer_storage_failure_keeps_the_current_error_path() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    let prompt = "answer file already exists";
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.settlement = Some(gate);
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    let path = manager
+        .0
+        .data_dir
+        .join("logs")
+        .join(format!("{}.output.txt", task.id));
+    fs::write(&path, "existing file").unwrap();
+    release.send(true).unwrap();
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
+    assert_eq!(finished.state, TaskState::Failed);
+    assert_eq!(
+        finished.error.as_deref(),
+        Some("Service operation failed. Check the application log")
+    );
+    assert_eq!(finished.failure.unwrap().source, TaskFailureSource::Service);
+    assert_eq!(finished.output, "fixture answer");
+    assert!(finished.output_total_bytes.is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), "existing file");
+    fixture.wait_until_idle().await;
+    assert!(process_rows(&fixture).is_empty());
+}
+
+#[tokio::test]
+async fn cleanup_failure_preserves_the_original_failure_detail() {
+    let fixture = Fixture::new().await;
+    let manager = &fixture.manager;
+    fixture.before_output("printf '%s\\n' '{\"type\":\"turn.failed\",\"error\":{\"message\":\"original provider failure\"}}'\nexit 7");
+    let prompt = "provider and cleanup failures";
+    let (gate, arrived, release) = execution_gate(prompt);
+    manager.0.execution_gates.lock().await.settlement = Some(gate);
+    let task = manager.start(fixture.request(prompt)).await.unwrap();
+    execution_arrival(arrived, &task.id).await;
+    release.send(false).unwrap();
+    let finished = manager.wait(&task.id, 5, None).await.unwrap();
+    assert_eq!(finished.state, TaskState::Failed);
+    assert_eq!(finished.exit_code, Some(7));
+    let error = finished.error.unwrap();
+    assert!(error.starts_with("original provider failure"), "{error}");
+    assert!(error.contains("fixture cleanup unconfirmed"), "{error}");
+    assert_eq!(
+        finished.failure.unwrap().message,
+        "original provider failure"
     );
 }
 

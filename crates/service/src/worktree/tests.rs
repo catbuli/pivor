@@ -207,13 +207,17 @@ async fn any_active_round_blocks_cleanup_even_with_force() {
         )
         .await
         .unwrap();
-    for state in [
-        TaskState::Queued,
-        TaskState::Starting,
-        TaskState::Running,
-        TaskState::Cancelling,
-    ] {
-        first.state = state;
+    #[derive(serde::Deserialize)]
+    struct Case {
+        state: TaskState,
+        active: bool,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../core/tests/fixtures/task-states.json"
+    ))
+    .unwrap();
+    for case in cases.into_iter().filter(|case| case.active) {
+        first.state = case.state;
         store.save_task(first.clone()).await.unwrap();
         assert!(
             manager

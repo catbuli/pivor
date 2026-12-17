@@ -309,6 +309,48 @@ mod tests {
     }
 
     #[test]
+    fn shared_task_states_keep_active_tray_items_in_priority_order() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            state: TaskState,
+            active: bool,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../../crates/core/tests/fixtures/task-states.json"
+        ))
+        .unwrap();
+        let mut expected = Vec::new();
+        let mut active = Vec::new();
+        for case in cases {
+            let id = serde_json::to_value(case.state).unwrap();
+            let id = id.as_str().unwrap();
+            if case.active {
+                expected.push(id.to_owned());
+            }
+            if !case.state.is_terminal() {
+                active.push(task(id, case.state, "1"));
+            }
+        }
+        let TrayStatus::Online(tasks) = TrayStatus::online(active) else {
+            panic!()
+        };
+        let mut actual: Vec<_> = tasks.iter().map(|item| item.id.clone()).collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            tasks.iter().map(|item| item.state).collect::<Vec<_>>(),
+            [
+                WaitingInput,
+                TaskState::Cancelling,
+                Running,
+                TaskState::Starting,
+                Queued
+            ]
+        );
+    }
+
+    #[test]
     fn formats_task_previews() {
         let mut item = task("a", WaitingInput, "1");
         item.prompt_preview = "  one\n\t two  ".into();

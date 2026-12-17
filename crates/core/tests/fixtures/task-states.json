@@ -1,0 +1,11 @@
+[
+  {"state":"queued","active":true,"terminal":false,"recovered":"interrupted","history_cleanup":false,"diagnostic":false},
+  {"state":"starting","active":true,"terminal":false,"recovered":"interrupted","history_cleanup":false,"diagnostic":false},
+  {"state":"running","active":true,"terminal":false,"recovered":"interrupted","history_cleanup":false,"diagnostic":false},
+  {"state":"waiting_input","active":true,"terminal":false,"recovered":"interrupted","history_cleanup":false,"diagnostic":false},
+  {"state":"cancelling","active":true,"terminal":false,"recovered":"interrupted","history_cleanup":false,"diagnostic":false},
+  {"state":"succeeded","active":false,"terminal":true,"recovered":"succeeded","history_cleanup":true,"diagnostic":true},
+  {"state":"failed","active":false,"terminal":true,"recovered":"failed","history_cleanup":true,"diagnostic":true},
+  {"state":"cancelled","active":false,"terminal":true,"recovered":"cancelled","history_cleanup":true,"diagnostic":true},
+  {"state":"interrupted","active":false,"terminal":true,"recovered":"interrupted","history_cleanup":true,"diagnostic":true}
+]

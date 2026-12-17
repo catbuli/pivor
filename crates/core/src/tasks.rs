@@ -605,6 +605,57 @@ impl TaskRecord {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeSet;
+
+    const TASK_STATES: &str = include_str!("../tests/fixtures/task-states.json");
+
+    #[test]
+    fn task_state_fixture_matches_the_complete_enum() {
+        let rows: Vec<serde_json::Value> = serde_json::from_str(TASK_STATES).unwrap();
+        let states: BTreeSet<_> = rows
+            .iter()
+            .map(|row| row["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states.len(), rows.len());
+        let schema = serde_json::to_value(schemars::schema_for!(TaskState)).unwrap();
+        let variants = schema["enum"].as_array().unwrap();
+        let names: BTreeSet<_> = variants
+            .iter()
+            .map(|variant| variant.as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), variants.len());
+        assert_eq!(states, names);
+    }
+
+    #[test]
+    fn task_state_fixture_matches_terminal_classification() {
+        #[derive(Deserialize)]
+        struct Case {
+            state: TaskState,
+            terminal: bool,
+        }
+        for Case { state, terminal } in serde_json::from_str::<Vec<Case>>(TASK_STATES).unwrap() {
+            assert_eq!(state.is_terminal(), terminal, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_task_keeps_unknown_permissions_and_validation() {
+        let task: TaskRecord =
+            serde_json::from_str(include_str!("../tests/fixtures/legacy-task.json")).unwrap();
+        assert_eq!(task.kind, TaskKind::Standard);
+        assert!(!task.interactive_approval);
+        assert!(task.approvals.is_empty());
+        assert!(task.permission.is_none());
+        assert!(task.permission_context.is_none());
+        assert!(task.validation.is_none());
+        assert!(task.agent_id.is_none());
+        assert!(task.agent_name.is_none());
+        assert!(task.agent_fallback_reason.is_none());
+        assert!(task.summary_origin.is_none());
+        assert!(task.resolved_model.is_none());
+        assert!(task.resolved_reasoning_effort.is_none());
+    }
 
     #[test]
     fn task_targets_preserve_legacy_idempotency_and_reject_resume_switches() {

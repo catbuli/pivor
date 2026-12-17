@@ -66,6 +66,10 @@ struct Inner {
     stopping: CancellationToken,
     executables: ExecutableDiscovery,
     models: crate::models::ModelDiscovery,
+    #[cfg(test)]
+    admission_gate: Mutex<Option<submission::AdmissionGate>>,
+    #[cfg(test)]
+    execution_gates: Mutex<execution::ExecutionGates>,
     #[cfg(feature = "test-fixtures")]
     fixture_prerequisite: Option<String>,
     #[cfg(feature = "test-fixtures")]
@@ -102,6 +106,10 @@ impl TaskManager {
             stopping: CancellationToken::new(),
             executables: ExecutableDiscovery::default(),
             models: crate::models::ModelDiscovery::with_cache_path(model_cache),
+            #[cfg(test)]
+            admission_gate: Mutex::new(None),
+            #[cfg(test)]
+            execution_gates: Mutex::new(execution::ExecutionGates::default()),
             #[cfg(feature = "test-fixtures")]
             fixture_prerequisite: None,
             #[cfg(feature = "test-fixtures")]
