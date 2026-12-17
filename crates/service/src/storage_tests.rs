@@ -1,6 +1,14 @@
 use super::*;
 use pivor_core::{CliId, McpConnectionEvent, McpProtocolCheck, Settings, TaskState};
 
+struct IpcDirectory(std::path::PathBuf);
+
+impl Drop for IpcDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct TaskStateCase {
     state: TaskState,
@@ -18,6 +26,7 @@ fn task_state_cases() -> Vec<TaskStateCase> {
 #[tokio::test]
 async fn task_state_contract_controls_recovery_and_history() {
     let directory = tempfile::tempdir().unwrap();
+    let _ipc = IpcDirectory(crate::ipc::ipc_dir(directory.path()));
     let path = directory.path().join("pivor.sqlite3");
     let store = Store::open(&path).await.unwrap();
     let mut records = Vec::new();
@@ -47,6 +56,9 @@ async fn task_state_contract_controls_recovery_and_history() {
     drop(store);
 
     let store = Store::open(&path).await.unwrap();
+    crate::recovery::recover(&store, directory.path())
+        .await
+        .unwrap();
     for (case, task) in records {
         let recovered = store.task(task.id.clone()).await.unwrap();
         assert_eq!(recovered.state, case.recovered, "{}", task.id);
@@ -234,6 +246,7 @@ async fn legacy_task_defaults_survive_save_and_reopen() {
 #[tokio::test]
 async fn recovery_marks_only_unresolved_deepseek_approvals_as_stop_unconfirmed() {
     let directory = tempfile::tempdir().unwrap();
+    let _ipc = IpcDirectory(crate::ipc::ipc_dir(directory.path()));
     let path = directory.path().join("pivor.sqlite3");
     let store = Store::open(&path).await.unwrap();
     for (id, completed) in [("unresolved", false), ("completed", true)] {
@@ -256,6 +269,9 @@ async fn recovery_marks_only_unresolved_deepseek_approvals_as_stop_unconfirmed()
     drop(store);
 
     let store = Store::open(&path).await.unwrap();
+    crate::recovery::recover(&store, directory.path())
+        .await
+        .unwrap();
     let protected = store.unconfirmed_deepseek_tasks().await.unwrap();
     assert_eq!(protected.len(), 1);
     assert_eq!(protected[0].id, "unresolved");
@@ -713,6 +729,10 @@ async fn recovery_marks_old_pending_tasks_interrupted_without_replaying_history(
     }
     drop(store);
     let store = Store::open(&path).await.unwrap();
+    let _ipc = IpcDirectory(crate::ipc::ipc_dir(directory.path()));
+    crate::recovery::recover(&store, directory.path())
+        .await
+        .unwrap();
     assert_eq!(
         store.task("waiting".into()).await.unwrap().state,
         TaskState::Interrupted
@@ -835,6 +855,10 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
     drop(store);
     let reaper = tokio::task::spawn_blocking(move || child.wait().unwrap());
     let store = Store::open(&path).await.unwrap();
+    let _ipc = IpcDirectory(crate::ipc::ipc_dir(directory.path()));
+    crate::recovery::recover(&store, directory.path())
+        .await
+        .unwrap();
     let recovered = store.task("orphan".into()).await.unwrap();
     assert_eq!(recovered.state, TaskState::Interrupted);
     let error = recovered.error.unwrap_or_default();
@@ -853,6 +877,9 @@ async fn recovery_terminates_recorded_orphan_process_and_clears_its_row() {
     );
     drop(store);
     let store = Store::open(&path).await.unwrap();
+    crate::recovery::recover(&store, directory.path())
+        .await
+        .unwrap();
     assert_eq!(
         store
             .task_processes()
@@ -900,6 +927,9 @@ async fn recovery_cleans_lingering_process_for_terminal_task_without_rewriting_i
     drop(store);
     let reaper = tokio::task::spawn_blocking(move || child.wait().unwrap());
     let store = Store::open(&path).await.unwrap();
+    crate::recovery::recover(&store, directory.path())
+        .await
+        .unwrap();
     assert!(store.task_processes().await.unwrap().is_empty());
     let status = reaper.await.unwrap();
     assert_eq!(status.signal(), Some(libc::SIGKILL));

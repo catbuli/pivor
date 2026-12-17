@@ -283,10 +283,11 @@ async fn http_mcp_lists_tools_and_dispatches_into_same_store() {
 async fn service_lock_shutdown_and_restart_preserve_records() {
     let harness = Harness::new().await;
     let data = harness.dir.path().join("data");
-    assert_eq!(
-        pivor_service::serve(data.clone()).await.unwrap_err().code,
-        "already_running"
-    );
+    let error = tokio::time::timeout(Duration::from_secs(5), pivor_service::serve(data.clone()))
+        .await
+        .expect("Service lock check timed out")
+        .unwrap_err();
+    assert_eq!(error.code, "already_running");
     let task = harness
         .client
         .start(&harness.request("sleep"))
@@ -310,7 +311,151 @@ async fn service_lock_shutdown_and_restart_preserve_records() {
     );
     assert_eq!(client.settings().await.unwrap().workspaces.len(), 1);
     client.shutdown().await.unwrap();
-    server.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
+}
+
+fn record_unfinished_task(
+    data_dir: &std::path::Path,
+    ipc: &IpcDirectory,
+    task_id: &str,
+) -> rusqlite::Connection {
+    let connection = rusqlite::Connection::open(data_dir.join("pivor.sqlite3")).unwrap();
+    assert_eq!(
+        connection
+            .execute(
+                "UPDATE tasks
+                 SET data=json_set(data,'$.state','running','$.finished_at',NULL,'$.exit_code',NULL)
+                 WHERE id=?1",
+                [task_id],
+            )
+            .unwrap(),
+        1
+    );
+    std::fs::remove_file(ipc.0.join(format!("{task_id}.done"))).unwrap();
+    connection
+}
+
+#[tokio::test]
+async fn service_recovers_once_before_publishing_discovery() {
+    let harness = Harness::new().await;
+    let task = handoff::start(&harness, "recover during startup").await;
+    harness.client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), harness.server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
+    let data = harness.dir.path().join("data");
+    let marker = harness.ipc.0.join(format!("{}.done", task.id));
+    let runtime = data.join("runtime.json");
+    let connection = record_unfinished_task(&data, &harness.ipc, &task.id);
+    connection
+        .execute(
+            "INSERT INTO task_processes(task_id,pid) VALUES(?1,?2)",
+            rusqlite::params![task.id, std::process::id()],
+        )
+        .unwrap();
+
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data.join("service.lock"))
+        .unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), pivor_service::serve(data.clone()))
+        .await
+        .expect("Service lock check timed out")
+        .unwrap_err();
+    assert_eq!(error.code, "already_running");
+    assert!(!runtime.exists());
+    assert!(!marker.exists());
+    drop(lock);
+
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !runtime.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let state: String = connection
+        .query_row(
+            "SELECT json_extract(data,'$.state') FROM tasks WHERE id=?1",
+            [&task.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "interrupted");
+    let done: Value = serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
+    assert_eq!(done["state"], "interrupted");
+    let client = connect(&data).await;
+    assert_eq!(client.health().await.unwrap().active_tasks, 0);
+    client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
+
+    let log = std::fs::read_to_string(pivor_client::app_log::path(&data)).unwrap();
+    let message = format!(
+        "Could not verify the identity of the leftover process group | task_id={}",
+        task.id
+    );
+    assert_eq!(log.matches(&message).count(), 1);
+}
+
+#[tokio::test]
+async fn recovery_write_failure_prevents_service_publication() {
+    let harness = Harness::new().await;
+    let task = handoff::start(&harness, "reject recovery write").await;
+    harness.client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), harness.server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
+    let data = harness.dir.path().join("data");
+    let connection = record_unfinished_task(&data, &harness.ipc, &task.id);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_recovery BEFORE UPDATE ON tasks
+             WHEN json_extract(NEW.data,'$.state')='interrupted'
+             BEGIN SELECT RAISE(ABORT,'fixture recovery rejected'); END",
+        )
+        .unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(5), pivor_service::serve(data.clone()))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, "storage_error");
+    assert!(!data.join("runtime.json").exists());
+    assert!(!data.join("runtime.json.tmp").exists());
+    assert!(!harness.ipc.0.join(format!("{}.done", task.id)).exists());
+    let log = std::fs::read_to_string(pivor_client::app_log::path(&data)).unwrap();
+    assert!(log.contains("Startup failed | Could not recover task execution | storage_error"));
+
+    connection
+        .execute_batch("DROP TRIGGER reject_recovery")
+        .unwrap();
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    assert_eq!(
+        client.task(&task.id).await.unwrap().state,
+        TaskState::Interrupted
+    );
+    client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -353,7 +498,11 @@ async fn desktop_exit_finishes_accepted_tasks_before_stopping() {
         assert_eq!(client.task(id).await.unwrap().state, TaskState::Succeeded);
     }
     client.shutdown().await.unwrap();
-    server.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -425,7 +574,11 @@ async fn service_controls_require_current_instance_and_active_task_confirmation(
         assert_eq!(client.task(id).await.unwrap().state, TaskState::Cancelled);
     }
     client.shutdown().await.unwrap();
-    server.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("Service shutdown timed out")
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

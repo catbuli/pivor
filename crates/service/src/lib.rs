@@ -12,6 +12,7 @@ mod manager;
 pub mod mcp;
 mod models;
 mod process;
+mod recovery;
 mod scheduler;
 mod service_log;
 mod storage;
@@ -187,6 +188,9 @@ async fn serve_locked(
     let store = storage::Store::open(&data_dir.join("pivor.sqlite3"))
         .await
         .map_err(|error| startup_failure("Could not open the task database", error))?;
+    recovery::recover(&store, &data_dir)
+        .await
+        .map_err(|error| startup_failure("Could not recover task execution", error))?;
     manager::clean_summary_workspaces(&data_dir);
     files::clear_runtime_files(&data_dir);
     let manager = configure_manager(TaskManager::new(

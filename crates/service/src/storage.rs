@@ -70,7 +70,7 @@ fn initialize(connection: &mut Connection) -> Result<(), ApiError> {
     transaction.commit().map_err(failure)
 }
 
-fn failure<E: std::fmt::Display + 'static>(error: E) -> ApiError {
+pub(super) fn failure<E: std::fmt::Display + 'static>(error: E) -> ApiError {
     service_log::record(
         ServiceLogLevel::Error,
         "service/storage",
@@ -85,10 +85,6 @@ fn failure<E: std::fmt::Display + 'static>(error: E) -> ApiError {
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
-        let data_dir = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
         let path = path.to_path_buf();
         let connection = service_log::spawn_blocking(move || {
             let mut connection = Connection::open(path).map_err(failure)?;
@@ -103,9 +99,7 @@ impl Store {
         })
         .await
         .map_err(failure)??;
-        let store = Self(Arc::new(Mutex::new(connection)));
-        store.recover_processes(&data_dir).await?;
-        Ok(store)
+        Ok(Self(Arc::new(Mutex::new(connection))))
     }
 
     async fn run<T: Send + 'static>(
@@ -263,6 +257,15 @@ impl Store {
             data.map(|data| serde_json::from_str(&data).map_err(failure))
                 .unwrap_or_else(|| Err(ApiError::new("task_not_found", "Task not found")))
         })
+        .await
+    }
+
+    pub(crate) async fn unfinished_tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
+        self.records(
+            "SELECT data FROM tasks WHERE json_extract(data, '$.state') IN
+             ('queued','starting','running','waiting_input','cancelling')",
+            [],
+        )
         .await
     }
 
