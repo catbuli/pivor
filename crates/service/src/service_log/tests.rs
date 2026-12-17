@@ -113,6 +113,15 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
         call(router.clone(), rejected).await.status(),
         StatusCode::UNAUTHORIZED
     );
+    let invalid_query = request(
+        "/api/v1/tasks/private-route-id?limit=private-invalid-limit",
+        true,
+        false,
+    );
+    assert_eq!(
+        call(router.clone(), invalid_query).await.status(),
+        StatusCode::BAD_REQUEST
+    );
     let invalid_settings = pivor_core::Settings {
         max_concurrent_tasks: 0,
         ..Default::default()
@@ -178,6 +187,9 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
             " WARN  [service/http] HTTP authentication failed | GET /api/v1/tasks/{id} 401 | unauthorized"
         ));
     assert!(contents.contains(
+        " WARN  [service/http] HTTP request did not complete | GET /api/v1/tasks/{id} 400 | invalid_request"
+    ));
+    assert!(contents.contains(
         " ERROR [service/http] HTTP request failed | GET /api/v1/settings 500 | storage_error"
     ));
     assert!(contents.contains(
@@ -192,6 +204,7 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
         "private-wrong-token",
         "private-route-id",
         "private-query",
+        "private-invalid-limit",
         "private-http-body",
     ] {
         assert!(!contents.contains(secret));

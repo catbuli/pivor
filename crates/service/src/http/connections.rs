@@ -6,14 +6,9 @@ use axum::{
 };
 use pivor_core::*;
 
-#[derive(serde::Deserialize)]
-pub(super) struct ScanOptions {
-    refresh: Option<bool>,
-}
-
 pub(super) async fn connections_scan(
     State(state): State<AppState>,
-    Query(options): Query<ScanOptions>,
+    Query(options): Query<routes::ConnectionsQuery>,
 ) -> ApiResult<Vec<McpClientStatus>> {
     Ok(Json(
         state

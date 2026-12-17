@@ -1,6 +1,6 @@
-use crate::ServiceClient;
+use crate::{ServiceClient, api_url};
 use futures_util::StreamExt;
-use pivor_core::{ApiError, ServiceLogEntry, TaskStreamEvent};
+use pivor_core::{ApiError, ServiceLogEntry, TaskStreamEvent, routes};
 use serde::de::DeserializeOwned;
 use sse_stream::SseStream;
 use std::time::Duration;
@@ -11,7 +11,7 @@ impl ServiceClient {
         on_connected: impl FnOnce(),
         on_event: impl FnMut(TaskStreamEvent),
     ) -> Result<(), ApiError> {
-        self.watch_events("/tasks/stream", "Task", on_connected, on_event)
+        self.watch_events(routes::TASKS_STREAM, "Task", on_connected, on_event)
             .await
     }
 
@@ -20,7 +20,7 @@ impl ServiceClient {
         on_connected: impl FnOnce(),
         on_event: impl FnMut(ServiceLogEntry),
     ) -> Result<(), ApiError> {
-        self.watch_events("/logs/stream", "Service log", on_connected, on_event)
+        self.watch_events(routes::LOGS_STREAM, "Service log", on_connected, on_event)
             .await
     }
 
@@ -45,7 +45,7 @@ impl ServiceClient {
             .read_timeout(Duration::from_secs(35))
             .build()
             .map_err(|_| disconnected())?
-            .get(format!("{}/api/v1{route}", discovery.endpoint))
+            .get(api_url(&discovery.endpoint, route).map_err(|_| disconnected())?)
             .bearer_auth(discovery.token)
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send()

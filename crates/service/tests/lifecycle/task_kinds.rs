@@ -209,6 +209,85 @@ async fn management_and_mcp_keep_summary_tasks_in_separate_views() {
     assert!(input.contains(&resumed.prompt));
     assert!(!input.contains(&summary.prompt));
     assert!(!input.contains(&summary.output));
+
+    let mut request = h.request("sleep");
+    request.timeout_secs = Some(60);
+    let active = h.client.start(&request).await.unwrap();
+    for (path, expected) in [
+        ("/tasks?active=true&kind=standard", vec![active.id]),
+        ("/tasks?active=true&kind=context_summary", vec![]),
+        (
+            "/tasks?active=false&kind=context_summary&ignored=1",
+            vec![mixed_summary_id, summary.id],
+        ),
+    ] {
+        let tasks: Vec<TaskRecord> = h
+            .client
+            .request::<_, ()>(reqwest::Method::GET, path, None)
+            .await
+            .unwrap();
+        let mut ids: Vec<_> = tasks.into_iter().map(|task| task.id).collect();
+        ids.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(ids, expected, "{path}");
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn management_query_rejections_preserve_http_status_and_body() {
+    let h = Harness::new().await;
+    let discovery: Discovery =
+        serde_json::from_slice(&std::fs::read(h.dir.path().join("data/runtime.json")).unwrap())
+            .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    for path in [
+        "/api/v1/tasks?active=invalid",
+        "/api/v1/tasks?kind=unknown",
+        "/api/v1/tasks/fixture?limit=invalid",
+        "/api/v1/sessions?kind=unknown",
+        "/api/v1/sessions/fixture?limit=invalid",
+    ] {
+        let response = http
+            .get(format!("{}{path}", discovery.endpoint))
+            .bearer_auth(&discovery.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+        let error: ApiError = response.json().await.unwrap();
+        assert_eq!(error.code, "invalid_request", "{path}");
+        assert_eq!(
+            error.message, "Invalid query format or field types",
+            "{path}"
+        );
+    }
+    let response = http
+        .get(format!(
+            "{}/api/v1/connections?refresh=invalid",
+            discovery.endpoint
+        ))
+        .bearer_auth(&discovery.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .starts_with("Failed to deserialize query string")
+    );
     h.close().await;
 }
 

@@ -144,7 +144,10 @@ pub async fn wait_for_service_start(
 }
 
 const PREVIOUS_SERVICE_COMPAT_VERSION: u32 = 4;
-const ACTIVE_TASKS_ROUTE: &str = "/tasks?active=true";
+const ACTIVE_TASKS_QUERY: routes::TaskListQuery = routes::TaskListQuery {
+    active: Some(true),
+    kind: None,
+};
 
 pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStart>, ApiError> {
     let found = match ServiceClient::read_local_discovery(data_dir).await {
@@ -166,7 +169,7 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
     };
     let mut status: ServiceStatus = client
         .send(
-            client.authenticated_request(&found, reqwest::Method::GET, "/service"),
+            client.authenticated_request(&found, reqwest::Method::GET, routes::SERVICE)?,
             None,
         )
         .await?;
@@ -247,7 +250,7 @@ async fn stop_discovered_service(
     client
         .send::<serde_json::Value>(
             client
-                .authenticated_request(discovery, reqwest::Method::POST, "/service/stop")
+                .authenticated_request(discovery, reqwest::Method::POST, routes::SERVICE_STOP)?
                 .json(request),
             None,
         )
@@ -334,6 +337,20 @@ fn incompatible_service() -> ApiError {
         "incompatible_service",
         "Incompatible local service address or version. After tasks finish, stop it using a matching Pivor CLI and start the current version",
     )
+}
+
+fn service_unavailable() -> ApiError {
+    ApiError::new(
+        "service_unavailable",
+        "Could not connect to the Pivor service. Open Pivor desktop or run `pivor serve` for this data directory, then reconnect",
+    )
+}
+
+fn api_url(endpoint: &str, route: &str) -> Result<reqwest::Url, ApiError> {
+    let base = reqwest::Url::parse(endpoint)
+        .map_err(|_| ApiError::new("invalid_discovery", "Invalid service address"))?;
+    base.join(&[routes::API_PREFIX, route].concat())
+        .map_err(|_| service_unavailable())
 }
 
 fn spawn_service(data_dir: &Path, executable: &Path) -> Result<std::process::Child, ApiError> {
@@ -486,7 +503,7 @@ impl ServiceClient {
     async fn verify_discovery(&self, discovery: &Discovery) -> Result<Health, ApiError> {
         let health: Health = self
             .send(
-                self.authenticated_request(discovery, reqwest::Method::GET, "/health"),
+                self.authenticated_request(discovery, reqwest::Method::GET, routes::HEALTH)?,
                 None,
             )
             .await?;
@@ -530,10 +547,20 @@ impl ServiceClient {
         discovery: &Discovery,
         method: reqwest::Method,
         route: &str,
-    ) -> reqwest::RequestBuilder {
-        self.http
-            .request(method, format!("{}/api/v1{route}", discovery.endpoint))
-            .bearer_auth(&discovery.token)
+    ) -> Result<reqwest::RequestBuilder, ApiError> {
+        Ok(self
+            .http
+            .request(method, api_url(&discovery.endpoint, route)?)
+            .bearer_auth(&discovery.token))
+    }
+
+    async fn current_request(
+        &self,
+        method: reqwest::Method,
+        route: &str,
+    ) -> Result<reqwest::RequestBuilder, ApiError> {
+        let discovery = self.current_discovery().await?;
+        self.authenticated_request(&discovery, method, route)
     }
 
     pub async fn request<T: DeserializeOwned, B: Serialize + ?Sized>(
@@ -542,8 +569,7 @@ impl ServiceClient {
         route: &str,
         body: Option<&B>,
     ) -> Result<T, ApiError> {
-        let discovery = self.current_discovery().await?;
-        let mut request = self.authenticated_request(&discovery, method, route);
+        let mut request = self.current_request(method, route).await?;
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -555,12 +581,7 @@ impl ServiceClient {
         request: reqwest::RequestBuilder,
         missing_route_error: Option<ApiError>,
     ) -> Result<T, ApiError> {
-        let response = request.send().await.map_err(|_| {
-            ApiError::new(
-                "service_unavailable",
-                "Could not connect to the Pivor service. Open Pivor desktop or run `pivor serve` for this data directory, then reconnect",
-            )
-        })?;
+        let response = request.send().await.map_err(|_| service_unavailable())?;
         if !response.status().is_success() {
             let not_found = response.status() == reqwest::StatusCode::NOT_FOUND;
             return Err(response.json::<ApiError>().await.unwrap_or_else(|_| {
@@ -580,52 +601,64 @@ impl ServiceClient {
     }
 
     pub async fn health(&self) -> Result<Health, ApiError> {
-        self.get("/health").await
+        self.get(routes::HEALTH).await
     }
     pub async fn service_status(&self) -> Result<ServiceStatus, ApiError> {
-        self.get("/service").await
+        self.get(routes::SERVICE).await
     }
 
     pub async fn stop_service(&self, request: &StopServiceRequest) -> Result<(), ApiError> {
-        self.request::<serde_json::Value, _>(reqwest::Method::POST, "/service/stop", Some(request))
-            .await?;
+        self.request::<serde_json::Value, _>(
+            reqwest::Method::POST,
+            routes::SERVICE_STOP,
+            Some(request),
+        )
+        .await?;
         Ok(())
     }
     pub async fn settings(&self) -> Result<Settings, ApiError> {
-        self.get("/settings").await
+        self.get(routes::SETTINGS).await
     }
     pub async fn history_usage(&self) -> Result<HistoryUsage, ApiError> {
-        self.get("/history").await
+        self.get(routes::HISTORY).await
     }
     pub async fn preview_history_cleanup(
         &self,
         request: &PreviewHistoryCleanupRequest,
     ) -> Result<HistoryCleanupPreview, ApiError> {
-        self.request(reqwest::Method::POST, "/history/preview", Some(request))
-            .await
+        self.request(
+            reqwest::Method::POST,
+            routes::HISTORY_PREVIEW,
+            Some(request),
+        )
+        .await
     }
     pub async fn cleanup_history(
         &self,
         request: &CleanupHistoryRequest,
     ) -> Result<HistoryCleanupResult, ApiError> {
-        self.request(reqwest::Method::POST, "/history/cleanup", Some(request))
-            .await
+        self.request(
+            reqwest::Method::POST,
+            routes::HISTORY_CLEANUP,
+            Some(request),
+        )
+        .await
     }
     pub async fn save_settings(&self, settings: &Settings) -> Result<Settings, ApiError> {
-        self.request(reqwest::Method::PUT, "/settings", Some(settings))
+        self.request(reqwest::Method::PUT, routes::SETTINGS, Some(settings))
             .await
     }
     pub async fn clis(&self) -> Result<Vec<CliStatus>, ApiError> {
-        self.get("/clis").await
+        self.get(routes::CLIS).await
     }
     pub async fn agents(&self) -> Result<Vec<AgentStatus>, ApiError> {
-        self.get("/agents").await
+        self.get(routes::AGENTS).await
     }
     pub async fn discover_executables(
         &self,
         request: &DiscoverExecutablesRequest,
     ) -> Result<ExecutableCandidates, ApiError> {
-        self.post_with_timeout("/clis/executables", request, Duration::from_secs(150))
+        self.post_with_timeout(routes::CLI_EXECUTABLES, request, Duration::from_secs(150))
             .await
     }
     async fn post_with_timeout<T: DeserializeOwned, B: Serialize>(
@@ -644,28 +677,34 @@ impl ServiceClient {
         body: &B,
         timeout: Duration,
     ) -> Result<reqwest::RequestBuilder, ApiError> {
-        let discovery = self.current_discovery().await?;
         Ok(self
-            .authenticated_request(&discovery, reqwest::Method::POST, route)
+            .current_request(reqwest::Method::POST, route)
+            .await?
             .timeout(timeout)
             .json(body))
     }
     pub async fn connections(&self) -> Result<Vec<McpClientStatus>, ApiError> {
-        self.get("/connections").await
+        self.get(routes::CONNECTIONS).await
     }
     pub async fn current_connections(&self) -> Result<Vec<McpClientStatus>, ApiError> {
-        self.get("/connections?refresh=false").await
+        self.get_query(
+            routes::CONNECTIONS,
+            &routes::ConnectionsQuery {
+                refresh: Some(false),
+            },
+        )
+        .await
     }
     pub async fn discover_cli_models(
         &self,
         request: &DiscoverCliModelsRequest,
     ) -> Result<CliModelCatalog, ApiError> {
-        self.request(reqwest::Method::POST, "/clis/models", Some(request))
+        self.request(reqwest::Method::POST, routes::CLI_MODELS, Some(request))
             .await
     }
     pub async fn cli_login(&self, request: &CliLoginRequest) -> Result<CliLoginResult, ApiError> {
         let request = self
-            .post_request("/clis/login", request, Duration::from_secs(360))
+            .post_request(routes::CLI_LOGIN, request, Duration::from_secs(360))
             .await?;
         self.send(
             request,
@@ -680,10 +719,10 @@ impl ServiceClient {
         &self,
         request: &CliAccountRequest,
     ) -> Result<Option<String>, ApiError> {
-        self.cli_account_request("/clis/account", request).await
+        self.cli_account_request(routes::CLI_ACCOUNT, request).await
     }
     pub async fn cli_logout(&self, request: &CliAccountRequest) -> Result<(), ApiError> {
-        self.cli_account_request("/clis/logout", request).await
+        self.cli_account_request(routes::CLI_LOGOUT, request).await
     }
     async fn cli_account_request<T: serde::de::DeserializeOwned>(
         &self,
@@ -725,18 +764,28 @@ impl ServiceClient {
         &self,
         request: &InstallMcpRequest,
     ) -> Result<InstallMcpResult, ApiError> {
-        self.request(reqwest::Method::POST, "/connections/install", Some(request))
-            .await
+        self.request(
+            reqwest::Method::POST,
+            routes::CONNECTIONS_INSTALL,
+            Some(request),
+        )
+        .await
     }
     pub async fn tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
-        self.get("/tasks").await
+        self.get(routes::TASKS).await
     }
     pub async fn tasks_by_kind(&self, kind: TaskKind) -> Result<Vec<TaskRecord>, ApiError> {
-        self.get(&task_kind_route("/tasks".into(), Some(kind)))
-            .await
+        self.get_query(
+            routes::TASKS,
+            &routes::TaskListQuery {
+                active: None,
+                kind: Some(kind),
+            },
+        )
+        .await
     }
     pub async fn active_tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
-        self.get(ACTIVE_TASKS_ROUTE).await
+        self.get_query(routes::TASKS, &ACTIVE_TASKS_QUERY).await
     }
     async fn active_task_summaries(
         &self,
@@ -744,7 +793,8 @@ impl ServiceClient {
     ) -> Result<Vec<TaskActivitySummary>, ApiError> {
         let tasks: Vec<TaskRecord> = self
             .send(
-                self.authenticated_request(discovery, reqwest::Method::GET, ACTIVE_TASKS_ROUTE),
+                self.authenticated_request(discovery, reqwest::Method::GET, routes::TASKS)?
+                    .query(&ACTIVE_TASKS_QUERY),
                 None,
             )
             .await?;
@@ -754,20 +804,24 @@ impl ServiceClient {
         &self,
         request: &DiagnoseMcpRequest,
     ) -> Result<McpClientStatus, ApiError> {
-        self.request(reqwest::Method::POST, "/connections/check", Some(request))
-            .await
+        self.request(
+            reqwest::Method::POST,
+            routes::CONNECTIONS_CHECK,
+            Some(request),
+        )
+        .await
     }
     pub async fn record_connection(&self, event: &McpConnectionEvent) -> Result<(), ApiError> {
         self.request::<serde_json::Value, _>(
             reqwest::Method::POST,
-            "/connections/record",
+            routes::CONNECTIONS_RECORD,
             Some(event),
         )
         .await?;
         Ok(())
     }
     pub async fn connection_history(&self) -> Result<Vec<McpConnectionRecord>, ApiError> {
-        self.get("/connections/history").await
+        self.get(routes::CONNECTIONS_HISTORY).await
     }
     pub async fn sessions(&self, request: &ListSessionsRequest) -> Result<SessionList, ApiError> {
         self.sessions_by_kind(request, TaskKind::Standard).await
@@ -777,7 +831,7 @@ impl ServiceClient {
         request: &ListSessionsRequest,
         kind: TaskKind,
     ) -> Result<SessionList, ApiError> {
-        self.get_query(&task_kind_route("/sessions".into(), Some(kind)), request)
+        self.get_with_kind(routes::SESSIONS, Some(kind), request)
             .await
     }
     pub async fn session(&self, request: &GetSessionRequest) -> Result<SessionDetail, ApiError> {
@@ -788,9 +842,10 @@ impl ServiceClient {
         request: &GetSessionRequest,
         kind: TaskKind,
     ) -> Result<SessionDetail, ApiError> {
-        let id = valid_session_id(&request.session_id)?;
-        self.get_query(
-            &task_kind_route(format!("/sessions/{id}"), Some(kind)),
+        let path = session_path(routes::SESSION, &request.session_id)?;
+        self.get_with_kind(
+            &path,
+            Some(kind),
             &SessionPageRequest {
                 cursor: request.cursor.clone(),
                 limit: request.limit,
@@ -799,8 +854,7 @@ impl ServiceClient {
         .await
     }
     pub async fn session_worktree(&self, id: &str) -> Result<SessionWorktreeStatus, ApiError> {
-        self.get(&format!("/sessions/{}/worktree", valid_session_id(id)?))
-            .await
+        self.get(&session_path(routes::SESSION_WORKTREE, id)?).await
     }
     pub async fn cleanup_session_worktree(
         &self,
@@ -809,20 +863,20 @@ impl ServiceClient {
     ) -> Result<(), ApiError> {
         self.request(
             reqwest::Method::POST,
-            &format!("/sessions/{}/worktree/cleanup", valid_session_id(id)?),
+            &session_path(routes::SESSION_WORKTREE_CLEANUP, id)?,
             Some(request),
         )
         .await
     }
     pub async fn start(&self, request: &StartTaskRequest) -> Result<TaskRecord, ApiError> {
-        self.post_with_timeout("/tasks", request, Duration::from_secs(90))
+        self.post_with_timeout(routes::TASKS, request, Duration::from_secs(90))
             .await
     }
     pub async fn task(&self, id: &str) -> Result<TaskRecord, ApiError> {
-        self.get(&format!("/tasks/{}", valid_id(id)?)).await
+        self.get(&task_path(routes::TASK, id)?).await
     }
     pub async fn task_diff(&self, id: &str) -> Result<TaskDiffSummary, ApiError> {
-        self.get(&format!("/tasks/{}/diff", valid_id(id)?)).await
+        self.get(&task_path(routes::TASK_DIFF, id)?).await
     }
     pub async fn task_view(&self, id: &str, query: &TaskQuery) -> Result<TaskRecord, ApiError> {
         self.task_view_with_kind(id, query, None).await
@@ -833,15 +887,12 @@ impl ServiceClient {
         query: &TaskQuery,
         kind: Option<TaskKind>,
     ) -> Result<TaskRecord, ApiError> {
-        self.get_query(
-            &task_kind_route(format!("/tasks/{}", valid_id(id)?), kind),
-            query,
-        )
-        .await
+        self.get_with_kind(&task_path(routes::TASK, id)?, kind, query)
+            .await
     }
     pub async fn resume(&self, request: &ResumeTaskRequest) -> Result<TaskRecord, ApiError> {
         self.post_with_timeout(
-            &format!("/tasks/{}/resume", valid_id(&request.task_id)?),
+            &task_path(routes::TASK_RESUME, &request.task_id)?,
             request,
             Duration::from_secs(90),
         )
@@ -849,7 +900,7 @@ impl ServiceClient {
     }
     pub async fn handoff(&self, request: &HandoffTaskRequest) -> Result<TaskRecord, ApiError> {
         self.post_with_timeout(
-            &format!("/tasks/{}/handoff", valid_id(&request.source_task_id)?),
+            &task_path(routes::TASK_HANDOFF, &request.source_task_id)?,
             request,
             Duration::from_secs(90),
         )
@@ -862,7 +913,7 @@ impl ServiceClient {
     ) -> Result<(), ApiError> {
         self.request(
             reqwest::Method::POST,
-            &format!("/tasks/{}/approval", valid_id(id)?),
+            &task_path(routes::TASK_APPROVAL, id)?,
             Some(response),
         )
         .await
@@ -876,12 +927,12 @@ impl ServiceClient {
         id: &str,
         kind: Option<TaskKind>,
     ) -> Result<TaskRecord, ApiError> {
-        self.request::<TaskRecord, ()>(
-            reqwest::Method::POST,
-            &task_kind_route(format!("/tasks/{}/cancel", valid_id(id)?), kind),
-            None,
-        )
-        .await
+        let path = task_path(routes::TASK_CANCEL, id)?;
+        let request = self
+            .current_request(reqwest::Method::POST, &path)
+            .await?
+            .query(&routes::TaskKindQuery { kind });
+        self.send(request, None).await
     }
     pub async fn wait(&self, request: &WaitTaskRequest) -> Result<TaskRecord, ApiError> {
         self.wait_with_kind(request, None).await
@@ -891,12 +942,12 @@ impl ServiceClient {
         request: &WaitTaskRequest,
         kind: Option<TaskKind>,
     ) -> Result<TaskRecord, ApiError> {
-        self.post_with_timeout(
-            &task_kind_route(format!("/tasks/{}/wait", valid_id(&request.task_id)?), kind),
-            request,
-            Duration::from_secs(70),
-        )
-        .await
+        let path = task_path(routes::TASK_WAIT, &request.task_id)?;
+        let request = self
+            .post_request(&path, request, Duration::from_secs(70))
+            .await?
+            .query(&routes::TaskKindQuery { kind });
+        self.send(request, None).await
     }
     async fn stop_verified(&self, health: Health, cancel_active: bool) -> Result<String, ApiError> {
         if health.active_tasks > 0 && !cancel_active {
@@ -935,22 +986,31 @@ impl ServiceClient {
         route: &str,
         query: &Q,
     ) -> Result<T, ApiError> {
-        let discovery = self.current_discovery().await?;
-        self.send(
-            self.authenticated_request(&discovery, reqwest::Method::GET, route)
-                .query(query),
-            None,
-        )
-        .await
+        let request = self.current_request(reqwest::Method::GET, route).await?;
+        self.send(request.query(query), None).await
+    }
+
+    async fn get_with_kind<T: DeserializeOwned, Q: Serialize>(
+        &self,
+        route: &str,
+        kind: Option<TaskKind>,
+        query: &Q,
+    ) -> Result<T, ApiError> {
+        let request = self
+            .current_request(reqwest::Method::GET, route)
+            .await?
+            .query(&routes::TaskKindQuery { kind })
+            .query(query);
+        self.send(request, None).await
     }
 }
 
-fn task_kind_route(mut route: String, kind: Option<TaskKind>) -> String {
-    if let Some(kind) = kind {
-        route.push_str("?kind=");
-        route.push_str(kind.as_str());
-    }
-    route
+fn task_path(template: &str, id: &str) -> Result<String, ApiError> {
+    Ok(template.replacen("{id}", valid_id(id)?, 1))
+}
+
+fn session_path(template: &str, id: &str) -> Result<String, ApiError> {
+    Ok(template.replacen("{id}", valid_session_id(id)?, 1))
 }
 
 fn valid_session_id(id: &str) -> Result<&str, ApiError> {

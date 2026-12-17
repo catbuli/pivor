@@ -1,6 +1,7 @@
 mod agents;
 mod clis;
 mod connections;
+pub mod routes;
 mod service;
 mod sessions;
 mod tasks;

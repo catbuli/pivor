@@ -6,24 +6,12 @@ use axum::{
 };
 use pivor_core::*;
 
-#[derive(serde::Deserialize)]
-pub(super) struct TaskListQuery {
-    #[serde(default)]
-    active: bool,
-    kind: Option<TaskKind>,
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct TaskKindQuery {
-    kind: Option<TaskKind>,
-}
-
 pub(super) async fn tasks(
     State(state): State<AppState>,
-    payload: Result<Query<TaskListQuery>, axum::extract::rejection::QueryRejection>,
+    payload: Result<Query<routes::TaskListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Vec<TaskRecord>> {
     let filter = query(payload)?;
-    let tasks = if filter.active {
+    let tasks = if filter.active.unwrap_or(false) {
         let mut tasks = state.manager.active_tasks().await;
         if let Some(kind) = filter.kind {
             tasks.retain(|task| task.kind == kind);
@@ -37,7 +25,7 @@ pub(super) async fn tasks(
 pub(super) async fn sessions(
     State(state): State<AppState>,
     payload: Result<Query<ListSessionsRequest>, axum::extract::rejection::QueryRejection>,
-    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<routes::TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<SessionList> {
     Ok(Json(
         state
@@ -50,7 +38,7 @@ pub(super) async fn session(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     payload: Result<Query<SessionPageRequest>, axum::extract::rejection::QueryRejection>,
-    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<routes::TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<SessionDetail> {
     let page = query(payload)?;
     Ok(Json(
@@ -90,7 +78,7 @@ pub(super) async fn task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
     payload: Result<Query<TaskQuery>, axum::extract::rejection::QueryRejection>,
-    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<routes::TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<TaskRecord> {
     Ok(Json(
         state
@@ -125,7 +113,7 @@ pub(super) async fn answer_approval(
 pub(super) async fn cancel_task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
-    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<routes::TaskKindQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<TaskRecord> {
     Ok(Json(state.manager.cancel(&id, query(scope)?.kind).await?))
 }
@@ -162,7 +150,7 @@ pub(super) async fn handoff_task(
 pub(super) async fn wait_task(
     State(state): State<AppState>,
     RoutePath(id): RoutePath<String>,
-    scope: Result<Query<TaskKindQuery>, axum::extract::rejection::QueryRejection>,
+    scope: Result<Query<routes::TaskKindQuery>, axum::extract::rejection::QueryRejection>,
     payload: Result<Json<WaitTaskRequest>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<TaskRecord> {
     let request = body(payload)?;
