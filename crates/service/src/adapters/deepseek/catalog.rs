@@ -1,14 +1,19 @@
 use super::{
-    RuntimeProfile, configuration_diagnostics, model::parse_config_options, runtime_config,
+    RuntimeProfile, configuration_diagnostics,
+    model::{parse_config_options, unsupported_model},
+    runtime_config,
 };
 use crate::{
+    adapters::interaction,
     executables::ExecutableEnvironment,
     files::RuntimeFileKind,
-    models::{MAX_QUERY_BYTES, ModelRpc, query_error, query_timeout, unsupported_deepseek_model},
-    process::{ManagedChild, collect_output_until, read_bounded},
+    process::{
+        ManagedChild, collect_output_until,
+        model_query::{MAX_QUERY_BYTES, ModelRpc, consume_stderr, query_error, query_timeout},
+    },
 };
 use pivor_core::{ApiError, CliId, CliModelCatalog};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -21,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) async fn query_models(
+pub(in crate::adapters) async fn query_models(
     executable: &Path,
     environment: &ExecutableEnvironment,
     model: Option<&str>,
@@ -264,12 +269,12 @@ async fn query_acp(
             catalog
         };
         tokio::pin!(exchange);
-        let diagnostics = read_bounded(stderr, MAX_QUERY_BYTES);
+        let diagnostics = consume_stderr(stderr);
         tokio::pin!(diagnostics);
         tokio::select! {
             biased;
             diagnostics = &mut diagnostics => match diagnostics {
-                Ok(_) => exchange.await,
+                Ok(()) => exchange.await,
                 Err(_) => Err(query_error("Could not read Harness ACP diagnostics within the output limit")),
             },
             result = &mut exchange => result,
@@ -293,29 +298,75 @@ async fn query_acp(
     Ok(catalog)
 }
 
+async fn acp_request(rpc: &mut ModelRpc, method: &str, params: Value) -> Result<Value, ApiError> {
+    let id = rpc.next_id();
+    rpc.send(interaction::acp_request(id, method, params))
+        .await
+        .map_err(|_| query_error("Could not send the Harness ACP request"))?;
+    while let Some(value) = rpc
+        .next_message()
+        .await
+        .map_err(|_| query_error("Could not read the Harness ACP response"))?
+    {
+        if let Some(method) = value["method"].as_str() {
+            if method == "session/request_permission"
+                && value["jsonrpc"] == "2.0"
+                && let Some(request_id) = value
+                    .get("id")
+                    .filter(|id| id.is_number() || id.is_string())
+            {
+                let _ = rpc.send(interaction::acp_cancelled(request_id)).await;
+                return Err(ApiError::new(
+                    "model_query_cancelled",
+                    "Harness requested unexpected permission during model discovery",
+                ));
+            }
+            continue;
+        }
+        if value["id"] != id {
+            continue;
+        }
+        if value["jsonrpc"] == "2.0" {
+            match (value.get("result"), value.get("error")) {
+                (Some(result), None) => return Ok(result.clone()),
+                (None, Some(error))
+                    if error["code"].as_i64().is_some() && error["message"].is_string() =>
+                {
+                    return Err(query_error(format!("Harness ACP rejected {method}")));
+                }
+                _ => {}
+            }
+        }
+        return Err(query_error(format!(
+            "Harness returned an invalid ACP response to {method}"
+        )));
+    }
+    Err(query_error(
+        "The Harness ACP connection closed or its output exceeded the 2 MiB limit",
+    ))
+}
+
 async fn discover(
     rpc: &mut ModelRpc,
     cwd: &str,
     model: Option<&str>,
 ) -> Result<CliModelCatalog, ApiError> {
-    let initialized = rpc
-        .acp_request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {},
-                "clientInfo": {"name": "pivor"}
-            }),
-        )
-        .await?;
+    let initialized = acp_request(
+        rpc,
+        "initialize",
+        json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {},
+            "clientInfo": {"name": "pivor"}
+        }),
+    )
+    .await?;
     if initialized["protocolVersion"] != 1 {
         return Err(query_error(
             "Harness returned an unsupported ACP protocol version",
         ));
     }
-    let session = rpc
-        .acp_request("session/new", json!({"cwd": cwd, "mcpServers": []}))
-        .await?;
+    let session = acp_request(rpc, "session/new", json!({"cwd": cwd, "mcpServers": []})).await?;
     let session_id = session["sessionId"]
         .as_str()
         .filter(|id| !id.trim().is_empty())
@@ -330,7 +381,7 @@ async fn discover(
     }
     let closed = tokio::time::timeout(
         CLOSE_TIMEOUT,
-        rpc.acp_request("session/close", json!({"sessionId": session_id})),
+        acp_request(rpc, "session/close", json!({"sessionId": session_id})),
     )
     .await
     .unwrap_or_else(|_| Err(query_error("Harness ACP session close timed out")));
@@ -346,23 +397,20 @@ async fn discover(
 
 async fn load_catalog(
     rpc: &mut ModelRpc,
-    session: &serde_json::Value,
+    session: &Value,
     session_id: &str,
     model: Option<&str>,
 ) -> Result<CliModelCatalog, ApiError> {
     let parsed = parse_config_options(session)?;
     let mut catalog = parsed.catalog;
     if let Some(model) = model.filter(|model| Some(*model) != catalog.default_model.as_deref()) {
-        let selector = parsed
-            .selectors
-            .get(model)
-            .ok_or_else(unsupported_deepseek_model)?;
-        let response = rpc
-            .acp_request(
-                "session/set_config_option",
-                json!({"sessionId": session_id, "configId": "model", "value": selector}),
-            )
-            .await?;
+        let selector = parsed.selectors.get(model).ok_or_else(unsupported_model)?;
+        let response = acp_request(
+            rpc,
+            "session/set_config_option",
+            json!({"sessionId": session_id, "configId": "model", "value": selector}),
+        )
+        .await?;
         let updated = parse_config_options(&response)?.catalog;
         if updated.default_model.as_deref() != Some(model) {
             return Err(query_error(
@@ -373,12 +421,12 @@ async fn load_catalog(
             .models
             .into_iter()
             .find(|entry| entry.id == model)
-            .ok_or_else(unsupported_deepseek_model)?;
+            .ok_or_else(unsupported_model)?;
         let destination = catalog
             .models
             .iter_mut()
             .find(|entry| entry.id == model)
-            .ok_or_else(unsupported_deepseek_model)?;
+            .ok_or_else(unsupported_model)?;
         for effort in &selected.reasoning_efforts {
             if !catalog.reasoning_efforts.contains(effort) {
                 catalog.reasoning_efforts.push(effort.clone());

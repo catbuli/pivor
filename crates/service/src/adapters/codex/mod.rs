@@ -4,14 +4,17 @@ mod rollout;
 use super::{
     AnswerKind, EvidencePolicy, ParsedOutput, TurnEvidence, invalid_mcp_config, mcp_conflict,
 };
-use crate::executables::ExecutableEnvironment;
+use crate::{
+    executables::ExecutableEnvironment,
+    process::model_query::{ModelRpc, query_error, stream_query},
+};
 pub(super) use approval::{Codex, interactive_command};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
     TaskRecord, TaskState,
 };
 pub(crate) use rollout::RolloutLookup;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -58,20 +61,25 @@ pub async fn check_output_schema(
     Ok(())
 }
 
-pub async fn query_models(rpc: &mut crate::models::ModelRpc) -> Result<CliModelCatalog, ApiError> {
-    use crate::models::query_error;
-    use serde_json::json;
-    rpc.request(
+pub(super) async fn query_models(mut command: Command) -> Result<CliModelCatalog, ApiError> {
+    command.arg("app-server");
+    stream_query(command, query_server_models).await
+}
+
+async fn query_server_models(rpc: &mut ModelRpc) -> Result<CliModelCatalog, ApiError> {
+    request(
+        rpc,
         "initialize",
         json!({"clientInfo":{"name":"pivor","version":env!("CARGO_PKG_VERSION")}}),
     )
     .await?;
-    rpc.notify("initialized", json!({})).await?;
+    rpc.send(json!({"method":"initialized","params":{}}))
+        .await?;
     let mut models = Vec::new();
     let mut default_model = None;
     let mut cursor = None::<String>;
     for page in 0..32 {
-        let result = rpc.request("model/list", json!({"cursor":cursor})).await?;
+        let result = request(rpc, "model/list", json!({"cursor":cursor})).await?;
         let data = result["data"]
             .as_array()
             .ok_or_else(|| query_error("The Codex model catalog is missing data"))?;
@@ -113,9 +121,7 @@ pub async fn query_models(rpc: &mut crate::models::ModelRpc) -> Result<CliModelC
         }
         cursor = next;
     }
-    if let Ok(config) = rpc
-        .request("config/read", json!({"includeLayers":false}))
-        .await
+    if let Ok(config) = request(rpc, "config/read", json!({"includeLayers":false})).await
         && let Some(model) = config["config"]["model"].as_str()
     {
         default_model = Some(model.to_owned())
@@ -136,6 +142,27 @@ pub async fn query_models(rpc: &mut crate::models::ModelRpc) -> Result<CliModelC
         model_list_supported: true,
         detail: "Models come from Codex model/list. Reasoning effort levels depend on the selected model".into(),
     })
+}
+
+async fn request(rpc: &mut ModelRpc, method: &str, params: Value) -> Result<Value, ApiError> {
+    let id = rpc.next_id();
+    let value = rpc
+        .exchange(
+            json!({"id": id, "method": method, "params": params}),
+            |value| value["id"] == id,
+        )
+        .await?;
+    if let Some(error) = value.get("error") {
+        return Err(query_error(
+            error["message"]
+                .as_str()
+                .unwrap_or("The CLI does not support this query"),
+        ));
+    }
+    value
+        .get("result")
+        .cloned()
+        .ok_or_else(|| query_error("The CLI query response is missing result"))
 }
 
 pub(super) fn native_mode(permission: PermissionMode) -> &'static str {

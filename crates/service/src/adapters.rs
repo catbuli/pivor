@@ -13,7 +13,9 @@ pub(crate) use zcode::zcode_logged_settings;
 #[cfg(test)]
 mod tests;
 
-use crate::{executables::ExecutableEnvironment, files::RuntimeFileKind};
+use crate::{
+    executables::ExecutableEnvironment, files::RuntimeFileKind, process::model_query::query_timeout,
+};
 use pivor_core::{
     ApiError, CliAccountAuth, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep,
     ExecutionStepKind, ExecutionStepState, McpCheckItem, McpCheckItemState, OutputValidation,
@@ -271,7 +273,7 @@ pub(crate) fn confirm_cli_logout(auth: CliAccountAuth, output: &Output) -> bool 
     }
 }
 
-pub async fn query_models(
+pub(crate) async fn query_models(
     id: CliId,
     executable: &Path,
     environment: &ExecutableEnvironment,
@@ -285,7 +287,7 @@ pub async fn query_models(
     let command = || environment.command(id, executable, directory.path());
     tokio::time::timeout(timeout, async {
         match id {
-            CliId::Codex => crate::models::stream_query(command(), id).await,
+            CliId::Codex => codex::query_models(command()).await,
             CliId::Antigravity => antigravity::query_models(command(), command()).await,
             CliId::Hermes => hermes::query_models(command()).await,
             CliId::Claude => claude::query_models(command(), command()).await,
@@ -294,20 +296,22 @@ pub async fn query_models(
         }
     })
     .await
-    .map_err(|_| crate::models::query_timeout())?
+    .map_err(|_| query_timeout())?
 }
 
-pub async fn query_stream_models(
-    id: CliId,
-    rpc: &mut crate::models::ModelRpc,
-) -> Result<CliModelCatalog, ApiError> {
-    match id {
-        CliId::Codex => codex::query_models(rpc).await,
-        CliId::Claude => claude::query_stream_models(rpc).await,
-        _ => Err(crate::models::query_error(
-            "This CLI does not support a model query stream",
-        )),
+fn effort_values(text: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    for value in text.split(|character: char| {
+        !character.is_ascii_alphanumeric() && character != '_' && character != '-'
+    }) {
+        if matches!(value, "or" | "and") || value.is_empty() {
+            continue;
+        }
+        if !values.iter().any(|current| current == value) {
+            values.push(value.to_owned());
+        }
     }
+    values
 }
 
 pub(crate) fn native_mode(config: &CliConfig) -> Option<String> {

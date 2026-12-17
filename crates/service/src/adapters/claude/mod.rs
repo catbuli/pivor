@@ -1,6 +1,11 @@
 pub(super) mod bundled;
-use super::{EvidencePolicy, ParsedOutput, TurnEvidence, invalid_mcp_config, mcp_conflict};
-use crate::executables::ExecutableEnvironment;
+use super::{
+    EvidencePolicy, ParsedOutput, TurnEvidence, effort_values, invalid_mcp_config, mcp_conflict,
+};
+use crate::{
+    executables::ExecutableEnvironment,
+    process::model_query::{ModelRpc, query_error, stream_query, text_query},
+};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, ExecutionStep, ExecutionStepKind,
     ExecutionStepState, PermissionMode, StartTaskRequest, TaskRecord, TaskState,
@@ -12,13 +17,13 @@ use tokio::process::Command;
 const SKILL_VERSION: &str = "6";
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 
-pub async fn query_models(
+pub(super) async fn query_models(
     mut command: Command,
     mut help: Command,
 ) -> Result<CliModelCatalog, ApiError> {
     command.env_remove("CLAUDECODE");
     help.env_remove("CLAUDECODE");
-    let help = crate::models::text_query(help, &["--help"]).await?;
+    let help = text_query(help, &["--help"]).await?;
     let fallback = model_catalog(&help);
     if ![
         "--input-format",
@@ -52,7 +57,7 @@ pub async fn query_models(
     ]);
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        crate::models::stream_query(command, CliId::Claude),
+        stream_query(command, query_stream_models),
     )
     .await;
     Ok(match result {
@@ -61,18 +66,14 @@ pub async fn query_models(
     })
 }
 
-pub async fn query_stream_models(
-    rpc: &mut crate::models::ModelRpc,
-) -> Result<CliModelCatalog, ApiError> {
+async fn query_stream_models(rpc: &mut ModelRpc) -> Result<CliModelCatalog, ApiError> {
     let message = rpc.exchange(
         json!({"type":"control_request","request_id":"pivor-models","request":{"subtype":"initialize"}}),
         |value| value["type"] == "control_response" && value["response"]["request_id"] == "pivor-models",
     ).await?;
     let response = &message["response"];
     if response["subtype"] != "success" {
-        return Err(crate::models::query_error(
-            "Claude Code did not return a model catalog",
-        ));
+        return Err(query_error("Claude Code did not return a model catalog"));
     }
     stream_model_catalog(&response["response"])
 }
@@ -80,7 +81,7 @@ pub async fn query_stream_models(
 fn stream_model_catalog(response: &Value) -> Result<CliModelCatalog, ApiError> {
     let entries = response["models"]
         .as_array()
-        .ok_or_else(|| crate::models::query_error("Claude Code model catalog is missing models"))?;
+        .ok_or_else(|| query_error("Claude Code model catalog is missing models"))?;
     let mut models = Vec::new();
     for entry in entries {
         let Some(id) = entry["value"]
@@ -117,9 +118,7 @@ fn stream_model_catalog(response: &Value) -> Result<CliModelCatalog, ApiError> {
         });
     }
     if models.is_empty() {
-        return Err(crate::models::query_error(
-            "Claude Code returned no available models",
-        ));
+        return Err(query_error("Claude Code returned no available models"));
     }
     let default_model = models
         .iter()
@@ -159,9 +158,7 @@ fn model_catalog(help: &str) -> CliModelCatalog {
         .skip(1)
         .filter_map(|text| text.split_once(')').map(|(range, _)| range))
         .find(|range| range.contains(',') || range.contains('|'))
-        .map(|range| {
-            crate::models::effort_values(range.trim().strip_prefix("choices:").unwrap_or(range))
-        })
+        .map(|range| effort_values(range.trim().strip_prefix("choices:").unwrap_or(range)))
         .unwrap_or_default();
     CliModelCatalog {
         cli_id: CliId::Claude,

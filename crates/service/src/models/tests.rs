@@ -1,9 +1,10 @@
 use super::*;
-use std::{os::unix::fs::PermissionsExt, path::Path};
+use serde_json::Value;
+use std::{io, os::unix::fs::PermissionsExt, path::Path};
 
 fn fixture(directory: &Path, name: &str) -> String {
     let path = directory.join(name);
-    std::fs::write(&path, "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nwhile IFS= read -r line; do\ncase \"$line\" in\n*'\"method\":\"initialize\"'*) printf '%s\\n' '{\"id\":1,\"result\":{}}' ;;\n*'\"method\":\"model/list\"'*) cat response.json ;;\n*'\"method\":\"config/read\"'*) printf '%s\\n' '{\"id\":3,\"result\":{\"config\":{}}}' ;;\nesac\ndone\n").unwrap();
+    std::fs::write(&path, "#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = app-server ] || exit 2\ncd -- \"$(dirname -- \"$0\")\"\nwhile IFS= read -r line; do\ncase \"$line\" in\n*'\"method\":\"initialize\"'*) printf '%s\\n' '{\"id\":1,\"result\":{}}' ;;\n*'\"method\":\"model/list\"'*) cat response.json ;;\n*'\"method\":\"config/read\"'*) printf '%s\\n' '{\"id\":3,\"result\":{\"config\":{}}}' ;;\nesac\ndone\n").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     path.to_string_lossy().into_owned()
 }
@@ -89,6 +90,38 @@ async fn cache_is_scoped_to_cli_and_failed_refresh_preserves_previous_catalog() 
             .await,
         Vec::<String>::new()
     );
+}
+
+#[tokio::test]
+async fn codex_rejects_a_valid_response_that_crosses_the_query_output_limit() {
+    use crate::process::model_query::MAX_QUERY_BYTES;
+
+    let directory = tempfile::tempdir().unwrap();
+    let executable = fixture(directory.path(), "codex-fixture");
+    let response_file = directory.path().join("response.json");
+    let environment =
+        ExecutableEnvironment::from_paths([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+    let discovery = ModelDiscovery::default();
+    response(directory.path(), "at-limit");
+    let response = fs::read(&response_file).unwrap();
+    let initialize_bytes = b"{\"id\":1,\"result\":{}}\n".len();
+    let mut output = vec![b' '; MAX_QUERY_BYTES as usize - initialize_bytes - response.len()];
+    output.extend_from_slice(&response);
+    fs::write(&response_file, &output).unwrap();
+    let catalog = discovery
+        .query(CliId::Codex, &executable, &environment, false, None)
+        .await
+        .unwrap();
+    assert_eq!(catalog.models[0].id, "at-limit");
+
+    output.insert(0, b' ');
+    fs::write(response_file, output).unwrap();
+    let error = discovery
+        .query(CliId::Codex, &executable, &environment, true, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "model_query_failed");
+    assert!(error.message.contains("2 MiB limit"));
 }
 
 #[tokio::test]

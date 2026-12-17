@@ -6,6 +6,7 @@ use std::{
 use tokio::process::{Child, Command};
 
 mod capture;
+pub(crate) mod model_query;
 #[cfg(unix)]
 pub(crate) use capture::collect_output;
 pub(crate) use capture::{CommandTimeout, capture_output, collect_output_until, read_bounded};

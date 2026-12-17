@@ -1,7 +1,8 @@
 use super::{
-    EvidencePolicy, ParsedOutput, TurnEvidence, UnconfirmedExecution, invalid_mcp_config,
-    mcp_conflict,
+    EvidencePolicy, ParsedOutput, TurnEvidence, UnconfirmedExecution, effort_values,
+    invalid_mcp_config, mcp_conflict,
 };
+use crate::process::model_query::text_query;
 use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest, TaskRecord, TaskState};
 use serde_json::Value;
 use std::{
@@ -20,13 +21,15 @@ pub const UNCONFIRMED_EXECUTION: UnconfirmedExecution = UnconfirmedExecution {
     resume_message: "Hermes gateway task completion is unconfirmed. Check the session in Hermes before attempting to resume",
 };
 
-pub async fn query_models(command: Command) -> Result<pivor_core::CliModelCatalog, ApiError> {
-    let help = crate::models::text_query(command, &["--help"]).await?;
+pub(super) async fn query_models(
+    command: Command,
+) -> Result<pivor_core::CliModelCatalog, ApiError> {
+    let help = text_query(command, &["--help"]).await?;
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     let reasoning_efforts = help
         .split_once("Reasoning effort for this invocation:")
         .and_then(|(_, text)| text.split_once('.'))
-        .map(|(range, _)| crate::models::effort_values(range))
+        .map(|(range, _)| effort_values(range))
         .unwrap_or_default();
     let reasoning_override = !reasoning_efforts.is_empty();
     Ok(pivor_core::CliModelCatalog {

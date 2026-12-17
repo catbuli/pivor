@@ -1,6 +1,11 @@
 mod approval;
-use super::{AnswerKind, EvidencePolicy, ParsedOutput, TurnEvidence, merge_json_mcp_config};
-use crate::executables::ExecutableEnvironment;
+use super::{
+    AnswerKind, EvidencePolicy, ParsedOutput, TurnEvidence, effort_values, merge_json_mcp_config,
+};
+use crate::{
+    executables::ExecutableEnvironment,
+    process::model_query::{query_error, text_query},
+};
 pub(super) use approval::{Antigravity, approval_mode, interactive_command};
 use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
@@ -10,16 +15,19 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-pub async fn query_models(command: Command, help: Command) -> Result<CliModelCatalog, ApiError> {
-    let text = crate::models::text_query(command, &["models"]).await?;
-    let help = crate::models::text_query(help, &["--help"]).await?;
+pub(super) async fn query_models(
+    command: Command,
+    help: Command,
+) -> Result<CliModelCatalog, ApiError> {
+    let text = text_query(command, &["models"]).await?;
+    let help = text_query(help, &["--help"]).await?;
     let reasoning_efforts = help
         .lines()
         .find(|line| line.split_whitespace().next() == Some("--effort"))
         .and_then(|line| line.split_once("--effort"))
         .and_then(|(_, text)| text.split_once('('))
         .and_then(|(_, text)| text.split_once(')'))
-        .map(|(range, _)| crate::models::effort_values(range))
+        .map(|(range, _)| effort_values(range))
         .unwrap_or_default();
     let models = text
         .lines()
@@ -38,7 +46,7 @@ pub async fn query_models(command: Command, help: Command) -> Result<CliModelCat
         })
         .collect::<Vec<_>>();
     if models.is_empty() {
-        return Err(crate::models::query_error(
+        return Err(query_error(
             "Antigravity returned no recognizable model list. Check the CLI login and version",
         ));
     }

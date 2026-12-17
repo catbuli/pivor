@@ -1,4 +1,4 @@
-use crate::models::query_error;
+use crate::process::model_query::query_error;
 use pivor_core::{ApiError, CliId, CliModel, CliModelCatalog};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -71,6 +71,37 @@ impl ModelRoute {
 pub(super) struct AcpCatalog {
     pub catalog: CliModelCatalog,
     pub selectors: HashMap<String, String>,
+}
+
+pub(crate) fn unsupported_model() -> ApiError {
+    ApiError::new(
+        "unsupported_model_override",
+        "The selected DeepSeek model route was not found in the Harness model catalog",
+    )
+}
+
+pub(crate) fn resolve_model(
+    catalog: &CliModelCatalog,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<String, ApiError> {
+    let selected = model
+        .or(catalog.default_model.as_deref())
+        .and_then(|id| catalog.models.iter().find(|model| model.id == id))
+        .ok_or_else(unsupported_model)?;
+    if let Some(effort) = effort
+        && (selected.reasoning_efforts_known != Some(true)
+            || !selected
+                .reasoning_efforts
+                .iter()
+                .any(|value| value == effort))
+    {
+        return Err(ApiError::new(
+            "unsupported_reasoning_effort",
+            "The selected DeepSeek model route does not advertise this reasoning effort. Refresh the model list and choose again",
+        ));
+    }
+    Ok(selected.id.clone())
 }
 
 pub(super) fn parse_config_options(response: &Value) -> Result<AcpCatalog, ApiError> {

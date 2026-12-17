@@ -1,29 +1,25 @@
+pub(crate) use crate::process::model_query::query_error;
+#[cfg(all(test, unix))]
+pub(crate) use crate::process::model_query::text_query;
 use crate::{
-    adapters,
+    adapters::{
+        self,
+        deepseek::model::{ModelRoute, resolve_model, unsupported_model},
+    },
     executables::ExecutableEnvironment,
-    files,
-    process::{ManagedChild, capture_output, read_bounded},
-    service_log,
+    files, service_log,
 };
 use pivor_core::{ApiError, CliId, CliModelCatalog, ServiceLogLevel};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines, Take},
-    process::{ChildStdin, ChildStdout, Command},
-    sync::Mutex,
-    time::Instant,
-};
+use tokio::{sync::Mutex, time::Instant};
 
-pub(crate) const MAX_QUERY_BYTES: u64 = 2 * 1024 * 1024;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_CACHE_ENTRIES: usize = 32;
 const DEEPSEEK_TTL: Duration = Duration::from_secs(5 * 60);
@@ -48,7 +44,7 @@ struct PersistedModelEntry {
 }
 
 #[derive(Default)]
-pub struct ModelDiscovery {
+pub(crate) struct ModelDiscovery {
     cache_path: Option<PathBuf>,
     cache: Mutex<HashMap<ModelKey, CacheEntry>>,
     queries: Mutex<HashMap<ModelKey, Weak<Mutex<()>>>>,
@@ -65,7 +61,7 @@ struct ModelKey {
 }
 
 impl ModelDiscovery {
-    pub fn with_cache_path(cache_path: PathBuf) -> Self {
+    pub(crate) fn with_cache_path(cache_path: PathBuf) -> Self {
         let entries = load_persisted_cache(&cache_path);
         Self {
             cache_path: Some(cache_path),
@@ -74,7 +70,7 @@ impl ModelDiscovery {
         }
     }
 
-    pub async fn query(
+    pub(crate) async fn query(
         &self,
         id: CliId,
         executable: &str,
@@ -100,7 +96,7 @@ impl ModelDiscovery {
         }
         let model = if id == CliId::Deepseek {
             model
-                .map(adapters::deepseek::model::ModelRoute::parse)
+                .map(ModelRoute::parse)
                 .transpose()?
                 .map(|route| route.id())
         } else {
@@ -135,7 +131,7 @@ impl ModelDiscovery {
                     return Ok(entry.catalog.clone());
                 }
                 if selected.is_none() {
-                    return Err(unsupported_deepseek_model());
+                    return Err(unsupported_model());
                 }
             } else {
                 return Ok(entry.catalog.clone());
@@ -213,7 +209,7 @@ impl ModelDiscovery {
             return Ok(None);
         }
         let model = model
-            .map(adapters::deepseek::model::ModelRoute::parse)
+            .map(ModelRoute::parse)
             .transpose()?
             .map(|route| route.id());
         let catalog = self
@@ -225,27 +221,10 @@ impl ModelDiscovery {
                 effort.and(model.as_deref()),
             )
             .await?;
-        let selected = model
-            .as_deref()
-            .or(catalog.default_model.as_deref())
-            .and_then(|id| catalog.models.iter().find(|model| model.id == id))
-            .ok_or_else(unsupported_deepseek_model)?;
-        if let Some(effort) = effort
-            && (selected.reasoning_efforts_known != Some(true)
-                || !selected
-                    .reasoning_efforts
-                    .iter()
-                    .any(|value| value == effort))
-        {
-            return Err(ApiError::new(
-                "unsupported_reasoning_effort",
-                "The selected DeepSeek model route does not advertise this reasoning effort. Refresh the model list and choose again",
-            ));
-        }
-        Ok(Some(selected.id.clone()))
+        resolve_model(&catalog, model.as_deref(), effort).map(Some)
     }
 
-    pub async fn cached_efforts(
+    pub(crate) async fn cached_efforts(
         &self,
         id: CliId,
         executable: &str,
@@ -288,13 +267,6 @@ fn merge_deepseek_efforts(catalog: &mut CliModelCatalog, previous: &CliModelCata
             }
         }
     }
-}
-
-pub(crate) fn unsupported_deepseek_model() -> ApiError {
-    ApiError::new(
-        "unsupported_model_override",
-        "The selected DeepSeek model route was not found in the Harness model catalog",
-    )
 }
 
 fn cache_key(id: CliId, executable: &str, environment: &ExecutableEnvironment) -> ModelKey {
@@ -366,233 +338,7 @@ fn save_persisted_cache(path: &Path, entries: &[PersistedModelEntry]) {
     }
 }
 
-pub fn query_error(message: impl Into<String>) -> ApiError {
-    ApiError::new("model_query_failed", message)
-}
-
-pub(crate) fn query_timeout() -> ApiError {
-    query_error("The query timed out. Check the CLI login and network connection, then try again")
-}
-
-pub async fn text_query(mut command: Command, args: &[&str]) -> Result<String, ApiError> {
-    command.args(args);
-    let output = capture_output(command, MAX_QUERY_BYTES, None)
-        .await
-        .map_err(query_output_error)?;
-    if !output.status.success() {
-        return Err(query_error(format!(
-            "CLI query failed (exit code {}): {}",
-            output.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(512)
-                .collect::<String>()
-        )));
-    }
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    if args == ["--help"] {
-        text.push('\n');
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
-    }
-    Ok(text)
-}
-
-fn query_output_error(error: io::Error) -> ApiError {
-    if error.kind() == io::ErrorKind::InvalidData {
-        query_error("CLI query output exceeds the 2 MiB limit")
-    } else {
-        crate::internal(error)
-    }
-}
-
-pub struct ModelRpc {
-    input: ChildStdin,
-    output: Lines<BufReader<Take<ChildStdout>>>,
-    next_id: u64,
-}
-
-impl ModelRpc {
-    pub(crate) fn from_child(process: &mut ManagedChild) -> Result<Self, ApiError> {
-        let input = process
-            .child
-            .stdin
-            .take()
-            .ok_or_else(|| query_error("Could not send the CLI query"))?;
-        let output = process
-            .child
-            .stdout
-            .take()
-            .ok_or_else(|| query_error("Could not read the CLI query response"))?;
-        Ok(Self {
-            input,
-            output: BufReader::new(output.take(MAX_QUERY_BYTES + 1)).lines(),
-            next_id: 0,
-        })
-    }
-
-    pub async fn notify(&mut self, method: &str, params: Value) -> Result<(), ApiError> {
-        self.send(serde_json::json!({"method": method, "params": params}))
-            .await
-    }
-
-    async fn send(&mut self, value: Value) -> Result<(), ApiError> {
-        let mut bytes = serde_json::to_vec(&value).map_err(crate::internal)?;
-        bytes.push(b'\n');
-        self.input.write_all(&bytes).await.map_err(crate::internal)
-    }
-
-    pub async fn request(&mut self, method: &str, params: Value) -> Result<Value, ApiError> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let value = self
-            .exchange(
-                serde_json::json!({"id": id, "method": method, "params": params}),
-                |value| value["id"] == id,
-            )
-            .await?;
-        if let Some(error) = value.get("error") {
-            return Err(query_error(
-                error["message"]
-                    .as_str()
-                    .unwrap_or("The CLI does not support this query"),
-            ));
-        }
-        value
-            .get("result")
-            .cloned()
-            .ok_or_else(|| query_error("The CLI query response is missing result"))
-    }
-
-    pub async fn exchange(
-        &mut self,
-        message: Value,
-        accepts: impl Fn(&Value) -> bool,
-    ) -> Result<Value, ApiError> {
-        self.send(message).await?;
-        while let Some(line) = self.output.next_line().await.map_err(crate::internal)? {
-            let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if accepts(&value) {
-                return Ok(value);
-            }
-        }
-        Err(query_error(
-            "The CLI query connection closed or its output exceeded the 2 MiB limit",
-        ))
-    }
-
-    pub(crate) async fn acp_request(
-        &mut self,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, ApiError> {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(serde_json::json!({
-            "jsonrpc": "2.0", "id": id, "method": method, "params": params
-        }))
-        .await
-        .map_err(|_| query_error("Could not send the Harness ACP request"))?;
-        while let Some(line) = self
-            .output
-            .next_line()
-            .await
-            .map_err(|_| query_error("Could not read the Harness ACP response"))?
-        {
-            let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if let Some(method) = value["method"].as_str() {
-                if method == "session/request_permission"
-                    && value["jsonrpc"] == "2.0"
-                    && let Some(request_id) = value
-                        .get("id")
-                        .filter(|id| id.is_number() || id.is_string())
-                {
-                    let _ = self
-                        .send(serde_json::json!({
-                            "jsonrpc": "2.0", "id": request_id,
-                            "result": {"outcome": {"outcome": "cancelled"}}
-                        }))
-                        .await;
-                    return Err(ApiError::new(
-                        "model_query_cancelled",
-                        "Harness requested unexpected permission during model discovery",
-                    ));
-                }
-                continue;
-            }
-            if value["id"] != id {
-                continue;
-            }
-            if value["jsonrpc"] == "2.0" {
-                match (value.get("result"), value.get("error")) {
-                    (Some(result), None) => return Ok(result.clone()),
-                    (None, Some(error))
-                        if error["code"].as_i64().is_some() && error["message"].is_string() =>
-                    {
-                        return Err(query_error(format!("Harness ACP rejected {method}")));
-                    }
-                    _ => {}
-                }
-            }
-            return Err(query_error(format!(
-                "Harness returned an invalid ACP response to {method}"
-            )));
-        }
-        Err(query_error(
-            "The Harness ACP connection closed or its output exceeded the 2 MiB limit",
-        ))
-    }
-}
-
-pub async fn stream_query(mut command: Command, id: CliId) -> Result<CliModelCatalog, ApiError> {
-    if id == CliId::Codex {
-        command.arg("app-server");
-    }
-    let mut process =
-        ManagedChild::spawn_with_stdin(command, Stdio::piped()).map_err(crate::internal)?;
-    let mut rpc = ModelRpc::from_child(&mut process)?;
-    let stderr = process
-        .child
-        .stderr
-        .take()
-        .ok_or_else(|| query_error("Could not read CLI error output"))?;
-    let query = adapters::query_stream_models(id, &mut rpc);
-    tokio::pin!(query);
-    let errors = read_bounded(stderr, MAX_QUERY_BYTES);
-    tokio::pin!(errors);
-    let result = tokio::select! {
-        result = &mut query => result,
-        error = &mut errors => match error {
-            Err(error) => Err(query_output_error(error)),
-            Ok(_) => query.await,
-        }
-    };
-    process
-        .terminate_process_tree()
-        .await
-        .map_err(crate::internal)?;
-    result
-}
-
-pub fn effort_values(text: &str) -> Vec<String> {
-    let mut values = Vec::new();
-    for value in text.split(|character: char| {
-        !character.is_ascii_alphanumeric() && character != '_' && character != '-'
-    }) {
-        if matches!(value, "or" | "and") || value.is_empty() {
-            continue;
-        }
-        if !values.iter().any(|current| current == value) {
-            values.push(value.to_owned())
-        }
-    }
-    values
-}
-
-pub fn valid_override(value: &str) -> bool {
+pub(crate) fn valid_override(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
