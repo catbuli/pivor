@@ -12,7 +12,7 @@ export const buttonStyles = cva(
         outline:
           'bezel-neutral border border-input text-foreground shadow-control',
         secondary:
-          'bezel-neutral border border-border text-foreground shadow-control',
+          'bezel-neutral border border-hairline-strong text-foreground shadow-control',
         ghost:
           'bg-transparent text-foreground hover:bg-accent hover:text-accent-foreground',
         link: 'text-primary underline-offset-4 hover:underline',

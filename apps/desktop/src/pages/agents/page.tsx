@@ -24,6 +24,7 @@ import { SurfaceCard } from '@/ui/components/surface-card'
 import { Switch } from '@/ui/components/switch'
 import { cliNames } from '@/lib/cli-labels'
 import { taskPermission } from '@/lib/task-labels'
+import { cn } from '@/lib/utils'
 
 type Editor =
   | { mode: 'create'; agent: AgentConfig }
@@ -50,6 +51,55 @@ function sameConfig<T extends object>(left?: T, right?: T) {
   )
 }
 
+function AgentStateBadge({
+  enabled,
+  issue,
+  unbound = false,
+}: {
+  enabled: boolean
+  issue: string | null
+  unbound?: boolean
+}) {
+  const { t } = useI18n()
+  const state = unbound
+    ? 'unbound'
+    : !enabled
+      ? 'disabled'
+      : issue
+        ? 'warning'
+        : 'enabled'
+  const labels = {
+    enabled: t('agents.stateEnabled'),
+    warning: t('agents.stateEnabled'),
+    disabled: t('agents.stateDisabled'),
+    unbound: t('contextSummary.unbound'),
+  }
+
+  return (
+    <span className="inline-grid shrink-0">
+      {Object.entries(labels).map(([id, label]) => (
+        <span
+          key={id}
+          className="invisible col-start-1 row-start-1 data-[visible=true]:visible"
+          data-visible={id === state}
+        >
+          <StatusBadge
+            tone={
+              id === 'enabled'
+                ? 'success'
+                : id === 'warning'
+                  ? 'warning'
+                  : 'muted'
+            }
+          >
+            {label}
+          </StatusBadge>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function AgentRow({
   cli,
   name,
@@ -57,6 +107,7 @@ function AgentRow({
   description,
   summary,
   issue,
+  separated = false,
   children,
 }: {
   cli: CliId | null
@@ -65,10 +116,16 @@ function AgentRow({
   description?: string | null
   summary: ReactNode
   issue: string | null
+  separated?: boolean
   children: ReactNode
 }) {
   return (
-    <li className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5">
+    <li
+      className={cn(
+        'flex flex-wrap items-start justify-between gap-3 px-3.5 py-3.5',
+        separated && 'inset-divider',
+      )}
+    >
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           {cli ? (
@@ -276,34 +333,23 @@ export function AgentsPage({
           />
         ) : (
           <SurfaceCard padding="none">
-            <ul className="divide-y divide-border">
-              {settings.agents.map((agent) => {
+            <ul>
+              {settings.agents.map((agent, index) => {
                 const issue = issueForAgent(agent)
                 return (
                   <AgentRow
                     key={agent.id}
                     cli={agent.cli_id}
                     name={agent.name}
+                    separated={index > 0}
                     badges={
-                      <StatusBadge
-                        tone={
-                          !agent.enabled
-                            ? 'muted'
-                            : issue
-                              ? 'warning'
-                              : 'success'
-                        }
-                      >
-                        {agent.enabled
-                          ? t('agents.stateEnabled')
-                          : t('agents.stateDisabled')}
-                      </StatusBadge>
+                      <AgentStateBadge enabled={agent.enabled} issue={issue} />
                     }
                     description={agent.description}
                     summary={
                       <>
                         <span>{summaryParts(agent).join(' · ')}</span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] opacity-80">
+                        <span className="inline-flex items-center gap-1 font-mono opacity-80">
                           {agent.id}
                           <CopyButton text={agent.id} label={t('agents.id')} />
                         </span>
@@ -370,23 +416,11 @@ export function AgentsPage({
                   <StatusBadge tone="muted">
                     {t('contextSummary.builtIn')}
                   </StatusBadge>
-                  <StatusBadge
-                    tone={
-                      !summary.cli_id || !summary.enabled
-                        ? 'muted'
-                        : summaryWarning
-                          ? 'warning'
-                          : 'success'
-                    }
-                  >
-                    {t(
-                      !summary.cli_id
-                        ? 'contextSummary.unbound'
-                        : summary.enabled
-                          ? 'agents.stateEnabled'
-                          : 'agents.stateDisabled',
-                    )}
-                  </StatusBadge>
+                  <AgentStateBadge
+                    enabled={summary.enabled}
+                    issue={summaryWarning}
+                    unbound={!summary.cli_id}
+                  />
                 </>
               }
               description={t('contextSummary.description')}

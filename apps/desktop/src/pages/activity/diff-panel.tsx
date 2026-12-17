@@ -21,6 +21,17 @@ const statusLabels: Partial<Record<string, MessageKey>> = {
   '?': 'diff.untracked',
 }
 
+const animatedLineLimit = 400
+
+function diffExceedsAnimatedLineLimit(diff: string) {
+  let lineBreak = -1
+  for (let line = 0; line < animatedLineLimit; line++) {
+    lineBreak = diff.indexOf('\n', lineBreak + 1)
+    if (lineBreak < 0 || lineBreak === diff.length - 1) return false
+  }
+  return true
+}
+
 const DiffPreview = memo(function DiffPreview({ diff }: { diff: string }) {
   const { t } = useI18n()
   return (
@@ -70,6 +81,8 @@ export function TaskDiffPanel({
 }) {
   const { t } = useI18n()
   const [worktreeRefreshKey, setWorktreeRefreshKey] = useState(0)
+  const [filesOpen, setFilesOpen] = useState(true)
+  const [diffOpen, setDiffOpen] = useState(false)
   const load = useCallback(() => api.taskDiff(id), [id])
   const {
     value: summary,
@@ -135,7 +148,8 @@ export function TaskDiffPanel({
         )}
         {!!summary?.files.length && totals && (
           <Collapsible.Root
-            defaultOpen
+            open={filesOpen}
+            onOpenChange={setFilesOpen}
             className="overflow-hidden rounded-lg border border-border"
           >
             <Collapsible.Trigger className="group flex w-full cursor-pointer items-center gap-2 bg-background px-3 py-2 text-xs tabular-nums transition-interactive hover:bg-rail focus-visible:-outline-offset-2">
@@ -158,7 +172,14 @@ export function TaskDiffPanel({
                 </span>
               )}
             </Collapsible.Trigger>
-            <Collapsible.Content className="animate-collapse">
+            <Collapsible.Content
+              className={
+                summary.files.length <= animatedLineLimit
+                  ? 'animate-collapse'
+                  : undefined
+              }
+              inert={!filesOpen}
+            >
               <ul
                 className="divide-y divide-border px-3"
                 aria-label={t('diff.changedFiles')}
@@ -202,7 +223,7 @@ export function TaskDiffPanel({
           </p>
         )}
         {summary?.diff && (
-          <Collapsible.Root>
+          <Collapsible.Root open={diffOpen} onOpenChange={setDiffOpen}>
             <div className="flex items-center justify-between gap-2">
               <Collapsible.Trigger className="group flex cursor-pointer items-center gap-1.5 rounded-sm py-1 text-sm font-medium">
                 <ChevronRight
@@ -217,7 +238,14 @@ export function TaskDiffPanel({
                 variant="text"
               />
             </div>
-            <Collapsible.Content className="animate-collapse">
+            <Collapsible.Content
+              className={
+                diffExceedsAnimatedLineLimit(summary.diff)
+                  ? undefined
+                  : 'animate-collapse'
+              }
+              inert={!diffOpen}
+            >
               <DiffPreview diff={summary.diff} />
             </Collapsible.Content>
           </Collapsible.Root>

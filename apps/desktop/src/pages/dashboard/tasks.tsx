@@ -1,4 +1,10 @@
-import { useCallback, useRef, useState, type RefObject } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import {
   Activity,
   ArrowUpRight,
@@ -39,9 +45,9 @@ import {
 import { elapsed, hasLiveElapsed } from '@/lib/task-progress'
 import { useElapsedNow, useNow } from '@/lib/use-now'
 import { useTaskQuery } from '@/lib/use-task-query'
+import { cn } from '@/lib/utils'
 
-const rowClass =
-  'flex items-center gap-2 pr-3 transition-interactive hover:bg-accent'
+const rowClass = 'flex items-center gap-2 pr-3 transition-interactive'
 const openClass =
   'flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2.5 pl-4 text-left @max-2xl:py-2'
 const countClass = 'text-xs font-normal text-muted-foreground tabular-nums'
@@ -104,55 +110,122 @@ function AlertTime({ dateTime }: { dateTime: string }) {
 function ActiveTime({ task }: { task: TaskRecord }) {
   const { t } = useI18n()
   const timing = elapsed(task, useElapsedNow(hasLiveElapsed(task)))
+  const label = !timing.label
+    ? undefined
+    : task.state === 'queued'
+      ? t('progress.queueWaiting', { time: timing.label })
+      : timing.description
   return (
-    timing.label && (
-      <span className="text-muted-foreground tabular-nums">
-        {task.state === 'queued'
-          ? t('progress.queueWaiting', { time: timing.label })
-          : timing.description}
-      </span>
-    )
+    <span
+      className="col-start-3 row-start-2 truncate text-right text-xs text-muted-foreground tabular-nums @2xl:col-start-5 @2xl:row-start-1"
+      title={label}
+    >
+      {label}
+    </span>
   )
 }
 
-function ActiveSummary({ task }: { task: TaskRecord }) {
+function ActiveTaskRow({
+  task,
+  newTask,
+  newApproval,
+  offline,
+  cancelling,
+  onActivity,
+  onCancel,
+}: {
+  task: TaskRecord
+  newTask: boolean
+  newApproval: boolean
+  offline: boolean
+  cancelling: string | null
+  onActivity: (task?: TaskTarget) => void
+  onCancel: (task: TaskRecord, button: HTMLButtonElement) => void
+}) {
   const { t } = useI18n()
-  const queued = task.state === 'queued'
+  const [enter] = useState(newTask)
+  const [attention] = useState(newApproval)
+  const waiting = task.state === 'waiting_input'
   const tone = taskStateTones[task.state]
+  const identity = taskIdentityLabel(task.cli_id, task.agent_name)
+  const status =
+    task.state === 'queued' &&
+    task.queue_position &&
+    task.queue_wait_reason !== 'context_summary' &&
+    task.handoff?.summary_status !== 'pending'
+      ? t('dashboard.queuePosition', { position: task.queue_position })
+      : taskProgressLabel(task)
+
   return (
-    <>
-      <CliLogo cli={task.cli_id} size="md" />
-      <span className="min-w-0 flex-1 space-y-1">
-        <span className="block truncate font-semibold" title={task.prompt}>
+    <div
+      className={cn(
+        rowClass,
+        waiting
+          ? 'relative isolate bg-warning-subtle hover:bg-warning-subtle/75'
+          : 'hover:bg-accent',
+        enter && 'animate-row-enter',
+      )}
+    >
+      {waiting && attention && (
+        <span
+          className="pointer-events-none absolute inset-0 -z-10 animate-attention-once"
+          aria-hidden="true"
+        />
+      )}
+      <button
+        type="button"
+        className="grid min-w-0 flex-1 cursor-pointer grid-cols-[1.75rem_minmax(0,2fr)_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1 py-2.5 pl-4 text-left @max-2xl:py-2 @2xl:grid-cols-[1.75rem_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_8.5rem_8rem]"
+        onClick={() => onActivity(task)}
+      >
+        <span className="row-span-2 @2xl:row-span-1">
+          <CliLogo cli={task.cli_id} size="md" />
+        </span>
+        <span className="truncate font-semibold" title={task.prompt}>
           {task.prompt}
         </span>
-        <span
-          className="flex items-center gap-1 text-xs text-muted-foreground"
-          title={task.cwd}
-        >
-          <span className="truncate">
-            {taskIdentityLabel(task.cli_id, task.agent_name)}
-          </span>{' '}
-          ·
-          <Folder className="size-3 shrink-0" aria-hidden="true" />
-          <span className="truncate">{pathName(task.cwd)}</span>
+        <span className="col-start-2 row-start-2 flex min-w-0 items-center gap-1.5 @2xl:contents">
+          <span
+            className="truncate text-xs text-muted-foreground"
+            title={identity}
+          >
+            {identity}
+          </span>
+          <span
+            className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+            title={task.cwd}
+          >
+            <Folder className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{pathName(task.cwd)}</span>
+          </span>
         </span>
-      </span>
-      <span className="flex shrink-0 flex-col items-end gap-1 text-xs">
-        <StatusDot
-          tone={tone}
-          className={tone === 'warning' ? 'text-warning' : 'text-info'}
-        >
-          {queued &&
-          task.queue_position &&
-          task.queue_wait_reason !== 'context_summary' &&
-          task.handoff?.summary_status !== 'pending'
-            ? t('dashboard.queuePosition', { position: task.queue_position })
-            : taskProgressLabel(task)}
-        </StatusDot>
         <ActiveTime task={task} />
-      </span>
-    </>
+        <span
+          className={cn(
+            'col-start-3 row-start-1 flex min-w-0 items-center justify-end gap-1.5 text-xs tabular-nums @2xl:col-start-6',
+            tone === 'warning' ? 'text-warning' : 'text-info',
+          )}
+        >
+          {waiting ? (
+            <TriangleAlert
+              className="size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+          ) : (
+            <StatusDot tone={tone} />
+          )}
+          <span className="truncate" title={status}>
+            {status}
+          </span>
+        </span>
+      </button>
+      <TaskCancelButton
+        task={task}
+        offline={offline}
+        cancelling={cancelling}
+        onCancel={onCancel}
+        compact
+      />
+    </div>
   )
 }
 
@@ -204,6 +277,16 @@ export function DashboardTasks({
   const [cancelId, setCancelId] = useState<string | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const historyButton = useRef<HTMLButtonElement>(null)
+  const seenTasks = useRef<Set<string> | null>(null)
+  const seenApprovals = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    if (loading) return
+    const displayed = (seenTasks.current ??= new Set<string>())
+    for (const task of activeTasks) {
+      displayed.add(task.id)
+      if (task.state === 'waiting_input') seenApprovals.current.add(task.id)
+    }
+  }, [activeTasks, loading])
   const focusNextSection = () => {
     const target = historyButton.current ?? clisHeading.current
     target?.focus({ preventScroll: true })
@@ -213,6 +296,23 @@ export function DashboardTasks({
   const running = activeTasks.filter((task) => task.state !== 'waiting_input')
   const attentionCount = alerts.length + waiting.length
   const pending = activeTasks.find((task) => task.id === cancelId)
+  const renderActiveTask = (task: TaskRecord) => (
+    <ActiveTaskRow
+      key={task.id}
+      task={task}
+      newTask={!!seenTasks.current && !seenTasks.current.has(task.id)}
+      newApproval={
+        task.state === 'waiting_input' && !seenApprovals.current.has(task.id)
+      }
+      offline={offline}
+      cancelling={cancelling}
+      onActivity={onActivity}
+      onCancel={(record, button) => {
+        trigger.current = button
+        setCancelId(record.id)
+      }}
+    />
+  )
   const historyLink = (
     <Button
       ref={historyButton}
@@ -248,29 +348,9 @@ export function DashboardTasks({
           actions={historyLink}
         >
           <SurfaceCard padding="none">
-            {waiting.map((task) => (
-              <div key={task.id} className={rowClass}>
-                <button
-                  type="button"
-                  className={openClass}
-                  onClick={() => onActivity(task)}
-                >
-                  <ActiveSummary task={task} />
-                </button>
-                <TaskCancelButton
-                  task={task}
-                  offline={offline}
-                  cancelling={cancelling}
-                  onCancel={(record, button) => {
-                    trigger.current = button
-                    setCancelId(record.id)
-                  }}
-                  compact
-                />
-              </div>
-            ))}
+            {waiting.map(renderActiveTask)}
             {alerts.slice(0, 2).map((task) => (
-              <div key={task.id} className={rowClass}>
+              <div key={task.id} className={cn(rowClass, 'hover:bg-accent')}>
                 <button
                   type="button"
                   className={openClass}
@@ -323,27 +403,7 @@ export function DashboardTasks({
           actions={attentionCount ? undefined : historyLink}
         >
           <SurfaceCard padding="none">
-            {running.map((task) => (
-              <div key={task.id} className={rowClass}>
-                <button
-                  type="button"
-                  className={openClass}
-                  onClick={() => onActivity(task)}
-                >
-                  <ActiveSummary task={task} />
-                </button>
-                <TaskCancelButton
-                  task={task}
-                  offline={offline}
-                  cancelling={cancelling}
-                  onCancel={(record, button) => {
-                    trigger.current = button
-                    setCancelId(record.id)
-                  }}
-                  compact
-                />
-              </div>
-            ))}
+            {running.map(renderActiveTask)}
           </SurfaceCard>
         </Section>
       )}

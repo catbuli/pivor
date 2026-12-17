@@ -7,6 +7,6 @@ export const surfaceCardStyles = {
   padding: { default: cn(surface, 'p-5'), none: surface },
   link: cn(
     surface,
-    'group flex cursor-pointer items-center gap-3 p-4 transition-interactive hover:border-input hover:bg-accent focus-visible:outline-brand',
+    'group flex cursor-pointer items-center gap-3 p-4 transition-interactive hover:border-hairline-strong hover:bg-accent focus-visible:outline-brand',
   ),
 }

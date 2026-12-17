@@ -1,13 +1,11 @@
 .topology-page {
   --topology-inset: 12px;
   --topology-playback-height: 38px;
-  --topology-surface: var(--surface);
-  --topology-glass: rgba(253, 254, 255, 0.86);
+  --topology-surface: var(--surface-raised, var(--surface));
   --topology-border: var(--line);
   --topology-ink: var(--text);
   --topology-muted: var(--muted);
   --topology-hover: var(--hover);
-  --topology-shadow: rgba(35, 56, 69, 0.12);
   --topology-running: #286c88;
   --topology-queued: #778996;
   --topology-waiting: #b86b07;
@@ -25,8 +23,6 @@
 }
 
 [data-theme='dark'] .topology-page {
-  --topology-glass: rgba(21, 27, 36, 0.88);
-  --topology-shadow: rgba(0, 0, 0, 0.3);
   --topology-running: #75b9d3;
   --topology-queued: #8295a9;
   --topology-waiting: #ffb65a;
@@ -357,7 +353,8 @@
 }
 
 .topology-preset-button[data-state='approval'] .topology-preset-status {
-  animation: topology-approval-mark 1800ms ease-in-out infinite;
+  animation: topology-approval-mark var(--motion-duration-attention, 1800ms)
+    var(--motion-ease-breathe, ease-in-out) 2;
 }
 
 @keyframes topology-approval-mark {
@@ -474,6 +471,15 @@
   opacity: 1;
 }
 
+.topology-focus,
+.topology-inspector,
+.topology-playback {
+  border: 1px solid var(--hairline-strong, var(--line));
+  background: var(--topology-surface);
+  background: color-mix(in srgb, var(--topology-surface) 92%, transparent);
+  box-shadow: var(--elevation-floating);
+}
+
 .topology-focus {
   position: absolute;
   z-index: 3;
@@ -486,12 +492,9 @@
   display: grid;
   gap: 5px;
   padding: 8px 12px;
-  border: 1px solid var(--topology-border);
   border-radius: 12px;
-  background: var(--topology-glass);
   backdrop-filter: blur(20px) saturate(125%);
   color: var(--topology-ink);
-  box-shadow: 0 10px 30px var(--topology-shadow);
 }
 
 .topology-focus[data-collapsed='true'] {
@@ -504,7 +507,7 @@
   border-color: color-mix(
     in srgb,
     var(--stage-waiting) 52%,
-    var(--topology-border)
+    var(--hairline-strong, var(--line))
   );
 }
 
@@ -580,11 +583,13 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .topology-focus-main {
-    transition: background-color 140ms ease-out;
+    transition: background-color var(--motion-duration-interactive, 130ms)
+      var(--motion-ease-interactive, cubic-bezier(0.2, 0, 0, 1));
   }
 
   .topology-focus-content {
-    animation: topology-focus-in 140ms ease-out;
+    animation: topology-focus-in var(--motion-duration-interactive, 130ms)
+      var(--motion-ease-interactive, cubic-bezier(0.2, 0, 0, 1));
   }
 }
 
@@ -732,12 +737,9 @@
   min-block-size: 0;
   min-inline-size: 0;
   overflow: hidden;
-  border: 1px solid var(--topology-border);
   border-radius: 12px;
-  background: var(--topology-glass);
   backdrop-filter: blur(20px) saturate(125%);
   color: var(--topology-ink);
-  box-shadow: 0 10px 30px var(--topology-shadow);
 }
 
 .topology-inspector-heading,
@@ -942,7 +944,7 @@
   gap: 8px;
   padding: 12px 14px;
   border-block-start: 1px solid var(--topology-border);
-  background: color-mix(in srgb, var(--surface) 40%, transparent);
+  background: color-mix(in srgb, var(--topology-surface) 40%, transparent);
 }
 
 .topology-inspector-actions > button {
@@ -969,11 +971,8 @@
   block-size: var(--topology-playback-height);
   gap: 10px;
   padding-inline: 8px;
-  border: 1px solid var(--topology-border);
   border-radius: 10px;
-  background: var(--topology-glass);
   backdrop-filter: blur(14px);
-  box-shadow: 0 4px 18px var(--topology-shadow);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

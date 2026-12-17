@@ -85,7 +85,7 @@ export function TaskTurnPicker({
             align="end"
             sideOffset={4}
             collisionPadding={12}
-            className="z-30 max-h-[min(--spacing(96),var(--radix-dropdown-menu-content-available-height))] w-88 max-w-(--radix-dropdown-menu-content-available-width) animate-dialog-in overflow-y-auto rounded-xl border border-border bg-surface p-1 text-foreground shadow-floating"
+            className="z-30 max-h-[min(--spacing(96),var(--radix-dropdown-menu-content-available-height))] w-88 max-w-(--radix-dropdown-menu-content-available-width) origin-(--radix-dropdown-menu-content-transform-origin) animate-popover-in overflow-y-auto rounded-xl border border-[var(--hairline-strong,var(--line))] bg-[var(--surface-raised,var(--surface))] p-1 text-foreground shadow-floating"
           >
             {offset > 0 && (
               <DropdownMenu.Item

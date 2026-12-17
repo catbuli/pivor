@@ -1,35 +1,39 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Tabs, ToggleGroup } from 'radix-ui'
 import { cn } from '@/lib/utils'
 import { segmentedControlPresets } from '../presenters/segmented-control'
 
 type Option<T extends string> = { id: T; label: ReactNode; disabled?: boolean }
 
-type Indicator = { left: number; width: number }
-
-function useSegmentIndicator() {
+function useSegmentIndicator(kind: 'tabs' | 'filter' | undefined) {
   const group = useRef<HTMLDivElement>(null)
-  const [indicator, setIndicator] = useState<Indicator | null>(null)
+  const indicator = useRef<HTMLSpanElement>(null)
 
   useLayoutEffect(() => {
     const element = group.current
-    if (!element) return
+    const slider = indicator.current
+    if (!element || !slider) return
 
-    const measure = () => {
+    const measure = (animate = false) => {
       const active = element.querySelector<HTMLElement>(
         '[data-segment][data-state=active], [data-segment][data-state=on]',
       )
-      const next =
-        active && active.offsetWidth > 0
-          ? { left: active.offsetLeft, width: active.offsetWidth }
-          : null
-      setIndicator((current) =>
-        current?.left === next?.left && current?.width === next?.width
-          ? current
-          : next,
-      )
+      if (!active?.offsetWidth) {
+        slider.hidden = true
+        return
+      }
+
+      const slide = animate && !slider.hidden
+      slider.hidden = false
+      const scale = active.offsetWidth / slider.offsetWidth
+      const transform = `translate3d(${active.offsetLeft}px, 0, 0) scaleX(${scale})`
+      if (slide && slider.style.transform === transform) return
+
+      slider.style.transition = slide ? '' : 'none'
+      slider.style.transform = transform
+      if (!slide) void getComputedStyle(slider).transform
     }
-    const resize = new ResizeObserver(measure)
+    const resize = new ResizeObserver(() => measure())
     const observeItems = () => {
       resize.disconnect()
       resize.observe(element)
@@ -39,7 +43,7 @@ function useSegmentIndicator() {
     }
     const mutations = new MutationObserver((records) => {
       if (records.some((record) => record.type === 'childList')) observeItems()
-      measure()
+      measure(records.every(({ type }) => type === 'attributes'))
     })
     observeItems()
     measure()
@@ -55,7 +59,7 @@ function useSegmentIndicator() {
       resize.disconnect()
       mutations.disconnect()
     }
-  }, [])
+  }, [kind])
 
   return { group, indicator }
 }
@@ -80,16 +84,14 @@ export function SegmentedControl<T extends string>({
 )) {
   const styles = segmentedControlPresets[preset]
   const classes = cn(styles.root, className)
-  const { group, indicator } = useSegmentIndicator()
-  const slider = indicator && (
+  const { group, indicator } = useSegmentIndicator(props.kind)
+  const slider = (
     <span
+      ref={indicator}
       aria-hidden="true"
       data-slot="segment-indicator"
+      hidden
       className={styles.indicator}
-      style={{
-        width: indicator.width,
-        transform: `translateX(${indicator.left}px)`,
-      }}
     />
   )
   if (props.kind === 'tabs') {

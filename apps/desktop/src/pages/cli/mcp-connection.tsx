@@ -13,6 +13,7 @@ import {
 import { ExecutionLocation, ReviewTarget } from '@/pages/cli/locations'
 import { mcpDetail, mcpItemLabel } from '@/lib/mcp-labels'
 import { taskStateName, taskStateTones } from '@/lib/task-labels'
+import { cn } from '@/lib/utils'
 import { EmptyState } from '@/ui/components/empty-state'
 import { CopyButton } from '@/components/shared/copy-button'
 import { KeyValueList } from '@/components/shared/key-value-list'
@@ -77,13 +78,14 @@ export function McpConnection({
   const conflict =
     client?.state === 'conflict' || client?.state === 'different_command'
   const installed = client?.state === 'installed'
+  const checkingClient = checking === cli
   const blocked =
     disabled || scanning || !!installing || !!checking || !!scanError
   const update = mcpNeedsUpdate(client)
   const locations = client?.locations
   const reason = locations?.review_reason
   const canInstall = !blocked && canInstallMcp(client, replace)
-  const summary = cliMcpState(scanError ? undefined : client)
+  const summary = cliMcpState(client)
   const { protocol, connection, task } = client?.diagnostics ?? {}
   const protocolDetail = protocol ? mcpDetail(protocol.detail) : ''
   const readyCount = t('mcp.readyCount', {
@@ -115,7 +117,7 @@ export function McpConnection({
       title={t('mcp.title')}
       icon={Plug}
       hint={t('mcp.installHint')}
-      aria-busy={scanning || installing === cli || checking === cli}
+      aria-busy={scanning || installing === cli || checkingClient}
     >
       <SurfaceCard padding="none">
         <div className="flex flex-wrap items-center gap-3 px-4 py-3.5">
@@ -142,22 +144,22 @@ export function McpConnection({
                 {t('mcp.savedOnly')}
               </p>
             )}
-            {client?.detected && !client.executable && !scanError && (
+            {client?.detected && !client.executable && (
               <p className="text-xs text-muted-foreground">
                 {t('mcp.configOnly')}
               </p>
             )}
-            {client && !scanError && !locations && (
+            {client && !locations && (
               <p className="text-xs text-warning">
                 {t('locations.unsupported')}
               </p>
             )}
-            {client && !scanError && reason && (
+            {reason && (
               <p role="status" className="wrap-anywhere text-xs text-warning">
                 {t(`locations.${reason}`)}
               </p>
             )}
-            {client?.other_mcp_command && client.mcp_command && !scanError && (
+            {client?.other_mcp_command && client.mcp_command && (
               <div className="mt-2 space-y-1 wrap-anywhere text-xs text-muted-foreground select-text">
                 <p>
                   {t('mcp.previousCommand', { path: client.other_mcp_command })}
@@ -167,7 +169,6 @@ export function McpConnection({
               </div>
             )}
             {client &&
-              !scanError &&
               !client.other_mcp_command &&
               (!installed || update) &&
               (!reason || client.state === 'invalid') && (
@@ -190,7 +191,20 @@ export function McpConnection({
                 })}
                 onClick={() => void check(client)}
               >
-                {checking === cli ? t('common.checking') : t('mcp.check')}
+                <span className="inline-grid">
+                  <span
+                    className="invisible col-start-1 row-start-1 data-[visible=true]:visible"
+                    data-visible={!checkingClient}
+                  >
+                    {t('mcp.check')}
+                  </span>
+                  <span
+                    className="invisible col-start-1 row-start-1 data-[visible=true]:visible"
+                    data-visible={checkingClient}
+                  >
+                    {t('common.checking')}
+                  </span>
+                </span>
               </Button>
             )}
             {(!installed || update) && (
@@ -308,7 +322,7 @@ export function McpConnection({
               <span className="min-w-0 flex-1">
                 {t('mcp.checklistAndDiagnostics')}
               </span>
-              {client && !scanError && (
+              {client && (
                 <span className="shrink-0 font-normal tabular-nums">
                   {readyCount}
                 </span>
@@ -319,7 +333,7 @@ export function McpConnection({
             <div className="px-3.5 py-3">
               {client ? (
                 <>
-                  {locations && !scanError && (
+                  {locations && (
                     <div className="space-y-2 pb-3">
                       <ExecutionLocation locations={locations} />
                       <p className="text-xs text-muted-foreground">
@@ -396,24 +410,33 @@ export function McpConnection({
                         },
                         {
                           label: t('mcp.protocol'),
-                          value:
-                            checking === cli ? (
-                              t('common.checking')
-                            ) : protocol ? (
-                              <div
-                                className={
-                                  protocol.passed ? undefined : 'text-danger'
-                                }
+                          value: protocol ? (
+                            <div
+                              className={cn(
+                                'motion-safe:transition-colors',
+                                protocol.passed
+                                  ? 'text-foreground'
+                                  : 'text-danger',
+                              )}
+                            >
+                              <span
+                                key={protocol.checked_at}
+                                className="inline-block motion-safe:animate-feedback-pop"
                               >
                                 {protocol.passed
                                   ? t('mcp.passed')
-                                  : t('mcp.failed')}{' '}
-                                · {protocolDetail}
-                                <EvidenceTime value={protocol.checked_at} />
-                              </div>
-                            ) : (
-                              t('mcp.notCheckedYet')
-                            ),
+                                  : t('mcp.failed')}
+                              </span>{' '}
+                              · {protocolDetail}
+                              <EvidenceTime value={protocol.checked_at} />
+                            </div>
+                          ) : (
+                            t(
+                              checkingClient
+                                ? 'common.checking'
+                                : 'mcp.notCheckedYet',
+                            )
+                          ),
                         },
                         {
                           label: t('mcp.clientConnection'),

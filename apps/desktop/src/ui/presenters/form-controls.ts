@@ -1,5 +1,5 @@
 const fieldAppearance =
-  'w-full rounded-md border border-input control-inset shadow-inset text-sm transition-interactive outline-none placeholder:text-muted-foreground enabled:hover:border-brand/50'
+  'w-full rounded-md border border-input control-inset shadow-inset text-sm transition-interactive outline-none placeholder:text-muted-foreground enabled:hover:border-brand/60 aria-invalid:enabled:hover:border-destructive'
 
 const textSelection = 'selection:bg-selected selection:text-foreground'
 const focus =

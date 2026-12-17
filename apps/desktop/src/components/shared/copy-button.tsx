@@ -17,12 +17,13 @@ export function CopyButton({
   const { t } = useI18n()
   const [feedback, setFeedback] = useState<{ copied: boolean } | null>(null)
   const status = feedback ? (feedback.copied ? 'copied' : 'failed') : 'idle'
+  const copyLabel = t('copy.item', { label })
   const message =
     status === 'copied'
       ? t('copy.copiedItem', { label })
       : status === 'failed'
         ? t('copy.manual')
-        : t('copy.item', { label })
+        : copyLabel
   const Icon = status === 'copied' ? Check : status === 'failed' ? X : Copy
 
   useEffect(() => {
@@ -49,13 +50,28 @@ export function CopyButton({
           }
         }}
       >
-        <Icon />
-        {variant === 'text' &&
-          (status === 'idle'
-            ? t('copy.item', { label })
-            : status === 'copied'
-              ? t('copy.copied')
-              : t('copy.failed'))}
+        <Icon
+          key={status}
+          aria-hidden="true"
+          className={status === 'idle' ? undefined : 'animate-feedback-pop'}
+        />
+        {variant === 'text' && (
+          <span aria-hidden="true" className="grid">
+            {Object.entries({
+              idle: copyLabel,
+              copied: t('copy.copied'),
+              failed: t('copy.failed'),
+            }).map(([state, textLabel]) => (
+              <span
+                key={state}
+                className="invisible col-start-1 row-start-1 data-[visible=true]:visible"
+                data-visible={status === state}
+              >
+                {textLabel}
+              </span>
+            ))}
+          </span>
+        )}
       </Button>
       <span className="sr-only" role="status">
         {status === 'idle' ? '' : message}

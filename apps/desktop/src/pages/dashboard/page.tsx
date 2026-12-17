@@ -16,7 +16,7 @@ import type { CliConfig, CliId, Settings, TaskRecord } from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { DashboardTasks } from '@/pages/dashboard/tasks'
 import type { TaskTarget } from '@/lib/dashboard-alerts'
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { EmptyState } from '@/ui/components/empty-state'
 import { ElapsedTime } from '@/components/shared/elapsed-time'
 import { Section } from '@/components/shared/section'
@@ -77,8 +77,29 @@ export function DashboardPage({
   const { t } = useI18n()
   const history = useTaskQuery(api.historyUsage, refreshKey)
   const clisHeading = useRef<HTMLHeadingElement>(null)
+  const serviceLamp = useRef<HTMLSpanElement>(null)
   const health = snapshot.health
   const online = !offline
+  const previousService = useRef({ online, id: health.instance_id })
+  useEffect(() => {
+    const previous = previousService.current
+    previousService.current = { online, id: health.instance_id }
+    const lamp = serviceLamp.current
+    if (
+      !lamp ||
+      !online ||
+      (previous.online && previous.id === health.instance_id) ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return
+    const style = getComputedStyle(lamp)
+    const feedback = lamp.animate([{ opacity: 0.55 }, { opacity: 1 }], {
+      duration:
+        parseFloat(style.getPropertyValue('--motion-duration-feedback')) || 180,
+      easing: style.getPropertyValue('--motion-ease-arrive').trim() || 'ease-out',
+    })
+    return () => feedback.cancel()
+  }, [online, health.instance_id])
   const detected = detectedIds.flatMap((id) =>
     settings.clis.filter((cli) => cli.id === id),
   )
@@ -113,7 +134,8 @@ export function DashboardPage({
           </span>
           <span className="flex items-center gap-2.5 text-xl font-semibold">
             <span
-              className="service-lamp"
+              ref={serviceLamp}
+              className="service-lamp shrink-0"
               data-online={online}
               aria-hidden="true"
             />
@@ -158,8 +180,10 @@ export function DashboardPage({
           icon={<HardDrive />}
           value={
             <>
-              {history.value?.session_count ?? '—'}
-              <span className="text-xs font-normal text-muted-foreground">
+              <span className="tabular-nums">
+                {history.value?.session_count ?? '—'}
+              </span>
+              <span className="shrink-0 text-xs font-normal text-muted-foreground">
                 {t('dashboard.sessions')}
               </span>
             </>
@@ -329,11 +353,11 @@ function Capacity({
 }) {
   return (
     <>
-      {used ?? '—'}
-      <span className="text-xs font-normal text-muted-foreground">
+      <span className="shrink-0 tabular-nums">{used ?? '—'}</span>
+      <span className="shrink-0 whitespace-nowrap text-xs font-normal text-muted-foreground tabular-nums">
         / {total}
       </span>
-      {used !== null && total > 0 && (
+      {total > 0 && (
         <span
           aria-hidden="true"
           className="ml-auto flex h-2.5 w-12 shrink-0 items-stretch gap-0.5 self-center @max-2xl:hidden"
@@ -342,8 +366,8 @@ function Capacity({
             <span
               key={index}
               className={cn(
-                'flex-1 rounded-sm transition-interactive',
-                index < used
+                'min-w-0 flex-1 rounded-sm transition-colors duration-(--motion-duration-feedback) ease-(--motion-ease-settle)',
+                used !== null && index < used
                   ? ready
                     ? 'bg-success-fill'
                     : 'bg-info'

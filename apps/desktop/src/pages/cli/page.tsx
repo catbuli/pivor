@@ -158,6 +158,7 @@ export function CliPage({
           <SettingRow
             title={t('cli.approval')}
             htmlFor="interactive-approval"
+            className="items-start"
             description={
               supportsApproval ? (
                 <>
@@ -192,6 +193,7 @@ export function CliPage({
             {(descriptionId) => (
               <Switch
                 id="interactive-approval"
+                className="mt-0.5"
                 checked={cli.interactive_approval}
                 disabled={disabled || !supportsApproval}
                 aria-describedby={descriptionId}
@@ -202,10 +204,7 @@ export function CliPage({
             )}
           </SettingRow>
           {cli.id === 'codex' && (
-            <Collapsible.Root
-              open={cli.permission === 'allow_edits'}
-              className="empty:hidden"
-            >
+            <Collapsible.Root asChild open={cli.permission === 'allow_edits'}>
               <Collapsible.Content
                 className="animate-collapse"
                 inert={cli.permission === 'read_only'}
@@ -213,12 +212,14 @@ export function CliPage({
                 <SettingRow
                   title={t('cli.codexNetworkAccess')}
                   htmlFor="codex-network-access"
+                  className="items-start"
                   description={t('cli.codexNetworkDescription')}
                   hint={t('cli.codexNetworkHint')}
                 >
                   {(descriptionId) => (
                     <Switch
                       id="codex-network-access"
+                      className="mt-0.5"
                       checked={cli.codex_sandbox?.network_access ?? false}
                       disabled={disabled}
                       aria-describedby={descriptionId}

@@ -321,7 +321,7 @@ export function TaskSessionDetail({
   return (
     <ScrollArea
       viewportRef={pane}
-      className="detail-pane h-full min-h-0"
+      className="h-full min-h-0"
       viewportClassName="scroll-pt-12"
       aria-label={t('session.details')}
     >
@@ -586,19 +586,23 @@ export function TaskSessionDetail({
           </div>
         )}
         {task && (
-          <TaskRound
+          <div
             key={task.id}
-            alert={task.id === initialTaskId ? initialAlert : undefined}
-            task={task}
-            offline={offline}
-            onProgress={openProgress}
-            accountAuth={accountAuthForCli(task.cli_id)}
-            onOpenCliAccount={onOpenCliAccount}
-            onOpenOwner={
-              ownerId ? () => onOpenRelated(task, ownerId) : undefined
-            }
-            sessionActive={isTaskActive(session?.state ?? task.state)}
-          />
+            className="motion-safe:animate-[panel-enter_var(--motion-duration-snappy)_var(--motion-ease-arrive)]"
+          >
+            <TaskRound
+              alert={task.id === initialTaskId ? initialAlert : undefined}
+              task={task}
+              offline={offline}
+              onProgress={openProgress}
+              accountAuth={accountAuthForCli(task.cli_id)}
+              onOpenCliAccount={onOpenCliAccount}
+              onOpenOwner={
+                ownerId ? () => onOpenRelated(task, ownerId) : undefined
+              }
+              sessionActive={isTaskActive(session?.state ?? task.state)}
+            />
+          </div>
         )}
       </Tabs.Root>
     </ScrollArea>

@@ -1,19 +1,22 @@
 :root {
   --surface: #ffffff;
-  --background: #f5f5f7;
-  --rail: #ececed;
+  --surface-raised: #ffffff;
+  --background: #f4f4f6;
+  --rail: #ebebed;
   --sidebar-tint: rgba(255, 255, 255, 0.04);
   --hover: rgba(0, 0, 0, 0.04);
   --nav-hover: rgba(0, 0, 0, 0.055);
   --text: #1d1d1f;
   --muted: #5c5c61;
-  --line: rgba(0, 0, 0, 0.08);
+  --line: rgb(0 0 0 / 0.075);
+  --hairline-highlight: rgb(255 255 255 / 0.82);
+  --hairline-strong: rgb(0 0 0 / 0.12);
   --primary: #1d2025;
   --brand: #10b981;
   --brand-ink: #046c4e;
   --control-active: var(--brand);
   --control-text: #052e1e;
-  --nav-selected: rgba(0, 0, 0, 0.085);
+  --nav-selected: rgba(0, 0, 0, 0.09);
   --nav-text: #1d1d1f;
   --nav-count: #1d2025;
   --nav-count-text: #ffffff;
@@ -31,8 +34,8 @@
   --warning-surface: color-mix(in srgb, var(--amber-ink) 10%, var(--surface));
   --danger-surface: color-mix(in srgb, var(--red-ink) 10%, var(--surface));
   --button-text: #fff;
-  --input-line: rgba(0, 0, 0, 0.14);
-  --focus: rgba(16, 185, 129, 0.38);
+  --input-line: rgba(0, 0, 0, 0.15);
+  --focus: rgba(16, 185, 129, 0.42);
   --segment: var(--surface);
   --console: #25292e;
   --console-text: #f5f6f7;
@@ -41,19 +44,36 @@
   --console-error: #ff9396;
   --bezel: linear-gradient(to bottom, rgb(255 255 255 / 9%), transparent);
   --neutral-fill: var(--surface);
-  --elevation-navigation: 0 1px 2px rgb(0 0 0 / 12%), 0 1px 4px rgb(0 0 0 / 5%);
+  --elevation-navigation:
+    0 1px 2px rgb(0 0 0 / 0.1), inset 0 1px 0 var(--hairline-highlight);
   --elevation-control:
-    inset 0 1px 0 rgb(255 255 255 / 16%), 0 1px 2px rgb(0 0 0 / 9%);
+    inset 0 1px 0 rgb(255 255 255 / 0.24), 0 1px 2px rgb(0 0 0 / 0.1);
   --elevation-inset: inset 0 1px 2px rgb(0 0 0 / 6%);
-  --elevation-surface: 0 1px 2px rgb(0 0 0 / 4%), 0 3px 9px rgb(0 0 0 / 2%);
+  --elevation-surface:
+    0 1px 2px rgb(0 0 0 / 0.04), 0 4px 10px rgb(0 0 0 / 0.015);
   --elevation-thumb:
     0 0.0625rem 0.1875rem rgba(0, 0, 0, 0.28),
     0 0 0 0.03125rem rgba(0, 0, 0, 0.12);
   --elevation-floating:
-    0 0.25rem 0.75rem rgba(0, 0, 0, 0.08), 0 0.75rem 1.5rem rgba(0, 0, 0, 0.06);
+    0 3px 8px rgb(0 0 0 / 0.08), 0 12px 28px rgb(0 0 0 / 0.09);
   --elevation-dialog:
-    0 0.5rem 1rem rgba(0, 0, 0, 0.1), 0 1.5rem 3rem rgba(0, 0, 0, 0.14);
+    0 6px 16px rgb(0 0 0 / 0.1), 0 24px 56px rgb(0 0 0 / 0.18);
   color-scheme: light;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --motion-ease-settle: linear(
+      0,
+      0.105 8%,
+      0.34 18%,
+      0.62 31%,
+      0.82 44%,
+      0.94 58%,
+      0.988 74%,
+      1 100%
+    );
+  }
 }
 
 :root[data-window-focused='false'] {
@@ -67,48 +87,49 @@
 }
 
 :root[data-theme='dark'] {
-  --console: #151719;
-  --surface: #27272a;
-  --background: #1e1e1f;
-  --rail: #252527;
+  --console: #17191c;
+  --surface: #28282b;
+  --surface-raised: #303034;
+  --background: #1d1d20;
+  --rail: #242426;
   --sidebar-tint: rgba(0, 0, 0, 0.06);
   --hover: rgba(255, 255, 255, 0.07);
   --nav-hover: rgba(255, 255, 255, 0.07);
   --text: #f5f5f7;
-  --muted: #adadb2;
-  --line: rgba(255, 255, 255, 0.09);
+  --muted: #b1b1b6;
+  --line: rgb(255 255 255 / 0.09);
+  --hairline-highlight: rgb(255 255 255 / 0.06);
+  --hairline-strong: rgb(255 255 255 / 0.14);
   --primary: #f4f4f5;
   --button-text: #18181b;
   --brand-ink: #34d399;
-  --nav-selected: rgba(255, 255, 255, 0.12);
+  --nav-selected: rgba(255, 255, 255, 0.13);
   --nav-text: #ffffff;
   --nav-count: var(--brand);
   --nav-count-text: #052e1e;
-  --selected: rgba(16, 185, 129, 0.18);
+  --selected: rgba(16, 185, 129, 0.16);
   --info: #afc1d9;
-  --focus: rgba(52, 211, 153, 0.42);
+  --focus: rgba(52, 211, 153, 0.46);
   --amber: #ff9f0a;
   --amber-ink: var(--amber);
   --red: #ff453a;
   --red-ink: color-mix(in srgb, var(--red) 78%, white);
-  --input-line: rgba(255, 255, 255, 0.16);
+  --input-line: rgba(255, 255, 255, 0.17);
   --danger-fill: #ff857d;
   --danger-text: #260709;
   --segment: #515154;
   --neutral-fill: #39393c;
   --elevation-navigation:
-    inset 0 1px 0 rgb(255 255 255 / 10%), 0 1px 3px rgb(0 0 0 / 28%);
+    0 1px 3px rgb(0 0 0 / 0.3), inset 0 1px 0 rgb(255 255 255 / 0.1);
   --elevation-control:
-    inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 18%);
+    inset 0 1px 0 rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.22);
   --elevation-inset: inset 0 1px 3px rgb(0 0 0 / 20%);
   --elevation-surface:
-    inset 0 1px 0 rgb(255 255 255 / 4%), 0 1px 2px rgb(0 0 0 / 12%);
+    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 4px rgb(0 0 0 / 0.16);
   --elevation-floating:
-    inset 0 0.0625rem 0 rgba(255, 255, 255, 0.07),
-    0 0.25rem 0.75rem rgba(0, 0, 0, 0.22), 0 0.75rem 1.5rem rgba(0, 0, 0, 0.2);
+    inset 0 1px 0 rgb(255 255 255 / 0.08), 0 12px 28px rgb(0 0 0 / 0.32);
   --elevation-dialog:
-    inset 0 0.0625rem 0 rgba(255, 255, 255, 0.09),
-    0 0.5rem 1rem rgba(0, 0, 0, 0.24), 0 1.5rem 3rem rgba(0, 0, 0, 0.32);
+    inset 0 1px 0 rgb(255 255 255 / 0.1), 0 24px 56px rgb(0 0 0 / 0.42);
   color-scheme: dark;
 }
 
@@ -469,7 +490,8 @@ textarea {
 
 .detail-pane,
 [role='tabpanel'][data-state='active'] {
-  animation: panel-enter var(--motion-duration-snappy) var(--motion-ease-arrive);
+  animation: panel-enter var(--motion-duration-feedback)
+    var(--motion-ease-arrive);
 }
 
 [data-slot='switch'] {
@@ -485,7 +507,7 @@ textarea {
 }
 
 [data-slot='switch']:enabled:active [data-slot='switch-thumb'] {
-  scale: 1.16 0.96;
+  scale: 1.12 0.97;
   transition-duration: var(--motion-duration-instant);
 }
 
@@ -517,15 +539,23 @@ textarea {
 
 @keyframes page-enter {
   from {
-    opacity: 0.72;
-    transform: translateY(0.625rem);
+    opacity: 0.86;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 @keyframes panel-enter {
   from {
-    opacity: 0.72;
-    transform: translateY(0.3125rem);
+    opacity: 0.88;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
@@ -553,8 +583,8 @@ textarea {
 @keyframes dialog-in {
   from {
     opacity: 0;
-    scale: 0.955;
-    transform: translateY(0.75rem);
+    scale: 0.975;
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -566,14 +596,51 @@ textarea {
 @keyframes dialog-out {
   to {
     opacity: 0;
-    scale: 0.98;
+    scale: 0.985;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes popover-out {
+  to {
+    opacity: 0;
+    transform: scale(0.99) translateY(2px);
+  }
+}
+
+@keyframes tooltip-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tooltip-out {
+  to {
+    opacity: 0;
+    transform: translateY(2px);
   }
 }
 
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(0.5rem);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -584,7 +651,7 @@ textarea {
 @keyframes toast-out {
   to {
     opacity: 0;
-    transform: translateY(0.25rem);
+    transform: translateY(4px);
   }
 }
 
@@ -608,24 +675,71 @@ textarea {
 
 @keyframes collapse-open {
   from {
-    height: 0;
-    opacity: 0;
+    clip-path: inset(0 0 100% 0);
+    opacity: 0.72;
   }
   to {
-    height: var(--radix-collapsible-content-height);
+    clip-path: inset(0 0 0 0);
     opacity: 1;
   }
 }
 
 @keyframes collapse-closed {
   from {
-    height: var(--radix-collapsible-content-height);
+    clip-path: inset(0 0 0 0);
     opacity: 1;
   }
   to {
-    height: 0;
-    opacity: 0;
+    clip-path: inset(0 0 100% 0);
+    opacity: 0.72;
   }
+}
+
+@keyframes row-enter {
+  from {
+    opacity: 0.75;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes feedback-pop {
+  from {
+    opacity: 0.6;
+    scale: 0.86;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes status-breathe {
+  from {
+    opacity: 0.15;
+  }
+  to {
+    opacity: 0.4;
+  }
+}
+
+@keyframes attention-once {
+  to {
+    border-color: color-mix(in srgb, var(--amber-ink) 32%, var(--warning-surface));
+    background-color: color-mix(
+      in srgb,
+      var(--amber-ink) 6%,
+      var(--warning-surface)
+    );
+  }
+}
+
+.status-badge-label:lang(zh) {
+  position: relative;
+  top: -1px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -637,6 +751,8 @@ textarea {
     scroll-behavior: auto !important;
   }
 
+  ::view-transition-group(root),
+  ::view-transition-old(root),
   ::view-transition-new(root) {
     animation: none !important;
   }
@@ -648,6 +764,7 @@ textarea {
   }
 
   .press-scale:active,
+  .theme-check,
   [data-slot='switch-thumb'] {
     scale: none !important;
   }

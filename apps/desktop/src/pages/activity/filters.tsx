@@ -231,7 +231,8 @@ export function TaskActivityFilters({
         <Popover.Portal>
           <Popover.Content
             align="end"
-            className="z-30 w-60 max-w-(--radix-popover-content-available-width) animate-dialog-in rounded-xl border border-border bg-surface p-4 text-foreground shadow-floating data-[side=bottom]:mt-2 data-[side=top]:mb-2"
+            sideOffset={8}
+            className="z-30 w-60 max-w-(--radix-popover-content-available-width) origin-(--radix-popover-content-transform-origin) animate-popover-in rounded-xl border border-[var(--hairline-strong,var(--line))] bg-[var(--surface-raised,var(--surface))] p-4 text-foreground shadow-floating"
           >
             <form
               className="space-y-3"

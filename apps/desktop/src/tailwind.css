@@ -17,17 +17,23 @@
   --breakpoint-rail: 35rem;
   --breakpoint-compact: 50rem;
   --breakpoint-workspace: 53.75rem;
-  --motion-duration-instant: 100ms;
-  --motion-duration-interactive: 140ms;
-  --motion-duration-snappy: 240ms;
-  --motion-duration-view: 300ms;
+  --motion-duration-instant: 80ms;
+  --motion-duration-interactive: 130ms;
+  --motion-duration-snappy: 200ms;
+  --motion-duration-view: 240ms;
+  --motion-duration-overlay-in: 200ms;
+  --motion-duration-overlay-out: 140ms;
+  --motion-duration-popover: 150ms;
+  --motion-duration-feedback: 180ms;
+  --motion-duration-breathe: 2400ms;
+  --motion-duration-attention: 1800ms;
   --motion-duration-spin: 1s;
-  --motion-ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
-  --motion-duration-overlay-in: 240ms;
-  --motion-duration-overlay-out: 150ms;
   --motion-ease-interactive: cubic-bezier(0.2, 0, 0, 1);
-  --motion-ease-snappy: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --motion-ease-snappy: cubic-bezier(0.2, 0.85, 0.25, 1);
+  --motion-ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-ease-overlay-out: cubic-bezier(0.4, 0, 1, 1);
+  --motion-ease-settle: cubic-bezier(0.22, 0.9, 0.24, 1);
+  --motion-ease-breathe: cubic-bezier(0.45, 0, 0.55, 1);
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
   --text-xs: 0.75rem;
@@ -49,6 +55,7 @@
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
   --color-rail: var(--rail);
   --color-foreground: var(--text);
   --color-muted: var(--rail);
@@ -69,6 +76,8 @@
   --color-popover: var(--surface);
   --color-popover-foreground: var(--text);
   --color-border: var(--line);
+  --color-hairline-highlight: var(--hairline-highlight);
+  --color-hairline-strong: var(--hairline-strong);
   --color-input: var(--input-line);
   --color-nav-hover: var(--nav-hover);
   --color-nav-selected: var(--nav-selected);
@@ -102,15 +111,21 @@
 }
 
 @utility transition-slide {
-  transition-property: transform, translate, width;
+  transition-property: transform, translate, scale;
   transition-duration: var(--motion-duration-snappy);
   transition-timing-function: var(--motion-ease-snappy);
+}
+
+@utility transition-settle {
+  transition-property: transform, translate, scale, opacity;
+  transition-duration: var(--motion-duration-snappy);
+  transition-timing-function: var(--motion-ease-settle);
 }
 
 @utility transition-thumb {
   transition-property: translate, scale;
   transition-duration: var(--motion-duration-snappy);
-  transition-timing-function: var(--motion-ease-arrive);
+  transition-timing-function: var(--motion-ease-settle);
 }
 
 @utility transition-disclosure {
@@ -132,7 +147,7 @@
 
 @utility press-scale {
   &:active:not(:disabled):not([aria-disabled='true']) {
-    scale: 0.965;
+    scale: 0.978;
     transition-duration: var(--motion-duration-instant);
   }
 }
@@ -157,6 +172,26 @@
   }
 }
 
+@utility animate-popover-in {
+  animation: popover-in var(--motion-duration-popover) var(--motion-ease-arrive)
+    both;
+
+  &[data-state='closed'] {
+    animation: popover-out var(--motion-duration-overlay-out)
+      var(--motion-ease-overlay-out) both;
+  }
+}
+
+@utility animate-tooltip-in {
+  animation: tooltip-in var(--motion-duration-interactive)
+    var(--motion-ease-interactive) both;
+
+  &[data-state='closed'] {
+    animation: tooltip-out var(--motion-duration-instant)
+      var(--motion-ease-overlay-out) both;
+  }
+}
+
 @utility animate-toast-in {
   animation: toast-in var(--motion-duration-overlay-in)
     var(--motion-ease-arrive) both;
@@ -175,6 +210,26 @@
     animation: bar-out var(--motion-duration-overlay-out)
       var(--motion-ease-overlay-out) both;
   }
+}
+
+@utility animate-row-enter {
+  animation: row-enter var(--motion-duration-feedback) var(--motion-ease-arrive)
+    both;
+}
+
+@utility animate-feedback-pop {
+  animation: feedback-pop var(--motion-duration-feedback)
+    var(--motion-ease-settle) both;
+}
+
+@utility animate-status-breathe {
+  animation: status-breathe var(--motion-duration-breathe)
+    var(--motion-ease-breathe) infinite alternate;
+}
+
+@utility animate-attention-once {
+  animation: attention-once var(--motion-duration-attention)
+    var(--motion-ease-breathe) 2 alternate;
 }
 
 [data-window-drag-strip] {

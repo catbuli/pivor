@@ -1,5 +1,12 @@
 import { useI18n } from '@/i18n'
-import { memo, useEffect, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -65,7 +72,39 @@ function ApprovalCard({
   const [sent, setSent] = useState(false)
   const [error, setError] = useState('')
   const status = approvalStatus(task, approval, sent)
+  const pending = status === 'pending'
   const sandbox = approvalSandbox(task)
+  const pendingHeight = useRef(0)
+  const summary = useRef<HTMLDivElement>(null)
+  const capturePendingHeight = useCallback((element: HTMLElement | null) => {
+    if (!element) return
+    return () => {
+      pendingHeight.current = element.offsetHeight
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const element = summary.current
+    const previousHeight = pendingHeight.current
+    if (pending || !element || !previousHeight) return
+    pendingHeight.current = 0
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const style = getComputedStyle(element)
+    const feedback = element.animate(
+      [
+        { height: `${previousHeight}px`, opacity: 0.7 },
+        { height: `${element.offsetHeight}px`, opacity: 1 },
+      ],
+      {
+        duration:
+          parseFloat(style.getPropertyValue('--motion-duration-feedback')) || 180,
+        easing:
+          style.getPropertyValue('--motion-ease-settle').trim() || 'ease-out',
+      },
+    )
+    return () => feedback.cancel()
+  }, [pending])
+
   const submit = async (decision: ApprovalDecision) => {
     if (sending || status !== 'pending') return
     setSending(true)
@@ -83,10 +122,11 @@ function ApprovalCard({
     }
   }
   const label = t(`approval.${approval.kind}`)
-  if (status !== 'pending')
+  if (!pending)
     return (
       <div
-        className="flex justify-between gap-2 text-xs text-muted-foreground"
+        ref={summary}
+        className="flex items-start justify-between gap-2 text-xs text-muted-foreground"
         role="status"
       >
         <span>{label}</span>
@@ -95,6 +135,7 @@ function ApprovalCard({
     )
   return (
     <Section
+      ref={capturePendingHeight}
       headingLevel="h3"
       icon={CircleAlert}
       title={label}

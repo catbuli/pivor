@@ -79,23 +79,120 @@ export function AppSidebar({
     const list = sourceList.current
     const indicator = selection.current
     if (!list || !indicator) return
-    const move = () => {
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const sidebar = list.closest('[data-window-sidebar]') ?? list
+    const containers = new Set([sidebar, list])
+    const sizes = new Map<Element, string>()
+    const sizeOf = (element: Element) => {
+      const { width, height } = element.getBoundingClientRect()
+      return `${width}:${height}`
+    }
+    let animation: Animation | undefined
+    const cancelMovement = () => {
+      if (!animation) return
+      animation.onfinish = null
+      animation.cancel()
+      animation = undefined
+    }
+
+    const move = (animate = false) => {
+      const canAnimate =
+        animate &&
+        !reducedMotion.matches &&
+        !indicator.hidden &&
+        sizes.get(sidebar) === sizeOf(sidebar) &&
+        sizes.get(list) === sizeOf(list)
+      for (const element of sizes.keys()) sizes.set(element, sizeOf(element))
+
       const item = list.querySelector<HTMLElement>('[aria-current="page"]')
       if (!item?.offsetHeight) {
+        cancelMovement()
         indicator.hidden = true
         return
       }
-      const top =
-        item.getBoundingClientRect().top - list.getBoundingClientRect().top
+
+      const itemTop = item.getBoundingClientRect().top
+      const top = itemTop - list.getBoundingClientRect().top
+      const transform = `translateY(${top}px)`
+      const height = `${item.offsetHeight}px`
+      if (
+        canAnimate &&
+        indicator.style.transform === transform &&
+        indicator.style.height === height
+      )
+        return
+
+      const delta = canAnimate
+        ? indicator.getBoundingClientRect().top - itemTop
+        : 0
+      cancelMovement()
       indicator.hidden = false
-      indicator.style.transform = `translateY(${top}px)`
-      indicator.style.height = `${item.offsetHeight}px`
+      indicator.style.transform = transform
+      indicator.style.height = height
+      if (Math.abs(delta) < 0.5) return
+
+      const styles = getComputedStyle(indicator)
+      const duration = styles.getPropertyValue('--motion-duration-view').trim()
+      const milliseconds =
+        parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000)
+      const easing = styles.getPropertyValue('--motion-ease-arrive').trim()
+      const movement = indicator.animate(
+        [{ transform: `translateY(${top + delta}px)` }, { transform }],
+        {
+          duration:
+            Number.isFinite(milliseconds) && milliseconds >= 0
+              ? milliseconds
+              : 240,
+          easing: easing || 'cubic-bezier(0.16, 1, 0.3, 1)',
+        },
+      )
+      animation = movement
+      movement.onfinish = () => {
+        if (animation === movement) animation = undefined
+      }
     }
+
+    const resize = new ResizeObserver((entries) => {
+      if (entries.some(({ target }) => sizes.get(target) !== sizeOf(target))) {
+        move()
+      }
+    })
+    const observe = () => {
+      resize.disconnect()
+      sizes.clear()
+      for (const element of [
+        ...containers,
+        ...list.querySelectorAll('[data-nav-label]'),
+      ]) {
+        sizes.set(element, sizeOf(element))
+        resize.observe(element)
+      }
+    }
+    const mutations = new MutationObserver((records) => {
+      if (records.some(({ type }) => type === 'childList')) observe()
+      move(records.every(({ type }) => type === 'attributes'))
+    })
+    const settle = () => move()
+
+    observe()
     move()
-    const resize = new ResizeObserver(move)
-    resize.observe(list)
-    return () => resize.disconnect()
-  }, [page, selectedCliId, undetectedOpen, detectedIds.join(',')])
+    mutations.observe(list, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-current'],
+    })
+    reducedMotion.addEventListener('change', settle)
+
+    return () => {
+      resize.disconnect()
+      mutations.disconnect()
+      reducedMotion.removeEventListener('change', settle)
+      cancelMovement()
+    }
+  }, [])
   const navItem = (selected: boolean) =>
     cn(
       'source-list-item relative flex h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left transition-interactive max-rail:justify-center max-rail:px-0',
@@ -143,7 +240,7 @@ export function AppSidebar({
         onClick={() => selectCli(id)}
       >
         <CliLogo cli={id} size="sm" />
-        <span className={cn(navLabel, 'max-compact:text-xs')}>
+        <span data-nav-label="" className={cn(navLabel, 'max-compact:text-xs')}>
           {cliNames[id]}
         </span>
         <span className="ml-auto flex shrink-0 justify-center max-rail:hidden">
@@ -183,6 +280,8 @@ export function AppSidebar({
             ref={selection}
             data-slot="nav-indicator"
             aria-hidden="true"
+            hidden
+            style={{ transition: 'none' }}
             className="pointer-events-none absolute inset-x-0 top-0 -z-10 rounded-lg bg-nav-selected"
           />
           <nav aria-label={t('nav.overview')} className="grid gap-0.5">
@@ -200,7 +299,9 @@ export function AppSidebar({
                 onClick={() => onOverview(id)}
               >
                 <Icon className="size-4.5 shrink-0" strokeWidth={1.75} />
-                <span className={navLabel}>{t(label)}</span>
+                <span data-nav-label="" className={navLabel}>
+                  {t(label)}
+                </span>
                 {id === 'activity' && activeCount > 0 && (
                   <span
                     data-nav-count=""
@@ -251,7 +352,7 @@ export function AppSidebar({
                       strokeWidth={1.75}
                       aria-hidden="true"
                     />
-                    <span className={navLabel}>
+                    <span data-nav-label="" className={navLabel}>
                       {t('nav.undetected', { count: undetectedIds.length })}
                     </span>
                   </button>

@@ -6,12 +6,14 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Clock,
   Folder,
   Terminal,
 } from 'lucide-react'
 import type { CliId, TaskHandoff, TaskRecord, TaskState } from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { StatusBadge, StatusDot } from '@/ui/components/status-badge'
+import { statusStyles } from '@/ui/presenters/status-badge'
 import { Button } from '@/ui/components/button'
 import {
   nextRelativeTaskTime,
@@ -225,7 +227,14 @@ export function TaskStatus({
   label?: string
 }) {
   return (
-    <StatusBadge tone={taskStateTones[state]}>
+    <StatusBadge
+      tone={taskStateTones[state]}
+      icon={
+        state === 'queued' ? (
+          <Clock aria-hidden="true" className={statusStyles.icon} />
+        ) : undefined
+      }
+    >
       {label ?? taskStateName(state)}
     </StatusBadge>
   )
