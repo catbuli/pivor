@@ -99,6 +99,14 @@ pub(super) async fn task(
             .await?,
     ))
 }
+
+pub(super) async fn task_diff(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<TaskDiffSummary> {
+    Ok(Json(state.manager.task_diff(&id).await?))
+}
+
 pub(super) async fn start_task(
     State(state): State<AppState>,
     payload: Result<Json<StartTaskRequest>, axum::extract::rejection::JsonRejection>,

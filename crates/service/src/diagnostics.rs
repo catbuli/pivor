@@ -8,6 +8,7 @@ use pivor_core::*;
 use rmcp::{ServiceExt, model::CallToolRequestParams};
 use serde_json::Value;
 use std::{process::Stdio, sync::Arc, time::Duration};
+use tokio::sync::OwnedMutexGuard;
 
 pub(crate) const PROTOCOL_EVIDENCE: &str = "protocol-v5";
 
@@ -61,21 +62,24 @@ pub async fn check(
     settings: Settings,
     request: DiagnoseMcpRequest,
     environment: Arc<ExecutableEnvironment>,
-) -> Result<McpClientStatus, ApiError> {
+    guard: OwnedMutexGuard<()>,
+) -> Result<(McpClientStatus, OwnedMutexGuard<()>), ApiError> {
     let expected = request.clone();
     let directory = data_dir.clone();
     let configuration = settings.clone();
     let target_environment = environment.clone();
-    let target = crate::service_log::spawn_blocking(move || {
-        Connections::new(directory, target_environment)?
-            .diagnostic_target(&configuration, &expected)
+    let (server, guard) = crate::service_log::spawn_blocking(move || {
+        let (_, server) = Connections::new(directory, target_environment)?
+            .diagnostic_target(&configuration, &expected)?;
+        Ok::<_, ApiError>((server, guard))
     })
     .await
     .map_err(crate::internal)??;
-    let (_, server) = target;
     let checked = protocol_check(server).await;
-    let (mut client, _) = crate::service_log::spawn_blocking(move || {
-        Connections::new(data_dir, environment)?.diagnostic_target(&settings, &request)
+    let (mut client, guard) = crate::service_log::spawn_blocking(move || {
+        let (client, _) =
+            Connections::new(data_dir, environment)?.diagnostic_target(&settings, &request)?;
+        Ok::<_, ApiError>((client, guard))
     })
     .await
     .map_err(crate::internal)??;
@@ -90,7 +94,7 @@ pub async fn check(
     client.diagnostics = store
         .mcp_diagnostics(client.id, client.config_key.clone())
         .await?;
-    Ok(client)
+    Ok((client, guard))
 }
 
 async fn protocol_check(server: Value) -> McpProtocolCheck {

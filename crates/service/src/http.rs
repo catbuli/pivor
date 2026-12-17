@@ -8,7 +8,7 @@ use axum::{
 };
 
 use crate::{
-    AppState, diff, log_operation_failure, mcp,
+    AppState, log_operation_failure, mcp,
     service_log::{self, record},
     task_stream,
 };
@@ -101,7 +101,7 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/service", get(service_status))
         .route("/api/v1/service/stop", post(stop_service))
-        .route("/api/v1/logs/stream", get(service_log::subscribe))
+        .route("/api/v1/logs/stream", get(task_stream::subscribe_logs))
         .route("/api/v1/settings", get(settings).put(save_settings))
         .route("/api/v1/history", get(history_usage))
         .route("/api/v1/history/preview", post(preview_history_cleanup))
@@ -128,7 +128,7 @@ pub(super) fn router(state: AppState) -> Router {
         .route("/api/v1/tasks", get(tasks).post(start_task))
         .route("/api/v1/tasks/stream", get(task_stream::subscribe))
         .route("/api/v1/tasks/{id}", get(task))
-        .route("/api/v1/tasks/{id}/diff", get(diff::task_diff))
+        .route("/api/v1/tasks/{id}/diff", get(task_diff))
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/api/v1/tasks/{id}/approval", post(answer_approval))
         .route("/api/v1/tasks/{id}/wait", post(wait_task))

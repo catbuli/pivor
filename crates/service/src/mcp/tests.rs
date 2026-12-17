@@ -109,8 +109,6 @@ printf '%s\n' '{"type":"turn.completed"}'
         }),
         data_dir: data_dir.clone(),
         stop: stop.clone(),
-        connection_lock: Arc::default(),
-        store: store.clone(),
         log,
         started_at: crate::now(),
     };

@@ -19,7 +19,7 @@ mod task_failure;
 mod task_stream;
 mod worktree;
 
-use http::{ApiResult, router};
+use http::router;
 
 #[cfg(feature = "test-fixtures")]
 pub use ipc::ipc_dir;
@@ -60,8 +60,6 @@ struct AppState {
     discovery: Arc<Discovery>,
     data_dir: PathBuf,
     stop: CancellationToken,
-    connection_lock: Arc<tokio::sync::Mutex<()>>,
-    store: storage::Store,
     log: Arc<ServiceLog>,
     started_at: String,
 }
@@ -192,7 +190,7 @@ async fn serve_locked(
     manager::clean_summary_workspaces(&data_dir);
     files::clear_runtime_files(&data_dir);
     let manager = configure_manager(TaskManager::new(
-        store.clone(),
+        store,
         data_dir.clone(),
         log.clone(),
         origin,
@@ -227,8 +225,6 @@ async fn serve_locked(
         discovery: discovery.clone(),
         data_dir: data_dir.clone(),
         stop: stop.clone(),
-        connection_lock: Arc::new(tokio::sync::Mutex::new(())),
-        store,
         log: log.clone(),
         started_at: now(),
     };

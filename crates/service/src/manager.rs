@@ -23,6 +23,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod approvals;
 mod configuration;
+mod connections;
 mod execution;
 mod handoff;
 mod history;
@@ -60,6 +61,7 @@ struct Inner {
     schedule_changed: Notify,
     task_updates: broadcast::Sender<TaskStreamEvent>,
     starts: Arc<Mutex<()>>,
+    connection_lock: Arc<Mutex<()>>,
     cli_logins: HashMap<CliId, Mutex<()>>,
     submissions: TaskTracker,
     worktree_revision: AtomicU64,
@@ -97,6 +99,7 @@ impl TaskManager {
             schedule_changed: Notify::new(),
             task_updates: broadcast::channel(256).0,
             starts: Arc::new(Mutex::new(())),
+            connection_lock: Arc::new(Mutex::new(())),
             cli_logins: CliId::ALL
                 .into_iter()
                 .map(|id| (id, Mutex::new(())))
@@ -227,6 +230,13 @@ impl TaskManager {
             return Ok(self.active_record(&active).await);
         }
         self.0.store.task(id.into()).await
+    }
+
+    pub(crate) async fn task_diff(&self, id: &str) -> Result<TaskDiffSummary, ApiError> {
+        let task = self.task(id).await?;
+        service_log::spawn_blocking(move || crate::diff::collect_task_diff(&task))
+            .await
+            .map_err(crate::internal)
     }
 
     pub(crate) async fn task_of_kind(

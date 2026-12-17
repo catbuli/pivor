@@ -1,13 +1,6 @@
-use crate::AppState;
-use axum::{
-    extract::State,
-    response::sse::{Event, Sse},
-};
-use futures_util::Stream;
 use pivor_client::app_log;
 use pivor_core::{ServiceLogEntry, ServiceLogLevel};
 use std::{
-    convert::Infallible,
     io::{self, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -33,6 +26,10 @@ impl ServiceLog {
             next_id: Mutex::new(1),
             updates: broadcast::channel(256).0,
         }
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<ServiceLogEntry> {
+        self.updates.subscribe()
     }
 
     pub(crate) fn record(
@@ -152,12 +149,6 @@ where
         Some(log) => CURRENT.sync_scope(log, operation),
         None => operation(),
     })
-}
-
-pub(super) async fn subscribe(
-    State(state): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    crate::task_stream::broadcast_events(state.log.updates.subscribe(), state.stop)
 }
 
 #[cfg(test)]

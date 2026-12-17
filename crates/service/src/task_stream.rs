@@ -15,7 +15,13 @@ pub(super) async fn subscribe(
     broadcast_events(state.manager.subscribe(), state.stop)
 }
 
-pub(super) fn broadcast_events<T: Serialize + Clone + Send + 'static>(
+pub(super) async fn subscribe_logs(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    broadcast_events(state.log.subscribe(), state.stop)
+}
+
+fn broadcast_events<T: Serialize + Clone + Send + 'static>(
     inbox: broadcast::Receiver<T>,
     stop: CancellationToken,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {

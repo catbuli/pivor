@@ -1,4 +1,5 @@
 use super::*;
+use crate::AppState;
 use axum::{
     ServiceExt,
     body::{Body, to_bytes},
@@ -8,7 +9,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use pivor_core::ServiceLogLevel::{Error, Info, Warn};
-use std::{fs, path::Path};
+use std::{convert::Infallible, fs, path::Path};
 
 fn open(dir: &Path) -> ServiceLog {
     let mut log = ServiceLog::new(dir.to_path_buf());
@@ -61,7 +62,7 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
     let stop = tokio_util::sync::CancellationToken::new();
     let state = AppState {
         manager: crate::TaskManager::new(
-            store.clone(),
+            store,
             dir.path().into(),
             log.clone(),
             pivor_core::ServiceOrigin::Cli,
@@ -76,8 +77,6 @@ async fn log_stream_requires_auth_and_pushes_only_new_entries() {
         }),
         data_dir: dir.path().into(),
         stop: stop.clone(),
-        connection_lock: Arc::default(),
-        store,
         log: log.clone(),
         started_at: crate::now(),
     };

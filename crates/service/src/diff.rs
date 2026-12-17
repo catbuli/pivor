@@ -1,11 +1,4 @@
-use crate::{
-    ApiResult, AppState,
-    git::{Git, append_output, fields, os_string, output, strip_newline},
-};
-use axum::{
-    Json,
-    extract::{Path as RoutePath, State},
-};
+use crate::git::{Git, append_output, fields, os_string, output, strip_newline};
 use pivor_core::{MAX_OUTPUT_BYTES, TaskDiffFile, TaskDiffSummary, TaskRecord};
 use std::{
     collections::HashMap,
@@ -22,17 +15,6 @@ const DIFF_OPTIONS: [&str; 7] = [
     "--ignore-submodules=dirty",
     "--no-relative",
 ];
-
-pub(super) async fn task_diff(
-    State(state): State<AppState>,
-    RoutePath(id): RoutePath<String>,
-) -> ApiResult<TaskDiffSummary> {
-    let task = state.manager.task(&id).await?;
-    let summary = crate::service_log::spawn_blocking(move || collect_task_diff(&task))
-        .await
-        .map_err(crate::internal)?;
-    Ok(Json(summary))
-}
 
 pub fn collect_task_diff(task: &TaskRecord) -> TaskDiffSummary {
     let worktree = task.worktree_path.as_deref().map(Path::new);
