@@ -137,6 +137,7 @@ pub fn typescript_bindings() -> String {
         ServiceStatus::decl(),
         ServiceStart::decl(),
         StopServiceRequest::decl(),
+        ServiceStopSnapshot::decl(),
         ServiceLogLevel::decl(),
         ServiceLogEntry::decl(),
         HistoryUsage::decl(),

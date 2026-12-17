@@ -16,18 +16,11 @@ pub fn is_stopped() -> bool {
 }
 
 pub async fn stop_for_update(
-    cancel_active_tasks: bool,
+    request: Option<&StopServiceRequest>,
 ) -> Result<tokio::sync::MutexGuard<'static, ()>, ApiError> {
     let operation = SERVICE_OPERATION.lock().await;
-    let data_dir = default_data_dir();
-    match pivor_client::stop_desktop_service_for_update(&data_dir, cancel_active_tasks).await {
-        Ok(()) => Ok(operation),
-        Err(error) if error.code == "service_tasks_changed" => Err(ApiError::new(
-            "active_tasks_running",
-            "Active tasks changed. Review and confirm again",
-        )),
-        Err(error) => Err(error),
-    }
+    pivor_client::stop_desktop_service_for_update(&default_data_dir(), request).await?;
+    Ok(operation)
 }
 
 fn desktop_error(error: impl std::fmt::Display) -> ApiError {

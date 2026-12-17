@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { tsImport } from 'tsx/esm/api'
 import {
   compareUpdateVersions,
   createClientUpdateStore,
@@ -8,6 +10,20 @@ import {
 
 const skippedKey = 'pivor.skippedUpdateVersion'
 const pendingKey = 'pivor.pendingUpdatedVersion'
+const cleanSettings = () => ({ dirty: false, saving: false })
+
+function stopSnapshot(instanceId, ...ids) {
+  return {
+    instance_id: instanceId,
+    active_tasks: ids.map((id) => ({
+      id,
+      kind: 'standard',
+      cli_id: 'codex',
+      state: 'running',
+      prompt_preview: `Task ${id}`,
+    })),
+  }
+}
 
 function deferred() {
   let resolve
@@ -53,9 +69,11 @@ function fixture(overrides = {}, initial = {}) {
       })
       onProgress({ stage: 'ready', downloaded_bytes: 100, total_bytes: 100 })
     },
+    updateStopSnapshot: async () => null,
     installUpdate: async (request) => {
       calls.push(['install', request])
       assert.equal(values.get(pendingKey), request.version)
+      return true
     },
     ...overrides,
   }
@@ -222,45 +240,215 @@ test('failed verification stays downloadable with a Toast error and no readiness
   assert.equal(store.getSnapshot().progress, null)
   assert.equal(store.getSnapshot().downloading, false)
   assert.deepEqual(store.takeNotices(), [{ kind: 'error', error }])
-  await store.install()
+  await store.prepareInstall(cleanSettings)
   assert.deepEqual(calls, [])
   assert.equal(values.has(pendingKey), false)
 })
 
-test('active tasks require separate confirmation, cancel preserves ready cache, confirm writes marker', async () => {
-  const installRequests = []
-  let values
-  const fixtureResult = fixture({
-    installUpdate: async (request) => {
-      assert.equal(values.get(pendingKey), '0.1.1')
-      installRequests.push(request)
-      if (!request.cancel_active_tasks) throw { code: 'active_tasks_running' }
-    },
+test('active tasks are shown before installation and cancelling keeps the verified update ready', async () => {
+  const service = stopSnapshot('desktop', 'a')
+  const { store, calls, values } = fixture({
+    updateStopSnapshot: async () => service,
   })
-  values = fixtureResult.values
-  const { store, calls } = fixtureResult
   await store.check()
   await store.download()
-  store.closeDialog()
-  store.openDialog()
-  await store.install()
-  assert.equal(store.getSnapshot().confirmTasks, true)
+  await store.prepareInstall(cleanSettings)
+  assert.deepEqual(store.getSnapshot().confirmation, { service })
   assert.equal(store.getSnapshot().installing, false)
   assert.equal(values.has(pendingKey), false)
-  assert.deepEqual(store.takeNotices(), [])
   store.dismissConfirmation()
-  assert.equal(store.getSnapshot().confirmTasks, false)
+  await store.confirmInstall(cleanSettings)
+  assert.equal(store.getSnapshot().confirmation, null)
   assert.equal(store.getSnapshot().readyVersion, '0.1.1')
-  await store.install()
-  await store.install(true)
+  assert.deepEqual(calls, [['download', { version: '0.1.1' }]])
+  await store.prepareInstall(cleanSettings)
+  await store.confirmInstall(cleanSettings)
   assert.equal(store.getSnapshot().installing, true)
   assert.equal(store.getSnapshot().progress.stage, 'restarting')
-  assert.equal(installRequests.length, 3)
-  assert.deepEqual(
-    calls.map(([action]) => action),
-    ['download'],
-  )
+  assert.deepEqual(calls.at(-1), [
+    'install',
+    {
+      version: '0.1.1',
+      service: { instance_id: 'desktop', active_task_ids: ['a'] },
+    },
+  ])
   assert.equal(values.get(pendingKey), '0.1.1')
+})
+
+test('an idle desktop service is still checked against the reviewed instance and empty task set', async () => {
+  const { store, calls } = fixture({
+    updateStopSnapshot: async () => stopSnapshot('desktop'),
+  })
+  await store.check()
+  await store.download()
+  await store.prepareInstall(cleanSettings)
+  assert.equal(store.getSnapshot().confirmation, null)
+  assert.deepEqual(calls.at(-1), [
+    'install',
+    {
+      version: '0.1.1',
+      service: { instance_id: 'desktop', active_task_ids: [] },
+    },
+  ])
+})
+
+for (const [code, changed] of [
+  ['service_tasks_changed', stopSnapshot('desktop', 'a', 'b')],
+  ['instance_mismatch', stopSnapshot('replacement', 'a')],
+]) {
+  test(`a rejected ${code} snapshot requires a new review and retains the verified update`, async () => {
+    const original = stopSnapshot('desktop', 'a')
+    let current = original
+    let reviews = 0
+    const requests = []
+    const error = { code }
+    const { store, calls, values } = fixture({
+      updateStopSnapshot: async () => {
+        reviews++
+        return current
+      },
+      installUpdate: async ({ service }) => {
+        requests.push(service)
+        if (requests.length === 1) throw error
+        return true
+      },
+    })
+    await store.check()
+    await store.download()
+    await store.prepareInstall(cleanSettings)
+    current = changed
+    await store.confirmInstall(cleanSettings)
+    assert.equal(reviews, 1)
+    assert.deepEqual(requests, [
+      { instance_id: 'desktop', active_task_ids: ['a'] },
+    ])
+    assert.equal(store.getSnapshot().confirmation, null)
+    assert.equal(store.getSnapshot().installing, false)
+    assert.equal(store.getSnapshot().readyVersion, '0.1.1')
+    assert.equal(values.has(pendingKey), false)
+    assert.deepEqual(store.takeNotices(), [{ kind: 'error', error }])
+    await store.confirmInstall(cleanSettings)
+    await store.prepareInstall(cleanSettings)
+    assert.equal(reviews, 2)
+    assert.equal(requests.length, 1)
+    assert.deepEqual(store.getSnapshot().confirmation, { service: changed })
+    await store.confirmInstall(cleanSettings)
+    assert.deepEqual(requests.at(-1), {
+      instance_id: changed.instance_id,
+      active_task_ids: changed.active_tasks.map(({ id }) => id),
+    })
+    assert.deepEqual(calls, [['download', { version: '0.1.1' }]])
+  })
+}
+
+test('unsaved settings require explicit confirmation even without active tasks', async () => {
+  const { store, calls, values } = fixture()
+  const readSettings = () => ({ dirty: true, saving: false })
+  await store.check()
+  await store.download()
+  await store.prepareInstall(readSettings)
+  assert.deepEqual(store.getSnapshot().confirmation, { service: null })
+  assert.equal(calls.length, 1)
+  assert.equal(values.has(pendingKey), false)
+  store.dismissConfirmation()
+  assert.equal(store.getSnapshot().readyVersion, '0.1.1')
+  await store.prepareInstall(readSettings)
+  await store.confirmInstall(readSettings)
+  assert.deepEqual(calls.at(-1), [
+    'install',
+    { version: '0.1.1', service: null },
+  ])
+})
+
+test('saving blocks installation before review, during snapshot loading and on confirmation', async () => {
+  const response = deferred()
+  const service = stopSnapshot('desktop', 'a')
+  let reviews = 0
+  let saving = true
+  const readSettings = () => ({ dirty: true, saving })
+  const { store, calls, values } = fixture({
+    updateStopSnapshot: () => {
+      reviews++
+      return response.promise
+    },
+  })
+  await store.check()
+  await store.download()
+  await store.prepareInstall(readSettings)
+  assert.equal(reviews, 0)
+  saving = false
+  const preparation = store.prepareInstall(readSettings)
+  saving = true
+  response.resolve(service)
+  await preparation
+  assert.equal(store.getSnapshot().confirmation, null)
+  saving = false
+  await store.prepareInstall(readSettings)
+  assert.deepEqual(store.getSnapshot().confirmation, { service })
+  saving = true
+  await store.confirmInstall(readSettings)
+  assert.equal(calls.length, 1)
+  assert.equal(values.has(pendingKey), false)
+  assert.deepEqual(store.getSnapshot().confirmation, { service })
+  saving = false
+  await store.confirmInstall(readSettings)
+  assert.equal(calls.length, 2)
+})
+
+test('saving during progress listener registration blocks install and keeps the verified update ready', async (context) => {
+  const registration = deferred()
+  const invoke = context.mock.fn((command) => {
+    if (command === 'plugin:event|listen') return registration.promise
+  })
+  const unregisterListener = context.mock.fn()
+  const previousWindow = globalThis.window
+  const previousIsTauri = globalThis.isTauri
+  context.after(() => {
+    globalThis.window = previousWindow
+    globalThis.isTauri = previousIsTauri
+  })
+  globalThis.isTauri = true
+  globalThis.window = {
+    __TAURI_INTERNALS__: { invoke, transformCallback: () => 1 },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener },
+  }
+  const { api } = await tsImport('../src/api.ts', {
+    parentURL: import.meta.url,
+    tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+  })
+  const service = stopSnapshot('desktop', 'a')
+  const { store, values } = fixture({
+    updateStopSnapshot: async () => service,
+    installUpdate: api.installUpdate,
+  })
+  let saving = false
+  const readSettings = () => ({ dirty: false, saving })
+  await store.check()
+  await store.download()
+  await store.prepareInstall(readSettings)
+  const installation = store.confirmInstall(readSettings)
+  assert.equal(invoke.mock.calls[0]?.arguments[0], 'plugin:event|listen')
+  assert.equal(store.getSnapshot().installing, true)
+  assert.equal(values.get(pendingKey), '0.1.1')
+
+  saving = true
+  registration.resolve(7)
+  await installation
+
+  assert.deepEqual(
+    invoke.mock.calls.map(({ arguments: [command] }) => command),
+    ['plugin:event|listen', 'plugin:event|unlisten'],
+  )
+  assert.deepEqual(
+    unregisterListener.mock.calls.map(({ arguments: args }) => args),
+    [['pivor://update-progress', 7]],
+  )
+  assert.equal(values.has(pendingKey), false)
+  assert.equal(store.getSnapshot().installing, false)
+  assert.equal(store.getSnapshot().readyVersion, '0.1.1')
+  assert.equal(store.getSnapshot().progress?.stage, 'ready')
+  assert.deepEqual(store.getSnapshot().confirmation, { service })
+  assert.deepEqual(store.takeNotices(), [])
 })
 
 test('failed install clears marker, retains downloaded cache and allows retry', async () => {
@@ -272,13 +460,13 @@ test('failed install clears marker, retains downloaded cache and allows retry', 
   })
   await store.check()
   await store.download()
-  await store.install()
+  await store.prepareInstall(cleanSettings)
   assert.equal(values.has(pendingKey), false)
   assert.equal(store.getSnapshot().readyVersion, '0.1.1')
   assert.equal(store.getSnapshot().installing, false)
   assert.deepEqual(store.takeNotices(), [{ kind: 'error', error }])
-  dependencies.installUpdate = async () => {}
-  await store.install()
+  dependencies.installUpdate = async () => true
+  await store.prepareInstall(cleanSettings)
   assert.equal(values.get(pendingKey), '0.1.1')
   assert.equal(calls.length, 1)
 })
@@ -295,15 +483,15 @@ test('busy download and restart reject duplicate operations and do not run extra
   await store.check()
   const first = store.download()
   await store.download()
-  await store.install()
+  await store.prepareInstall(cleanSettings)
   await store.check()
   store.skip()
   assert.equal(downloads, 1)
   assert.equal(store.getSnapshot().checking, false)
   transfer.resolve()
   await first
-  await store.install()
-  await store.install()
+  await store.prepareInstall(cleanSettings)
+  await store.prepareInstall(cleanSettings)
   store.closeDialog()
   assert.equal(store.getSnapshot().dialogOpen, true)
   assert.equal(calls.length, 1)

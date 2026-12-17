@@ -323,6 +323,7 @@ pub fn run() {
             desktop_version,
             check_for_updates,
             updates::download_update,
+            updates::get_update_stop_snapshot,
             updates::install_update,
             local_changelog,
             open_external_url,

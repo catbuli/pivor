@@ -53,7 +53,7 @@ pub struct DownloadUpdateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct InstallUpdateRequest {
     pub version: String,
-    pub cancel_active_tasks: bool,
+    pub service: Option<StopServiceRequest>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
@@ -160,6 +160,12 @@ pub enum ServiceStart {
 pub struct StopServiceRequest {
     pub instance_id: String,
     pub active_task_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ServiceStopSnapshot {
+    pub instance_id: String,
+    pub active_tasks: Vec<TaskActivitySummary>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

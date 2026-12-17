@@ -684,7 +684,7 @@ export type DownloadUpdateRequest = { version: string }
 
 export type InstallUpdateRequest = {
   version: string
-  cancel_active_tasks: boolean
+  service: StopServiceRequest | null
 }
 
 export type UpdateInstallStage =
@@ -732,6 +732,11 @@ export type ServiceStart =
 export type StopServiceRequest = {
   instance_id: string
   active_task_ids: Array<string>
+}
+
+export type ServiceStopSnapshot = {
+  instance_id: string
+  active_tasks: Array<TaskActivitySummary>
 }
 
 export type ServiceLogLevel = 'info' | 'warn' | 'error'

@@ -706,6 +706,8 @@ export function App() {
         </div>
       </main>
       <UpdateDialog
+        dirty={dirty}
+        saving={saving}
         onChangelogCloseAutoFocus={() => settingsButton.current?.focus()}
       />
     </div>

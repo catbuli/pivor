@@ -2,6 +2,7 @@ import compare from 'semver/functions/compare.js'
 import type {
   DownloadUpdateRequest,
   InstallUpdateRequest,
+  ServiceStopSnapshot,
   UpdateCheckResult,
   UpdateInstallProgress,
 } from '../bindings'
@@ -21,11 +22,12 @@ type UpdateState = {
   result: UpdateCheckResult | null
   checking: boolean
   downloading: boolean
+  preparingInstall: boolean
   installing: boolean
   readyVersion: string | null
   progress: UpdateInstallProgress | null
   dialogOpen: boolean
-  confirmTasks: boolean
+  confirmation: { service: ServiceStopSnapshot | null } | null
   notices: UpdateNotice[]
 }
 
@@ -36,11 +38,15 @@ type Dependencies = {
     request: DownloadUpdateRequest,
     onProgress: (progress: UpdateInstallProgress) => void,
   ) => Promise<void>
+  updateStopSnapshot: () => Promise<ServiceStopSnapshot | null>
   installUpdate: (
     request: InstallUpdateRequest,
     onProgress: (progress: UpdateInstallProgress) => void,
-  ) => Promise<void>
+    beforeInvoke?: () => boolean,
+  ) => Promise<boolean>
 }
+
+type ReadSettingsState = () => { dirty: boolean; saving: boolean }
 
 export function hasUpdateNotice(state: UpdateState) {
   return !!(
@@ -80,11 +86,12 @@ export function createClientUpdateStore(dependencies: Dependencies) {
     result: null,
     checking: false,
     downloading: false,
+    preparingInstall: false,
     installing: false,
     readyVersion: null,
     progress: null,
     dialogOpen: false,
-    confirmTasks: false,
+    confirmation: null,
     notices: [],
   }
   let pending: { promise: Promise<void>; manual: boolean } | null = null
@@ -104,7 +111,54 @@ export function createClientUpdateStore(dependencies: Dependencies) {
     prompted = true
     update({ dialogOpen: true })
   }
-  const busy = () => state.downloading || state.installing
+  const busy = () =>
+    state.downloading || state.preparingInstall || state.installing
+  const install = async (
+    version: string,
+    service: ServiceStopSnapshot | null,
+    readSettings: ReadSettingsState,
+  ) => {
+    const readyProgress = state.progress
+    update({
+      installing: true,
+      progress: {
+        stage: 'stopping_service',
+        downloaded_bytes: 0,
+        total_bytes: null,
+      },
+    })
+    write(pendingVersionKey, version)
+    try {
+      const installed = await dependencies.installUpdate(
+        {
+          version,
+          service: service && {
+            instance_id: service.instance_id,
+            active_task_ids: service.active_tasks.map((task) => task.id),
+          },
+        },
+        (progress) => update({ progress }),
+        () => !readSettings().saving,
+      )
+      if (!installed) {
+        write(pendingVersionKey, null)
+        update({ installing: false, progress: readyProgress })
+        return
+      }
+      update({
+        confirmation: null,
+        progress: {
+          stage: 'restarting',
+          downloaded_bytes: 0,
+          total_bytes: null,
+        },
+      })
+    } catch (error) {
+      write(pendingVersionKey, null)
+      update({ installing: false, confirmation: null, progress: null })
+      notice({ kind: 'error', error })
+    }
+  }
 
   return {
     getSnapshot: () => state,
@@ -171,7 +225,7 @@ export function createClientUpdateStore(dependencies: Dependencies) {
     },
     openDialog,
     closeDialog: () => {
-      if (!state.installing && !state.confirmTasks)
+      if (!state.preparingInstall && !state.installing && !state.confirmation)
         update({ dialogOpen: false })
     },
     skip: () => {
@@ -208,44 +262,36 @@ export function createClientUpdateStore(dependencies: Dependencies) {
         update({ downloading: false })
       }
     },
-    install: async (cancelActiveTasks = false) => {
+    prepareInstall: async (readSettings: ReadSettingsState) => {
       const version = state.readyVersion
-      if (!version || busy()) return
-      update({
-        installing: true,
-        progress: {
-          stage: 'stopping_service',
-          downloaded_bytes: 0,
-          total_bytes: null,
-        },
-      })
-      write(pendingVersionKey, version)
+      if (!version || busy() || state.confirmation || readSettings().saving)
+        return
+      update({ preparingInstall: true })
+      let service: ServiceStopSnapshot | null
       try {
-        await dependencies.installUpdate(
-          { version, cancel_active_tasks: cancelActiveTasks },
-          (progress) => update({ progress }),
-        )
-        update({
-          confirmTasks: false,
-          progress: {
-            stage: 'restarting',
-            downloaded_bytes: 0,
-            total_bytes: null,
-          },
-        })
+        service = await dependencies.updateStopSnapshot()
       } catch (error) {
-        write(pendingVersionKey, null)
-        const activeTasks =
-          typeof error === 'object' &&
-          error !== null &&
-          'code' in error &&
-          error.code === 'active_tasks_running'
-        update({ installing: false, confirmTasks: activeTasks, progress: null })
-        if (!activeTasks) notice({ kind: 'error', error })
+        notice({ kind: 'error', error })
+        return
+      } finally {
+        update({ preparingInstall: false })
       }
+      const { dirty, saving } = readSettings()
+      if (saving) return
+      if (dirty || service?.active_tasks.length) {
+        update({ confirmation: { service } })
+        return
+      }
+      await install(version, service, readSettings)
+    },
+    confirmInstall: async (readSettings: ReadSettingsState) => {
+      const { readyVersion, confirmation } = state
+      if (!readyVersion || !confirmation || busy() || readSettings().saving)
+        return
+      await install(readyVersion, confirmation.service, readSettings)
     },
     dismissConfirmation: () => {
-      if (!state.installing) update({ confirmTasks: false })
+      if (!state.installing) update({ confirmation: null })
     },
     completeUpdate: (version: string) => {
       const target = read(pendingVersionKey)

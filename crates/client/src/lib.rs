@@ -144,6 +144,7 @@ pub async fn wait_for_service_start(
 }
 
 const PREVIOUS_SERVICE_COMPAT_VERSION: u32 = 4;
+const ACTIVE_TASKS_ROUTE: &str = "/tasks?active=true";
 
 pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStart>, ApiError> {
     let found = match ServiceClient::read_local_discovery(data_dir).await {
@@ -163,7 +164,7 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
         Err(error) if error.code == "service_unavailable" => return Ok(None),
         Err(error) => return Err(error),
     };
-    let status: ServiceStatus = client
+    let mut status: ServiceStatus = client
         .send(
             client.authenticated_request(&found, reqwest::Method::GET, "/service"),
             None,
@@ -178,6 +179,9 @@ pub async fn inspect_service_start(data_dir: &Path) -> Result<Option<ServiceStar
     Ok(Some(if same_version(&status.health) {
         ServiceStart::Reused(status)
     } else {
+        let active = client.active_task_summaries(&found).await?;
+        status.recent_tasks.retain(|task| task.state.is_terminal());
+        status.recent_tasks.splice(..0, active);
         ServiceStart::VersionMismatch(status)
     }))
 }
@@ -251,27 +255,59 @@ async fn stop_discovered_service(
     wait_for_service_stop(&client.data_dir, &request.instance_id).await
 }
 
-pub async fn stop_desktop_service_for_update(
+async fn desktop_update_service(
     data_dir: &Path,
-    cancel_active: bool,
-) -> Result<(), ApiError> {
-    let (client, health) = match ServiceClient::discover_with_health(data_dir).await {
-        Ok(pair) => pair,
+) -> Result<Option<(ServiceClient, Discovery)>, ApiError> {
+    let discovery = match ServiceClient::read_discovery(data_dir).await {
+        Ok(discovery) => discovery,
         Err(error)
             if matches!(
                 error.code.as_str(),
                 "service_unavailable" | "incompatible_service"
             ) =>
         {
-            return Ok(());
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
-    if health.origin != ServiceOrigin::Desktop || !same_version(&health) {
-        return Ok(());
+    let client = ServiceClient::new(data_dir, discovery.clone())?;
+    let health = match client.verify_discovery(&discovery).await {
+        Ok(health) => health,
+        Err(error) if error.code == "service_unavailable" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(
+        (health.origin == ServiceOrigin::Desktop && same_version(&health))
+            .then_some((client, discovery)),
+    )
+}
+
+pub async fn desktop_update_stop_snapshot(
+    data_dir: &Path,
+) -> Result<Option<ServiceStopSnapshot>, ApiError> {
+    let Some((client, discovery)) = desktop_update_service(data_dir).await? else {
+        return Ok(None);
+    };
+    let active_tasks = client.active_task_summaries(&discovery).await?;
+    Ok(Some(ServiceStopSnapshot {
+        instance_id: discovery.instance_id,
+        active_tasks,
+    }))
+}
+
+pub async fn stop_desktop_service_for_update(
+    data_dir: &Path,
+    request: Option<&StopServiceRequest>,
+) -> Result<(), ApiError> {
+    match (desktop_update_service(data_dir).await?, request) {
+        (None, None) => Ok(()),
+        (Some((client, discovery)), Some(request))
+            if discovery.instance_id == request.instance_id =>
+        {
+            stop_discovered_service(&client, &discovery, request).await
+        }
+        _ => Err(instance_changed()),
     }
-    let instance_id = client.stop_verified(health, cancel_active).await?;
-    wait_for_service_stop(data_dir, &instance_id).await
 }
 
 pub async fn stop_running_service(data_dir: &Path, cancel_active: bool) -> Result<(), ApiError> {
@@ -700,7 +736,19 @@ impl ServiceClient {
             .await
     }
     pub async fn active_tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
-        self.get("/tasks?active=true").await
+        self.get(ACTIVE_TASKS_ROUTE).await
+    }
+    async fn active_task_summaries(
+        &self,
+        discovery: &Discovery,
+    ) -> Result<Vec<TaskActivitySummary>, ApiError> {
+        let tasks: Vec<TaskRecord> = self
+            .send(
+                self.authenticated_request(discovery, reqwest::Method::GET, ACTIVE_TASKS_ROUTE),
+                None,
+            )
+            .await?;
+        Ok(tasks.into_iter().map(TaskActivitySummary::from).collect())
     }
     pub async fn check_mcp(
         &self,

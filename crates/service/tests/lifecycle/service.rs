@@ -469,14 +469,23 @@ async fn desktop_exit_finishes_accepted_tasks_before_stopping() {
     let session = pivor_client::desktop_session(&data).unwrap();
     let server = tokio::spawn(pivor_service::serve_desktop(data.clone()));
     let client = connect(&data).await;
+    let snapshot = pivor_client::desktop_update_stop_snapshot(&data)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.active_tasks.is_empty());
+    let stop = StopServiceRequest {
+        instance_id: snapshot.instance_id,
+        active_task_ids: Vec::new(),
+    };
     let task = client.start(&request).await.unwrap();
     wait_until_running(&client, &task.id).await;
     assert_eq!(
-        pivor_client::stop_desktop_service_for_update(&data, false)
+        pivor_client::stop_desktop_service_for_update(&data, Some(&stop))
             .await
             .unwrap_err()
             .code,
-        "active_tasks_running"
+        "service_tasks_changed"
     );
     drop(session);
     assert_eq!(

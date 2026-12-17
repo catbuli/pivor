@@ -135,6 +135,7 @@ async fn summary_activity_is_scoped_but_shutdown_checks_every_active_task() {
         .unwrap();
     let mut summary = manager.wait(&started.id, 5, None).await.unwrap();
     fixture.wait_until_idle().await;
+    let reviewed = manager.active_tasks().await;
     summary.id = uuid::Uuid::new_v4().to_string();
     summary.kind = TaskKind::ContextSummary;
     summary.state = TaskState::Queued;
@@ -157,7 +158,8 @@ async fn summary_activity_is_scoped_but_shutdown_checks_every_active_task() {
         .insert(id.clone(), active.clone());
 
     assert_eq!(manager.active_count().await, 1);
-    assert_eq!(manager.active_tasks().await[0].id, id);
+    let current = manager.active_tasks().await;
+    assert_eq!(current[0].id, id);
     assert_eq!(
         manager.tasks(TaskKind::Standard).await.unwrap()[0].id,
         started.id
@@ -196,10 +198,17 @@ async fn summary_activity_is_scoped_but_shutdown_checks_every_active_task() {
         "unsupported_task_kind"
     );
     assert_eq!(
-        manager.prepare_shutdown(Vec::new()).await.unwrap_err().code,
+        manager
+            .prepare_shutdown(reviewed.into_iter().map(|task| task.id).collect())
+            .await
+            .unwrap_err()
+            .code,
         "service_tasks_changed"
     );
-    manager.prepare_shutdown(vec![id.clone()]).await.unwrap();
+    manager
+        .prepare_shutdown(current.into_iter().map(|task| task.id).collect())
+        .await
+        .unwrap();
     manager.0.active.lock().await.remove(&id);
     manager.shutdown().await;
 }

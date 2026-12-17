@@ -30,6 +30,7 @@ import type {
   ExecutableCandidates,
   ServiceStart,
   ServiceStatus,
+  ServiceStopSnapshot,
   StopServiceRequest,
   HistoryUsage,
   HistoryCleanupPreview,
@@ -118,14 +119,19 @@ export const api = {
     isTauri()
       ? invoke<string>('local_changelog')
       : (await import('../../../CHANGELOG.md?raw')).default,
-  downloadUpdate: (
+  downloadUpdate: async (
     request: DownloadUpdateRequest,
     onProgress: (progress: UpdateInstallProgress) => void,
-  ) => runUpdateCommand('download_update', request, onProgress),
+  ) => {
+    await runUpdateCommand('download_update', request, onProgress)
+  },
+  updateStopSnapshot: () =>
+    invoke<ServiceStopSnapshot | null>('get_update_stop_snapshot'),
   installUpdate: (
     request: InstallUpdateRequest,
     onProgress: (progress: UpdateInstallProgress) => void,
-  ) => runUpdateCommand('install_update', request, onProgress),
+    beforeInvoke?: () => boolean,
+  ) => runUpdateCommand('install_update', request, onProgress, beforeInvoke),
   openExternalUrl: async (url: string) => {
     if (isTauri()) return invoke<void>('open_external_url', { url })
     const href = externalHttpsUrl(url)
@@ -367,6 +373,7 @@ async function runUpdateCommand(
   command: 'download_update' | 'install_update',
   request: DownloadUpdateRequest | InstallUpdateRequest,
   onProgress: (progress: UpdateInstallProgress) => void,
+  beforeInvoke?: () => boolean,
 ) {
   if (!isTauri()) throw new Error(translate('updates.installNativeOnly'))
   const dispose = await listen<UpdateInstallProgress>(
@@ -374,7 +381,9 @@ async function runUpdateCommand(
     ({ payload }) => onProgress(payload),
   )
   try {
+    if (beforeInvoke?.() === false) return false
     await invoke<void>(command, { request })
+    return true
   } finally {
     dispose()
   }

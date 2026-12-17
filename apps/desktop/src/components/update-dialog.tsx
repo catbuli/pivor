@@ -10,6 +10,7 @@ import {
 import { api, errorMessage } from '@/api'
 import { useI18n, type Locale } from '@/i18n'
 import { ChangelogDialog } from '@/components/changelog-dialog'
+import { AffectedTasks } from '@/components/service-startup'
 import { ReleaseNotes } from '@/components/shared/release-notes'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { ContentDialog } from '@/components/shared/content-dialog'
@@ -19,17 +20,22 @@ import {
   acceptManualDownload,
   closeUpdateDialog,
   completeClientUpdate,
+  confirmClientUpdateInstall,
   dismissUpdateConfirmation,
   downloadClientUpdate,
-  installClientUpdate,
+  prepareClientUpdateInstall,
   skipClientUpdate,
   takeUpdateNotices,
   useClientUpdates,
 } from '@/lib/client-updates'
 
 export function UpdateDialog({
+  dirty,
+  saving,
   onChangelogCloseAutoFocus,
 }: {
+  dirty: boolean
+  saving: boolean
   onChangelogCloseAutoFocus: () => void
 }) {
   const { locale, t } = useI18n()
@@ -39,21 +45,32 @@ export function UpdateDialog({
     dialogOpen,
     checking,
     downloading,
+    preparingInstall,
     installing,
     readyVersion,
     progress,
-    confirmTasks,
+    confirmation,
     notices,
   } = useClientUpdates()
   const [changelogOpen, setChangelogOpen] = useState(false)
   const restartButton = useRef<HTMLButtonElement>(null)
   const laterButton = useRef<HTMLButtonElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
-  const busy = downloading || installing
+  const settings = useRef({ dirty, saving })
+  settings.current = { dirty, saving }
+  const readSettings = () => settings.current
+  const warnUnsaved = dirty && !saving
+  const activeTasks = confirmation?.service?.active_tasks ?? []
+  const hasActiveTasks = activeTasks.length > 0
+  const busy = downloading || preparingInstall || installing
   const ready = !!readyVersion
   const canDownload = api.native && result?.updater_available
   const manualUrl = result?.download_url ?? result?.release_url
-  const phase = progress ? t(`updates.stage.${progress.stage}`) : ''
+  const phase = preparingInstall
+    ? t('service.checkingTasks')
+    : progress
+      ? t(`updates.stage.${progress.stage}`)
+      : ''
   const total = progress?.total_bytes
   const downloaded = progress?.downloaded_bytes ?? 0
   const percent =
@@ -127,7 +144,7 @@ export function UpdateDialog({
       >
         <ContentDialog
           title={ready ? t('updates.ready') : t('updates.available')}
-          closeDisabled={installing}
+          closeDisabled={preparingInstall || installing}
           description={
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
               <span className="select-text">v{result?.current_version}</span>
@@ -148,7 +165,8 @@ export function UpdateDialog({
             </div>
           }
           onEscapeKeyDown={(event) => {
-            if (installing || confirmTasks) event.preventDefault()
+            if (preparingInstall || installing || confirmation)
+              event.preventDefault()
           }}
           onInteractOutside={(event) => event.preventDefault()}
           onOpenAutoFocus={(event) => {
@@ -217,6 +235,10 @@ export function UpdateDialog({
                     </div>
                   )}
                 </div>
+              ) : ready && saving ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {t('updates.settingsSaving')}
+                </p>
               ) : ready ? (
                 <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                   <CircleCheck className="size-3.5 shrink-0 text-success" />
@@ -249,6 +271,7 @@ export function UpdateDialog({
                   type="button"
                   preset="outline"
                   size="sm"
+                  disabled={preparingInstall}
                   onClick={closeUpdateDialog}
                 >
                   {t(
@@ -265,7 +288,8 @@ export function UpdateDialog({
                   ref={restartButton}
                   type="button"
                   size="sm"
-                  onClick={() => void installClientUpdate()}
+                  disabled={preparingInstall || saving}
+                  onClick={() => void prepareClientUpdateInstall(readSettings)}
                 >
                   <RotateCw />
                   {t('updates.restartNow')}
@@ -295,17 +319,49 @@ export function UpdateDialog({
         </ContentDialog>
       </Dialog.Root>
       <ConfirmDialog
-        open={confirmTasks}
-        title={t('updates.activeTasksTitle')}
-        description={t('updates.activeTasksDescription')}
-        confirmLabel={t('updates.stopAndInstall')}
-        cancelLabel={t('common.cancel')}
+        open={!!confirmation}
+        title={t(
+          hasActiveTasks
+            ? 'updates.activeTasksTitle'
+            : 'updates.confirmRestart',
+        )}
+        description={
+          <>
+            {hasActiveTasks &&
+              t('updates.activeTasksDescription', {
+                count: activeTasks.length,
+              })}
+            {warnUnsaved && (
+              <span className="block text-warning">
+                {t('updates.unsavedSettings')}
+              </span>
+            )}
+          </>
+        }
+        confirmLabel={t(
+          hasActiveTasks ? 'updates.stopAndInstall' : 'updates.restartNow',
+        )}
+        cancelLabel={t(warnUnsaved ? 'updates.backToSave' : 'common.cancel')}
+        disabled={saving}
         busy={installing}
         busyLabel={phase}
-        onClose={dismissUpdateConfirmation}
-        onConfirm={() => void installClientUpdate(true)}
-        onCloseAutoFocus={() => restartButton.current?.focus()}
-      />
+        onClose={() => {
+          dismissUpdateConfirmation()
+          if (warnUnsaved) closeUpdateDialog()
+        }}
+        onConfirm={() => void confirmClientUpdateInstall(readSettings)}
+        onCloseAutoFocus={() => {
+          if (dialogOpen)
+            (saving ? laterButton : restartButton).current?.focus()
+        }}
+      >
+        {saving && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t('updates.settingsSaving')}
+          </p>
+        )}
+        <AffectedTasks active={activeTasks} />
+      </ConfirmDialog>
       <ChangelogDialog
         open={changelogOpen}
         onOpenChange={setChangelogOpen}

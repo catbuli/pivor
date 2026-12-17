@@ -1571,6 +1571,13 @@ async fn session_directory_counts_filtered_sessions_and_supports_page_numbers() 
     use pivor_core::{AgentId, ListSessionsRequest};
 
     let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().join("other-workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let workspace = workspace
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let store = Store::open(&directory.path().join("tasks.sqlite3"))
         .await
         .unwrap();
@@ -1580,7 +1587,7 @@ async fn session_directory_counts_filtered_sessions_and_supports_page_numbers() 
         if id == "a" || id == "c" {
             task.cli_id = CliId::Zcode;
             task.agent_id = Some(agent.clone());
-            task.cwd = "/other-workspace".into();
+            task.cwd = workspace.clone();
             task.prompt = "Audit pagination".into();
         }
         store.insert(task, None, "{}".into()).await.unwrap();
@@ -1631,7 +1638,7 @@ async fn session_directory_counts_filtered_sessions_and_supports_page_numbers() 
                 ListSessionsRequest {
                     cli_id: Some(CliId::Zcode),
                     agent_id: Some(agent.clone()),
-                    cwd: Some("/other-workspace".into()),
+                    cwd: Some(workspace.clone()),
                     query: Some(" AUDIT ".into()),
                     limit: Some(1),
                     page: Some(page),

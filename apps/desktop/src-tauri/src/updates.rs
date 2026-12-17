@@ -1,6 +1,6 @@
 use pivor_core::{
-    ApiError, DownloadUpdateRequest, InstallUpdateRequest, UpdateInstallProgress,
-    UpdateInstallStage,
+    ApiError, DownloadUpdateRequest, InstallUpdateRequest, ServiceStopSnapshot,
+    UpdateInstallProgress, UpdateInstallStage,
 };
 use std::{
     sync::{
@@ -151,6 +151,11 @@ pub async fn download_update(
 }
 
 #[tauri::command]
+pub async fn get_update_stop_snapshot() -> Result<Option<ServiceStopSnapshot>, ApiError> {
+    pivor_client::desktop_update_stop_snapshot(&pivor_client::default_data_dir()).await
+}
+
+#[tauri::command]
 pub async fn install_update(
     app: tauri::AppHandle,
     request: InstallUpdateRequest,
@@ -175,7 +180,7 @@ pub async fn install_update(
     let update = update.clone();
     let bytes = Arc::clone(bytes);
     progress(&app, UpdateInstallStage::StoppingService, 0, None);
-    let _operation = crate::runtime::service::stop_for_update(request.cancel_active_tasks).await?;
+    let _operation = crate::runtime::service::stop_for_update(request.service.as_ref()).await?;
     progress(&app, UpdateInstallStage::Installing, 0, None);
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await

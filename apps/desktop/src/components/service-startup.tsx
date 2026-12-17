@@ -122,7 +122,7 @@ export function AffectedTasks({
 }: {
   active: Pick<
     TaskActivitySummary,
-    'id' | 'cli_id' | 'state' | 'prompt_preview'
+    'id' | 'kind' | 'cli_id' | 'state' | 'prompt_preview'
   >[]
 }) {
   const { t } = useI18n()
@@ -133,7 +133,10 @@ export function AffectedTasks({
           {active.map((task) => (
             <li key={task.id} className="space-y-1 px-3 py-2">
               <p className="font-medium">
-                {cliNames[task.cli_id]} · {taskStateName(task.state)}
+                {task.kind === 'context_summary'
+                  ? t('contextSummary.node', { cli: cliNames[task.cli_id] })
+                  : cliNames[task.cli_id]}{' '}
+                · {taskStateName(task.state)}
               </p>
               <p className="wrap-anywhere select-text">{task.prompt_preview}</p>
               <code className="block wrap-anywhere font-mono text-muted-foreground">

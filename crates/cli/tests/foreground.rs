@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
 use pivor_client::{
-    ServiceClient, desktop_session, start_desktop_service, stop_desktop_service_for_update,
-    wait_for_service_stop,
+    ServiceClient, desktop_session, desktop_update_stop_snapshot, start_desktop_service,
+    stop_desktop_service_for_update, wait_for_service_stop,
 };
 use pivor_core::{ServiceOrigin, ServiceStart, StopServiceRequest};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -120,7 +120,8 @@ async fn desktop_reuses_foreground_service_without_owning_it() {
         panic!("expected the CLI service to be reused")
     };
     assert_eq!(desktop.health.instance_id, health.instance_id);
-    stop_desktop_service_for_update(data, true).await.unwrap();
+    assert!(desktop_update_stop_snapshot(data).await.unwrap().is_none());
+    stop_desktop_service_for_update(data, None).await.unwrap();
     drop(session);
     sleep(Duration::from_millis(700)).await;
     assert_eq!(
@@ -176,7 +177,16 @@ async fn desktop_service_lasts_until_last_desktop_exits_and_never_restarts_on_po
         client.health().await.unwrap().instance_id,
         health.instance_id
     );
-    stop_desktop_service_for_update(data, false).await.unwrap();
+    let snapshot = desktop_update_stop_snapshot(data).await.unwrap().unwrap();
+    assert_eq!(snapshot.instance_id, health.instance_id);
+    assert!(snapshot.active_tasks.is_empty());
+    let request = StopServiceRequest {
+        instance_id: snapshot.instance_id,
+        active_task_ids: Vec::new(),
+    };
+    stop_desktop_service_for_update(data, Some(&request))
+        .await
+        .unwrap();
     assert_eq!(
         client.health().await.unwrap_err().code,
         "service_unavailable"
