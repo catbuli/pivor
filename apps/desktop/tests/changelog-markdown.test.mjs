@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { tsImport } from 'tsx/esm/api'
+import { formatLocalChangelog } from '../src/lib/changelog.ts'
 import { externalHttpsUrl } from '../src/lib/external-url.ts'
 
 const { ChangelogLink, ChangelogMarkdown } = await tsImport(
@@ -130,4 +131,29 @@ test('external links share the application HTTPS and credential policy', () => {
     externalHttpsUrl('https://example.com/notes?tag=v1#new'),
     'https://example.com/notes?tag=v1#new',
   )
+})
+
+test('formatLocalChangelog strips preamble and empty unreleased section while preserving links', () => {
+  const sample = [
+    '# Changelog',
+    '',
+    'Release notes for Pivor.',
+    '',
+    '## [Unreleased]',
+    '',
+    '## [0.2.0] - 2026-12-17',
+    '',
+    '- Added feature',
+    '',
+    '[0.2.0]: https://github.com/catbuli/pivor/releases/tag/v0.2.0',
+  ].join('\n')
+  const formatted = formatLocalChangelog(sample)
+  assert.equal(
+    formatted,
+    '## [0.2.0] - 2026-12-17\n\n- Added feature\n\n[0.2.0]: https://github.com/catbuli/pivor/releases/tag/v0.2.0',
+  )
+  assert.match(render(formatted), /href="https:\/\/github\.com\/catbuli\/pivor\/releases\/tag\/v0\.2\.0"/)
+  const withUnreleased = '# Changelog\n\n## [Unreleased]\n\n- Draft\n\n## [0.1.0]\n\n- Init'
+  assert.equal(formatLocalChangelog(withUnreleased), '## [Unreleased]\n\n- Draft\n\n## [0.1.0]\n\n- Init')
+  assert.equal(formatLocalChangelog('Plain notes'), 'Plain notes')
 })

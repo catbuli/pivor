@@ -3175,7 +3175,7 @@ dependencies = [
 
 [[package]]
 name = "pivor-cli"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -3191,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "pivor-client"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 dependencies = [
  "axum",
  "chrono",
@@ -3214,7 +3214,7 @@ dependencies = [
 
 [[package]]
 name = "pivor-core"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3225,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "pivor-desktop"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 dependencies = [
  "block2",
  "objc2",
@@ -3245,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "pivor-service"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 dependencies = [
  "axum",
  "chrono",

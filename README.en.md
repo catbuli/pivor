@@ -1,88 +1,95 @@
-# Pivor
+<div align="center">
 
-[简体中文](README.md) | English
+<img src="apps/desktop/src-tauri/icons/128x128@2x.png" width="88" height="88" alt="Pivor" />
 
-[![Release](https://img.shields.io/github/v/release/catbuli/pivor?display_name=tag)](https://github.com/catbuli/pivor/releases)
-[![CI](https://github.com/catbuli/pivor/actions/workflows/check.yml/badge.svg)](https://github.com/catbuli/pivor/actions/workflows/check.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/macOS-13%2B%20Apple%20Silicon-black)](https://github.com/catbuli/pivor/releases)
+<h1>Pivor</h1>
 
-**Dispatch tasks across local coding Agent CLIs through a single local MCP server — without leaving your primary client.**
+<p><strong>Local MCP server for orchestrating coding agent CLIs</strong></p>
 
-Pivor is not another AI chat window. It is a local-first dispatcher for coding Agent CLIs. Keep chatting in the MCP client you already prefer, and delegate code reviews, isolated implementation work, debugging, or long-running tasks to your locally installed **Codex CLI**, **Antigravity CLI**, **Claude Code**, **ZCode CLI**, **DeepSeek Harness**, and **Hermes Agent**, complete with native multi-turn session resume and Git worktree isolation.
+<p>
+  <a href="https://github.com/catbuli/pivor/releases"><img src="https://img.shields.io/github/v/release/catbuli/pivor?display_name=tag&style=flat-square&color=10b981&label=Release" alt="Release" /></a>
+  <a href="https://github.com/catbuli/pivor/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/catbuli/pivor/check.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-1d2025?style=flat-square" alt="License: Apache 2.0" /></a>
+  <a href="https://github.com/catbuli/pivor/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20Apple%20Silicon-1d2025?style=flat-square&logo=apple&logoColor=white" alt="Platform" /></a>
+</p>
+
+<p>
+  <a href="README.md">简体中文</a> · <strong>English</strong>
+</p>
+
+<p>
+  <a href="#features">Features</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#supported-agent-clis">Supported CLIs</a> ·
+  <a href="#mcp-tools--cli">MCP Tools</a> ·
+  <a href="#build-from-source">Build from Source</a>
+</p>
+
+</div>
+
+---
+
+Keep working in your usual MCP client and delegate code reviews, isolated changes, debugging, or long-running tasks to **Codex**, **Antigravity**, **Claude Code**, **ZCode**, **DeepSeek Harness**, and **Hermes** installed on your machine.
+
+Pivor runs in the background to handle concurrent scheduling, native session resume, cross-Agent handoffs, Git worktree isolation, and one-time approvals, paired with a lightweight desktop app for configuration, monitoring, and live topology viewing.
+
+| Scenario | How Pivor Handles It |
+| --- | --- |
+| Switching windows and copying diffs across Agents | Dispatch, resume, and hand off from one primary client via 12 MCP tools |
+| Parallel edits overwriting each other | Built-in same-directory write protection plus dedicated Git worktrees and `pivor/*` branches |
+| Closing a window or disconnecting kills long tasks | Detached Rust background service with inactivity warnings, auto-stop, and process tree cleanup |
+| Worrying about key custody or cloud uploads | Loopback-only, zero telemetry; never stores API keys or credentials (each CLI manages its own) |
 
 ---
 
 ## Features
 
-- **Unified MCP Entry Point** supports stdio and Streamable HTTP, compact responses, and structured `output_schema` validation. It provides 12 tools and 3 collaboration prompt templates.
-- **Named Agent Presets** save model, reasoning effort, permission, worktree preferences, and role instructions for an installed CLI. Delegate by name or role from your primary client to apply the preset.
-- **Cross-Agent Handoff** sends a completed turn to a named Agent or CLI for independent review or further work in the same workspace or worktree. It starts read-only and can share the source turn, source session, or authorized upstream history, with optional execution steps and Git change statistics.
-- **Detached Rust Background Service**: Closing the desktop window or disconnecting a client does not interrupt running tasks. Includes concurrent scheduling, same-directory write protection, inactivity warnings and automatic stops, paginated output reading, and orphaned process cleanup.
-- **Native Session Resume & Cross-Chat Search** continues conversations using each CLI's native session ID. Search past sessions by directory, CLI, named Agent, or keyword even after switching chats.
-- **Git Worktree Isolation & Human Approval**: Automatically or manually isolate write tasks in a dedicated Git worktree and `pivor/*` branch with desktop diff inspection and cleanup. Optional per-CLI approval lets you review edit operations in your conversation or the desktop app.
+- **Unified MCP Entry Point**: Supports both `stdio` and Streamable HTTP, compact responses, and structured `output_schema` validation, exposing 12 tools and 3 collaboration prompt templates.
+- **Named Agent Presets**: Save preferred models, reasoning effort, permissions, worktree settings, and role instructions for any installed CLI, then delegate directly by name or role.
+- **Cross-Agent Handoff & Context Summary**: Hand off a completed turn to another Agent or CLI for independent review or follow-up. Handoffs default to read-only, selectively sharing the turn, session, or authorized upstream chain, with an optional built-in **Context summary** step to compress history.
+- **Detached Rust Background Service**: Closing the desktop window or disconnecting a client never interrupts running tasks. Includes concurrent scheduling, same-directory write protection, inactivity warnings and automatic stops, paginated output reading, and process tree cleanup.
+- **Native Session Resume & Cross-Chat Search**: Continue conversations using each CLI's native session ID. Search past sessions by directory, CLI, named Agent, or keyword even after switching chats.
+- **Git Worktree Isolation & Human Approval**: Automatically or manually isolate write tasks in a dedicated Git worktree and `pivor/*` branch with desktop diff inspection and cleanup. Optional per-CLI approval lets you approve or deny edit operations one at a time in your conversation or the desktop app.
+- **Live Topology View & Native Desktop App**: Built with Tauri 2 + React in a macOS System Settings-inspired layout, featuring a live Agent collaboration topology view, English / Simplified Chinese UI, light and dark themes, system tray status, native notifications, and update checks.
 - **One-Click Client Setup**: Scans, backs up, and writes MCP configs and delegation skills (`SKILL.md`) for supported clients, with built-in protocol self-checks and connection diagnostics.
-- **Lightweight Desktop App**: Built with Tauri 2 + React in a macOS System Settings-inspired layout, with English / Simplified Chinese UI, light/dark themes, system tray status, notifications, and update checks.
-- **Local-First & Zero Telemetry**: Listens only on loopback with separate random bearer tokens. Never uploads your code or configuration and never stores model provider API keys; each CLI manages its own credentials.
-
----
-
-## Supported Agent CLIs
-
-Pivor receives tasks through MCP and starts a local CLI to execute them.
-
-✅ Integrated · 🚧 Upstream capability or entry point available, not integrated in Pivor · ❌ Unsupported by the current invocation · ❔ Support unconfirmed
-
-| Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
-| Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
-| CLI runtime verification | Verified | Verified | Pending | Partial | Verified | Partial |
-| Native account authentication | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
-| Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Browse models in Pivor | ✅ | ✅ | ✅ | ✅ Fixed plan catalog | ✅ | ❌ |
-| Per-task model override | ✅ | ✅ | ✅ | ✅ New sessions | ✅ | ✅ |
-| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅ New sessions | ✅ | ✅ |
-| Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Output schema constraints | ✅ | ✅ Standard mode only | ✅ | ❔ | ❔ | ❔ |
-| Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Human approval | ✅ | ✅ | 🚧 | 🚧 | ✅ | 🚧 |
-| Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
-| Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
-| Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
-
-DeepSeek Harness keeps providers, credentials, and model definitions in its Web profile as the single source of truth. Pivor only generates a temporary patch for each run and never rewrites Harness's persistent patches or account settings. Under **Model and reasoning effort**, models from all providers are listed as `provider/model`; leave them blank to follow the Web default. Both new sessions and native resumes accept model and reasoning effort overrides. Switching provider or model does not carry over the Web default effort of the previous route, and the reasoning efforts of a route are fetched on demand when it is selected.
-
-DeepSeek Harness picks its execution channel from the human approval switch. When approval is off (the default), it runs unattended on the `headless` channel, using read-only or `workspace-write` with `--approval-policy never` according to the task permission. When approval is on, it switches to the standard ACP channel with a fixed `read-only + ask` baseline sandbox: read-only tasks reject every escalation request, and edit-capable tasks ask you to approve or reject each `write`, `edit`, or `bash` escalation in your conversation or the desktop app. Each grant applies once, with no full-access or automatic approval. The two channels keep separate native session stores, and cross-channel resume is not supported yet: after toggling approval, restore the original switch to resume an existing session, or start a new session or use `task_handoff`. Context summary tasks always use the read-only `headless` channel, and `output_schema` is unsupported on both channels.
-
-### MCP Client Setup
-
-Connect Pivor from any of these clients to dispatch tasks to any available CLI above.
-
-| Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| One-click MCP setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Delegation skill setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| macOS desktop version | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.1.2` | — | — |
+- **Local-First & Zero Telemetry**: Listens only on loopback with separate random bearer tokens. Never uploads your code or configuration and never stores model provider API keys or account tokens.
 
 ---
 
 ## Architecture
 
-```text
-Your Primary MCP Client (Antigravity / Codex / etc.)
-    │
-    ├─ stdio ──▶ pivor mcp ──┐
-    │                        ▼
-    └─ HTTP /mcp ──────▶ pivor serve (Detached Rust Service + SQLite)
-                             ├─ Task Queue / Directory Write Lock / Git Worktree
-                             └─ CLI Adapters ──▶ Codex / Antigravity / Claude Code / ZCode / DeepSeek / Hermes
-                             ▲
-                             │ Local Management API + SSE
-                       Tauri 2 Desktop App (Settings, Monitoring & Approvals)
+```mermaid
+flowchart LR
+    subgraph Entry["Entry Points"]
+        Client["Primary MCP Client<br/>Antigravity · Codex · Claude, etc."]
+        Bridge["pivor mcp<br/>stdio bridge"]
+        Desktop["Tauri 2 Desktop App<br/>Settings · Topology · Approvals"]
+    end
+
+    subgraph Service["pivor serve (Detached Rust Service)"]
+        API["MCP / Management API"]
+        Core["Scheduler · Write Lock<br/>Git Worktree · Approvals"]
+        DB[("SQLite<br/>Settings · Tasks · Sessions")]
+        Adapters["CLI Adapters"]
+    end
+
+    subgraph CLIs["Local Agent CLIs"]
+        Codex["Codex (codex)"]
+        Agy["Antigravity (agy)"]
+        Claude["Claude Code (claude)"]
+        ZCode["ZCode (zcode)"]
+        DSH["DeepSeek Harness (dsh)"]
+        Hermes["Hermes (hermes)"]
+    end
+
+    Client -- "stdio" --> Bridge --> API
+    Client -- "HTTP /mcp" --> API
+    Desktop <-- "HTTP + SSE" --> API
+    API --> Core
+    Core <--> DB
+    Core --> Adapters
+    Adapters --> Codex & Agy & Claude & ZCode & DSH & Hermes
 ```
 
 ---
@@ -93,9 +100,10 @@ Your Primary MCP Client (Antigravity / Codex / etc.)
 
 Download a release from [GitHub Releases](https://github.com/catbuli/pivor/releases) (prebuilt binaries currently target **macOS 13.0+ Apple Silicon**):
 
-- **Desktop App (includes bundled CLI)**: Download `Pivor_<version>_aarch64.dmg` and drag `Pivor.app` into Applications.
+- **Desktop App (includes bundled CLI)**: Download `Pivor_<version>_aarch64.dmg` and drag `Pivor.app` into **Applications**.
 - **Standalone CLI**: Download `pivor-aarch64-apple-darwin.tar.gz`, extract it, and place `pivor` on your `PATH`.
 
+> [!NOTE]
 > Verify downloads against `SHA256SUMS.txt` from the same release. Default builds use ad-hoc signing; if macOS blocks the first launch, go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 ### 2. Connect Your MCP Client
@@ -113,11 +121,11 @@ pivor connect --client codex      # Install for a specific client (codex / antig
 
 Reload MCP or start a new chat in the target client to activate the tools. For manual stdio setup, point `command` to the absolute path of `pivor` with `args` set to `["mcp"]`.
 
-Authenticate the standalone `zcode` CLI in your terminal. When using the CLI bundled with `ZCode.app`, open **Local CLIs → ZCode → ZCode bundled CLI authorization**. Pivor checks for and reuses saved authorization first. When authorization is needed, choose BigModel (China) or Z.AI (Global) and continue in your browser. The sign-out confirmation explains that signing out clears local Coding Plan authorization and keys shared by the ZCode desktop app and standalone CLI. If the bundled entry reports an authentication failure, you can open account settings from the task details.
-
 ### 3. Delegate Tasks from Your Primary Client
 
-CLIs with a read-only mode use it by default. To allow file edits, select the target CLI under **Local CLIs** in Pivor and enable **Allow edits**. Handoffs and every resumed turn in a handoff session still default to read-only. Get user authorization and explicitly pass `permission: allow_edits` for each write turn.
+CLIs with a read-only mode use it by default. To allow file edits, select the target CLI under **Local CLIs** in Pivor and enable **Allow edits**. Handoffs and every resumed turn in a handoff session still default to read-only; get user authorization and explicitly pass `permission: allow_edits` for each write turn.
+
+Try asking your primary client directly:
 
 - `Use Codex in read-only mode to review the current git diff and flag edge cases.`
 - `Ask the Design Agent to review this settings page and prioritize usability issues.`
@@ -127,11 +135,80 @@ CLIs with a read-only mode use it by default. To allow file edits, select the ta
 
 ---
 
-## Handoff context
+## Supported Agent CLIs
 
-`task_handoff` defaults to `history_scope: turn`. Use `session` or `chain` with at least one of `include_prompt`, `include_output`, and `include_steps`. Upstream history is limited by the permissions of every prior handoff. Use `include_diff_stats: true` with `include_changes: true` in the source workspace to collect relative paths and line counts when execution starts.
+Pivor receives tasks through MCP and starts a local CLI to execute them.
 
-**Agents → Built-in Agents → Context summary** is off by default. When enabled, eligible history selected for sharing is sent to your chosen executor for compression. A failed or cancelled summary automatically falls back to the original handoff context. Task History shows the summary status and the linked system task. While the target is waiting, select **Skip summary and proceed** to use the original context.
+> **Legend**: ✅ Integrated · 🚧 Upstream capability available, not yet integrated · ❌ Unsupported by current invocation · ❔ Unconfirmed
+
+| Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
+| Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.3` | `0.2.2-rc.5` | `v0.23.6` |
+| CLI runtime verification | Verified | Verified | Pending | Partial | Verified | Partial |
+| Native account authentication | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
+| Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Browse models in Pivor | ✅ | ✅ | ✅ | ✅¹ | ✅ | ❌ |
+| Per-task model override | ✅ | ✅ | ✅ | ✅² | ✅ | ✅ |
+| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅² | ✅ | ✅ |
+| Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Output schema constraints | ✅ | ✅³ | ✅ | ❌ | ❌ | ❔ |
+| Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Human approval | ✅ | ✅ | 🚧 | 🚧 | ✅ | 🚧 |
+| Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
+| Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
+| Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
+
+<sub>¹ Built-in fixed Coding Plan catalog only (GLM-5.4 / GLM-5.3 / GLM-5.3-Flash). · ² Applies to new sessions only; resumed sessions keep native settings. · ³ Standard mode only; unsupported in ACP approval mode.</sub>
+
+### MCP Client Setup
+
+Connect Pivor from any of these clients to dispatch tasks to any available CLI above.
+
+| Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| One-click MCP setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Delegation skill setup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| macOS desktop version | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.1.2` | — | — |
+
+<details>
+<summary><strong>Platform-Specific Notes (DeepSeek Harness / ZCode / Claude Code / Hermes)</strong></summary>
+
+#### DeepSeek Harness (`dsh`)
+- **Single source of truth**: Providers, credentials, and model definitions live in Harness's `web` profile. Pivor generates a temporary patch per run and never modifies Harness's persistent patches or account settings.
+- **Dynamic model catalog & overrides**: Models across all providers are discovered via an isolated `DSH_HOME` ACP session and listed as `provider/model` (cached in memory for 5 minutes, not persisted). Reasoning effort levels are fetched on demand when a route is selected. Both new sessions and native resumes support overrides; switching provider or model drops the previous route's Web default effort. Leave blank to follow the Web default.
+- **Dual execution channels & approval**:
+  - **Approval off (default)**: Runs on the `headless` channel using `read-only` or `workspace-write` with `--approval-policy never`.
+  - **Approval on**: Switches to the standard ACP channel with a fixed `read-only + ask` baseline sandbox, disables `tool-working-directory`, and requires absolute paths (`file_path` / `workdir`) for escalated operations. Read-only tasks deny all escalations; edit-capable tasks prompt for one-time approval in your conversation or the desktop app whenever `write`, `edit`, or `bash` (`pwsh` on Windows, unverified on live Windows hosts) requests `workspace-write` access. Full-access and automatic approval are never granted.
+  - **Session isolation & protection**: The two channels keep separate native session stores and do not support cross-channel resume (restore the original approval switch to resume, or start a new session / `task_handoff`). If an approved tool cannot be confirmed stopped after an unexpected disconnect or cancel timeout, the task settles as `Interrupted` (`deepseek_stop_unconfirmed`) and retains directory write protection until its record is cleared.
+  - **Other limits**: Context summary tasks always run on the read-only `headless` channel; `output_schema` is unsupported on both channels.
+
+#### ZCode (`zcode`)
+- **Authentication**: Authenticate the standalone `zcode` CLI in your terminal. When using the CLI bundled with `ZCode.app`, open **Local CLIs → ZCode → ZCode bundled CLI authorization** to reuse saved authorization or sign in via browser with BigModel (China) or Z.AI (Global). Signing out clears local Coding Plan authorization and keys shared by the ZCode desktop app and standalone CLI.
+- **Models & reasoning effort**: For new sessions, choose `GLM-5.4`, `GLM-5.3`, or `GLM-5.3-Flash` with `low`, `high`, or `max` under **Model and reasoning effort** (uses your signed-in personal Coding Plan; leave blank to follow CLI defaults). Resumed sessions keep their native model and effort.
+
+#### Claude Code (`claude`) & Hermes (`hermes`)
+- **Claude Code**: Both the CLI and desktop Code mode share MCP configuration in `~/.claude.json`.
+- **Hermes**: Disabled by default and runs with edits allowed when enabled. Because of its persistent gateway, if cancellation cannot be confirmed, verify in Hermes that the task has stopped before resuming.
+
+</details>
+
+---
+
+## Collaboration & Handoff
+
+### Named Agent Presets
+For a named Agent, pick an available `agent_id` from `agent_list`. Omit `model` and `reasoning_effort` unless requesting an override so the preset applies directly. `has_instructions` indicates whether role instructions are configured, and `unavailable_reason` explains when an Agent cannot run. When resuming, pass `task_id` alone; if the original Agent was disabled, deleted, or rebound, Pivor resumes with the original CLI's current settings and reports `agent_fallback_reason`.
+
+### Handoff Context & Context Summary
+- `task_handoff` defaults to `history_scope: turn`. When using `session` or `chain`, enable at least one of `include_prompt`, `include_output`, or `include_steps`. Upstream history respects the permissions granted at every prior handoff.
+- Combine `include_diff_stats: true` with `include_changes: true` in the source workspace to collect relative paths and line counts at dispatch time.
+- **Agents → Built-in Agents → Context summary** is off by default. When enabled, eligible shared history is compressed by your chosen executor before execution; failures or cancellations fall back automatically to the original context, and you can select **Skip summary and proceed** while waiting.
+
+---
 
 ## MCP Tools & CLI
 
@@ -140,21 +217,17 @@ CLIs with a read-only mode use it by default. To allow file edits, select the ta
 | Tool | Purpose |
 | --- | --- |
 | `cli_list` | List CLI configurations, availability, and capabilities |
-| `cli_models` | Query available models and reasoning efforts for a CLI |
-| `agent_list` | Read enabled named Agents, their presets, and availability. Returns `[]` when no Agents are configured |
-| `session_list` | Search sessions by working directory, CLI, optional `agent_id`, and prompt keywords (cursor-paginated) |
+| `cli_models` | Query available models and reasoning efforts (pass `model` on DeepSeek for on-demand lookup) |
+| `agent_list` | Read enabled named Agents, presets, and availability |
+| `session_list` | Search sessions by directory, CLI, optional `agent_id`, and keywords (cursor-paginated) |
 | `session_get` | Inspect session metadata, latest task ID, turn summaries, and Agent identity |
-| `task_start` | Start a task with either `agent_id` or `cli_id`, with optional permissions, model overrides, file references, a worktree, an output schema, and an idempotency key |
-| `task_resume` | Resume a native session using the latest finished `task_id`. Supports explicit model and reasoning effort overrides, file references, and output schemas where the CLI allows |
-| `task_handoff` | Use either `agent_id` or `cli_id` to start a separate session linked to the latest finished task. Defaults to read-only |
+| `task_start` | Start a task via `agent_id` or `cli_id` (supports permissions, overrides, files, worktree, output schema, and idempotency key) |
+| `task_resume` | Resume a native session with the latest finished `task_id`, overriding model, effort, files, or schema where supported |
+| `task_handoff` | Hand off the latest finished task to an `agent_id` or `cli_id` in a new session (defaults to read-only) |
 | `task_status` | Read task state, queue position, and incremental execution steps |
-| `task_wait` | Bounded wait for progress (supports MCP progress notifications, approval prompts, and background `wait_command`) |
-| `task_result` | Read paginated output, exit information, the original error, and the failure category when available |
+| `task_wait` | Bounded wait for progress (supports MCP progress notifications, approval forms, and background `wait_command`) |
+| `task_result` | Read paginated output, exit info, raw errors, and normalized failure categories |
 | `task_cancel` | Cancel a queued or running managed task |
-
-For a named Agent, use an available `agent_id` from `agent_list`. Omit `model` and `reasoning_effort` unless the user requests an override. The list indicates whether role instructions exist through `has_instructions`. If the requested Agent is unavailable, report its `unavailable_reason`. When the user names a CLI, select its `cli_id` with `cli_list`.
-
-Use `task_id` as the sole target identifier when resuming. If the original Agent was disabled, deleted, or rebound to another CLI, Pivor continues the native session with the original CLI's current settings. If the previous turn was read-only and the request omits permissions, the fallback keeps it read-only. `session_get` and all `task_*` responses, including compact responses, carry the actual `agent_id`, `agent_name`, and any applicable `agent_fallback_reason`.
 
 Pivor also exposes three native MCP prompt templates: `code-review`, `second-opinion`, and `bug-triage`.
 
@@ -181,27 +254,36 @@ pivor stop                                            # Stop the service when id
 - Node.js `24` and pnpm `10`
 - Platform-specific [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-### Local Development
+### Local Development & Testing
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run dev
+pnpm run dev                  # Start frontend and Tauri desktop app
+
+pnpm run service              # Run Rust service only (pair with pnpm run web for browser preview)
+pnpm run web
+
+pnpm build                    # Type-check and build frontend
+pnpm test:desktop             # Offline desktop state logic tests
+pnpm test:rust                # Full Rust workspace tests
+pnpm bindings                 # Regenerate TypeScript contract bindings
 ```
-
-For browser-only UI preview, run `pnpm run service` and `pnpm run web` in separate terminals.
-
-`pnpm test:desktop` checks desktop state logic with simulated timers and events. `pnpm build` type-checks and builds the frontend. Both commands can run offline.
-
-The desktop app keeps reusable controls in [ui/components](apps/desktop/src/ui/components), their slot styles and appearance presets in [ui/presenters](apps/desktop/src/ui/presenters), and shared app components in [components](apps/desktop/src/components).
-
-The local HTTP API for named Agents uses compatibility version `5`. Compatibility with version `4` is limited to reading service status and confirmed switching or shutdown. `GET /api/v1/clis` reports entry points and capabilities. POST requests to `/api/v1/clis/login`, `/api/v1/clis/account`, and `/api/v1/clis/logout` manage accounts for the `ZCode.app` bundled entry. Requests for a CLI without this capability return `unsupported_capability`. Task preflight reports `cli_unavailable` for an unavailable entry point and `cli_startup_failed` for a startup failure.
 
 ### Bundle & Install Locally (macOS)
 
 ```sh
-pnpm bundle:macos        # Build .app and DMG under target/release/bundle/
-pnpm install:macos       # Build, install to /Applications/Pivor.app, and symlink ~/.local/bin/pivor
+pnpm bundle:macos             # Build .app and DMG under target/release/bundle/
+pnpm install:macos            # Build, install to /Applications/Pivor.app, and symlink ~/.local/bin/pivor
 ```
+
+<details>
+<summary><strong>Contributor Reference: Layout & Local HTTP API</strong></summary>
+
+- **Rust workspace**: `crates/core` (`pivor-core`), `crates/service` (`pivor-service`, adapters under `crates/service/src/adapters/`), `crates/client` (`pivor-client`), and `crates/cli` (`pivor-cli`).
+- **Desktop app**: [pages](apps/desktop/src/pages) (dashboard, activity, topology, agents, CLI, settings), [UI controls](apps/desktop/src/ui/components), [style presets](apps/desktop/src/ui/presenters), [shared components](apps/desktop/src/components), and [navigation types](apps/desktop/src/navigation.ts).
+- **Local HTTP API**: Named Agents use compatibility version `5` (version `4` covers status queries and confirmed switch/shutdown). `GET /api/v1/clis` lists entry points and capabilities; `POST /api/v1/clis/{login,account,logout}` manages accounts for the `ZCode.app` bundled entry (see [manager/login.rs](crates/service/src/manager/login.rs)) and returns `unsupported_capability` for other CLIs.
+
+</details>
 
 ---
 
@@ -211,6 +293,4 @@ pnpm install:macos       # Build, install to /Applications/Pivor.app, and symlin
 - [Security Policy](SECURITY.md)
 - [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
-[CatBuli](https://github.com/catbuli) created Pivor. Its original code is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
-
-Third-party product names and brand marks belong to their respective owners.
+[CatBuli](https://github.com/catbuli) created Pivor. Its original code is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. Third-party product names and brand marks belong to their respective owners.

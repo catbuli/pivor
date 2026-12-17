@@ -702,19 +702,19 @@ fn deepseek_query_reclaimed(dir: &Path) -> bool {
     assert_eq!(pids.len(), 2);
     let exited = pids.into_iter().all(|pid| {
         let status = unsafe { libc::kill(pid, 0) };
-        if status == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            return true;
-        }
+        let missing =
+            status == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         #[cfg(target_os = "linux")]
-        return fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| {
-                stat.rsplit_once(") ")
-                    .map(|(_, fields)| fields.starts_with("Z "))
-            })
-            .unwrap_or(false);
+        return missing
+            || fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    stat.rsplit_once(") ")
+                        .map(|(_, fields)| fields.starts_with("Z "))
+                })
+                .unwrap_or(false);
         #[cfg(not(target_os = "linux"))]
-        false
+        missing
     });
     let removed = |name| {
         fs::read_to_string(dir.join(name)).is_ok_and(|path| !Path::new(path.trim()).exists())

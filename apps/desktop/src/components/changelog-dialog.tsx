@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Dialog } from 'radix-ui'
 import { FileText, LoaderCircle } from 'lucide-react'
 import { api, errorMessage } from '@/api'
+import { formatLocalChangelog } from '@/lib/changelog'
 import { useI18n } from '@/i18n'
 import { ContentDialog } from '@/components/shared/content-dialog'
 import { Button } from '@/ui/components/button'
@@ -31,7 +32,7 @@ export function ChangelogDialog({
     setLoading(true)
     setError('')
     try {
-      setContent(await api.localChangelog())
+      setContent(formatLocalChangelog(await api.localChangelog()))
     } catch (error) {
       setError(errorMessage(error))
     } finally {
