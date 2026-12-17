@@ -239,9 +239,15 @@ impl Store {
                     ) OR EXISTS(
                         SELECT 1 FROM task_processes p JOIN tasks t ON p.task_id = t.id
                         WHERE json_extract(t.data, '$.worktree_path') = json_extract(latest.data, '$.worktree_path')
+                    ) OR EXISTS(
+                        SELECT 1 FROM tasks t
+                        WHERE json_extract(t.data, '$.worktree_path') = json_extract(latest.data, '$.worktree_path')
+                        AND json_extract(t.data, '$.cli_id') = 'deepseek'
+                        AND json_extract(t.data, '$.state') = 'interrupted'
+                        AND json_extract(t.data, '$.failure.code') = ?2
                     ) FROM tasks latest WHERE json_extract(latest.data, '$.session_id') = ?1
                     ORDER BY rowid DESC LIMIT 1",
-                    [id],
+                    params![id, crate::adapters::deepseek::UNCONFIRMED_STOP_CODE],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()

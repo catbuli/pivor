@@ -31,6 +31,8 @@ import {
   type DashboardAlert,
 } from '@/lib/dashboard-alerts'
 import {
+  approvalSandbox,
+  approvalStatus,
   isTaskActive,
   permissionSource,
   taskPermission,
@@ -62,10 +64,10 @@ function ApprovalCard({
   const [sending, setSending] = useState(false)
   const [sent, setSent] = useState(false)
   const [error, setError] = useState('')
-  const pending =
-    task.state === 'waiting_input' && !!approval.detail && !approval.decision
+  const status = approvalStatus(task, approval, sent)
+  const sandbox = approvalSandbox(task)
   const submit = async (decision: ApprovalDecision) => {
-    if (sending || sent || !pending) return
+    if (sending || status !== 'pending') return
     setSending(true)
     setError('')
     try {
@@ -81,18 +83,14 @@ function ApprovalCard({
     }
   }
   const label = t(`approval.${approval.kind}`)
-  if (!pending || sent)
+  if (status !== 'pending')
     return (
       <div
         className="flex justify-between gap-2 text-xs text-muted-foreground"
         role="status"
       >
         <span>{label}</span>
-        <span>
-          {approval.decision
-            ? t(`approval.${approval.decision}`)
-            : t(sent ? 'approval.sent' : 'approval.closed')}
-        </span>
+        <span>{t(`approval.${status}`)}</span>
       </div>
     )
   return (
@@ -106,6 +104,9 @@ function ApprovalCard({
         <p className="wrap-anywhere select-text">
           {task.execution_cwd ?? task.cwd} · {taskPermission(task.permission)}
         </p>
+        {sandbox && (
+          <p className="text-muted-foreground">{sandbox.grant}</p>
+        )}
         <pre
           tabIndex={0}
           className="max-h-64 overflow-auto rounded-md bg-muted p-3 whitespace-pre-wrap wrap-anywhere select-text"
@@ -271,6 +272,7 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
                     label: t('round.nativeMode'),
                     value: context.native_mode ?? t('round.hermesMode'),
                   },
+                  ...(approvalSandbox(task)?.rows ?? []),
                 ]
               : []),
             ...(sandbox

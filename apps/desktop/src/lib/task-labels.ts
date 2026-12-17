@@ -6,6 +6,7 @@ import type {
   ContextSummaryStatus,
   PermissionMode,
   PermissionSource,
+  TaskApproval,
   TaskHandoff,
   TaskRecord,
   TaskState,
@@ -106,6 +107,46 @@ export function permissionChange(task: TaskRecord) {
     source: permissionSource(task),
     workspace: translate(workspace),
   })
+}
+
+export function approvalSandbox(
+  task: Pick<TaskRecord, 'permission' | 'permission_context'>,
+) {
+  if (task.permission_context?.native_mode !== 'read-only + ask') return null
+  const policy = translate(
+    task.permission === 'allow_edits'
+      ? 'round.approvalPerOperation'
+      : 'round.approvalAutoDenied',
+  )
+  return {
+    notice: translate('round.approvalSandbox', { policy }),
+    grant: translate('approval.sandboxGrant'),
+    rows: [
+      {
+        label: translate('round.nativeSandbox'),
+        value: translate('round.sandboxReadOnly'),
+      },
+      {
+        label: translate('round.approvalPolicy'),
+        value: policy,
+      },
+    ],
+  }
+}
+
+export function approvalStatus(
+  task: Pick<TaskRecord, 'state'>,
+  approval: TaskApproval,
+  sent: boolean,
+) {
+  if (
+    task.state === 'waiting_input' &&
+    !!approval.detail &&
+    !approval.decision &&
+    !sent
+  )
+    return 'pending'
+  return approval.decision ?? (sent ? 'sent' : 'closed')
 }
 
 export function handoffContext(handoff: TaskHandoff) {

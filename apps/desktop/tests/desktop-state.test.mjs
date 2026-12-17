@@ -19,6 +19,8 @@ const { dashboardAlerts, dismissAlert, readDismissedAlerts } = await load(
   '../src/lib/dashboard-alerts.ts',
 )
 const {
+  approvalSandbox,
+  approvalStatus,
   handoffContext,
   handoffWorkspace,
   taskPermission,
@@ -35,6 +37,7 @@ const { checkExecutable, scanExecutables } = await load(
   '../src/lib/executable-scan.ts',
 )
 const {
+  approvalChannel,
   cliAccountAuth,
   cliState,
   cliMcpState,
@@ -2746,6 +2749,180 @@ test('DeepSeek model settings explain managed credentials and on-demand effort l
     'models.effortUnsupported',
   ])
     assert.ok(translate(key))
+})
+
+test('DeepSeek approval descriptions follow the reported capability and the saved switch', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  const cli = {
+    id: 'deepseek',
+    executable: 'dsh',
+    enabled: true,
+    permission: 'read_only',
+    interactive_approval: false,
+  }
+  const enabled = { ...cli, interactive_approval: true }
+  const capable = { capabilities: { interactive_approval: true } }
+  for (const status of [
+    undefined,
+    { capabilities: {} },
+    { capabilities: { interactive_approval: false } },
+  ]) {
+    assert.equal(approvalChannel(cli, status), null)
+    assert.equal(approvalChannel(enabled, status), null)
+  }
+  assert.equal(approvalChannel({ ...enabled, id: 'codex' }, capable), null)
+  assert.equal(approvalChannel(cli, capable), 'headless')
+  assert.equal(approvalChannel(enabled, capable), 'acp')
+  const describe = (config) => {
+    const channel = approvalChannel(config, capable)
+    return translate(
+      channel === 'acp' ? 'cli.deepseekChannelAcp' : 'cli.deepseekChannelHeadless',
+    )
+  }
+  assert.match(describe(cli), /headless/)
+  assert.doesNotMatch(describe(cli), /ACP/)
+  assert.match(describe(enabled), /ACP/)
+  assert.doesNotMatch(describe(enabled), /headless/)
+  const modes = translate('cli.deepseekApprovalModes')
+  assert.match(modes, /headless.*只读.*写入/)
+  assert.match(modes, /ACP.*只读.*拒绝所有提权.*工作区写入.*逐次/)
+  assert.doesNotMatch(modes, /和命令/)
+  assert.match(
+    translate('cli.deepseekApprovalResume'),
+    /headless.*ACP.*续接.*同一模式/,
+  )
+  assert.match(translate('cli.harnessProfilesAcp'), /Web profile.*acp profile/)
+  setLocale('en')
+  assert.match(describe(cli), /headless/)
+  assert.doesNotMatch(describe(cli), /ACP/)
+  assert.match(describe(enabled), /ACP/)
+  assert.doesNotMatch(describe(enabled), /headless/)
+  const english = translate('cli.deepseekApprovalModes')
+  assert.match(english, /headless.*permission/)
+  assert.match(english, /ACP.*read-only.*deny all.*one-time approval.*workspace-write/)
+  assert.doesNotMatch(english, /or command/)
+  assert.match(
+    translate('cli.deepseekApprovalResume'),
+    /Headless.*ACP.*resum.*same mode/,
+  )
+  assert.match(translate('cli.harnessProfilesAcp'), /Web profile.*acp profile/)
+})
+
+test('read-only + ask rounds explain the sandbox policy by task permission', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  assert.equal(approvalSandbox(task), null)
+  assert.equal(
+    approvalSandbox({ ...task, permission_context: { native_mode: undefined } }),
+    null,
+  )
+  const permissionContext = {
+    configured: 'allow_edits',
+    requested: null,
+    source: 'settings',
+    settings_revision: 3,
+    native_mode: 'read-only + ask',
+  }
+  const ask = { ...task, permission: 'allow_edits', permission_context: permissionContext }
+  const readOnly = { ...ask, permission: 'read_only' }
+  for (const native_mode of ['read-only', 'workspace-write', 'plan', 'default', null]) {
+    for (const record of [ask, readOnly]) {
+      assert.equal(
+        approvalSandbox({
+          ...record,
+          permission_context: { ...permissionContext, native_mode },
+        }),
+        null,
+      )
+    }
+  }
+  const zh = approvalSandbox(ask)
+  assert.equal(
+    zh.notice,
+    'ACP 审批模式：基础沙箱为只读，申请工作区写权限的操作需逐次人工批准。',
+  )
+  assert.doesNotMatch(zh.notice, /或命令/)
+  assert.match(zh.grant, /只读.*本次/)
+  assert.deepEqual(zh.rows, [
+    { label: '原生基础沙箱', value: '只读' },
+    { label: '审批策略', value: '申请工作区写权限的操作需逐次人工批准' },
+  ])
+  const zhReadOnly = approvalSandbox(readOnly)
+  assert.equal(
+    zhReadOnly.notice,
+    'ACP 审批模式：基础沙箱为只读，所有提权请求均自动拒绝。',
+  )
+  assert.doesNotMatch(zhReadOnly.notice, /人工批准/)
+  assert.deepEqual(zhReadOnly.rows, [
+    { label: '原生基础沙箱', value: '只读' },
+    { label: '审批策略', value: '所有提权请求均自动拒绝' },
+  ])
+  setLocale('en')
+  const en = approvalSandbox(ask)
+  assert.equal(
+    en.notice,
+    'ACP approval mode: the base sandbox is read-only. Operations that request workspace-write access need one-time approval',
+  )
+  assert.match(en.grant, /base sandbox is read-only.*only to this action/)
+  assert.deepEqual(en.rows, [
+    { label: 'Native base sandbox', value: 'Read only' },
+    {
+      label: 'Approval policy',
+      value: 'Operations that request workspace-write access need one-time approval',
+    },
+  ])
+  const enReadOnly = approvalSandbox(readOnly)
+  assert.equal(
+    enReadOnly.notice,
+    'ACP approval mode: the base sandbox is read-only. All permission escalation requests are denied automatically',
+  )
+  assert.deepEqual(enReadOnly.rows, [
+    { label: 'Native base sandbox', value: 'Read only' },
+    {
+      label: 'Approval policy',
+      value: 'All permission escalation requests are denied automatically',
+    },
+  ])
+})
+
+test('approval cards settle on one status for approval, denial, withdrawal, timeout and cancellation', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  for (const cli_id of ['deepseek', 'codex', 'antigravity']) {
+    const live = { ...task, cli_id, state: 'waiting_input' }
+    assert.equal(approvalStatus(live, approval, false), 'pending')
+    assert.equal(approvalStatus(live, approval, true), 'sent')
+    assert.equal(approvalStatus(live, { ...approval, detail: null }, false), 'closed')
+    assert.equal(approvalStatus(live, { ...approval, detail: '' }, false), 'closed')
+    for (const state of ['running', 'failed', 'cancelled', 'cancelling', 'interrupted']) {
+      assert.equal(approvalStatus({ ...live, state }, approval, false), 'closed')
+      assert.equal(approvalStatus({ ...live, state }, approval, true), 'sent')
+    }
+    for (const decision of ['approve_once', 'deny']) {
+      assert.equal(
+        approvalStatus(live, { ...approval, detail: null, decision }, false),
+        decision,
+      )
+      assert.equal(approvalStatus(live, { ...approval, decision }, true), decision)
+    }
+  }
+  setLocale('zh-CN')
+  assert.deepEqual(
+    ['command', 'file_change', 'approve_once', 'deny', 'sent', 'closed'].map(
+      (key) => translate(`approval.${key}`),
+    ),
+    ['执行命令', '修改文件', '批准一次', '拒绝', '已提交决定', '请求已关闭'],
+  )
+  setLocale('en')
+  assert.deepEqual(
+    ['command', 'file_change', 'approve_once', 'deny', 'sent', 'closed'].map(
+      (key) => translate(`approval.${key}`),
+    ),
+    ['Run command', 'Change files', 'Approve once', 'Deny', 'Decision sent', 'Request closed'],
+  )
 })
 
 test('topology uses the same Lucide Bot for configured and historical Agent presets', () => {

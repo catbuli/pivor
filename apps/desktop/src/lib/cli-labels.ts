@@ -143,6 +143,12 @@ export function cliAccountAuth(cli?: CliConfig, status?: CliStatus) {
     : null
 }
 
+export function approvalChannel(cli: CliConfig, status?: CliStatus) {
+  if (cli.id !== 'deepseek' || !status?.capabilities.interactive_approval)
+    return null
+  return cli.interactive_approval ? 'acp' : 'headless'
+}
+
 export function cliState(cli?: CliConfig, status?: CliStatus): CliState {
   if (!cli || !status)
     return { label: translate('cli.checkPending'), tone: 'muted' }

@@ -1,5 +1,8 @@
 use pivor_core::{PermissionMode, QueueWaitReason};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 pub struct ScheduledTask {
     pub id: String,
@@ -9,10 +12,14 @@ pub struct ScheduledTask {
 }
 
 impl ScheduledTask {
+    fn overlaps(&self, cwd: &Path) -> bool {
+        self.cwd.starts_with(cwd) || cwd.starts_with(&self.cwd)
+    }
+
     fn conflicts(&self, other: &Self) -> bool {
         (self.permission == PermissionMode::AllowEdits
             || other.permission == PermissionMode::AllowEdits)
-            && (self.cwd.starts_with(&other.cwd) || other.cwd.starts_with(&self.cwd))
+            && self.overlaps(&other.cwd)
     }
 }
 
@@ -21,6 +28,7 @@ pub struct Scheduler {
     pub allow_concurrent_directory_writes: bool,
     queued: Vec<ScheduledTask>,
     running: HashMap<String, ScheduledTask>,
+    unconfirmed_writes: HashMap<String, PathBuf>,
 }
 
 impl Default for Scheduler {
@@ -30,6 +38,7 @@ impl Default for Scheduler {
             allow_concurrent_directory_writes: false,
             queued: Vec::new(),
             running: HashMap::new(),
+            unconfirmed_writes: HashMap::new(),
         }
     }
 }
@@ -61,6 +70,10 @@ impl Scheduler {
             .iter()
             .chain(self.running.values())
             .any(|task| task.cwd.starts_with(path))
+            || self
+                .unconfirmed_writes
+                .values()
+                .any(|cwd| cwd.starts_with(path))
     }
 
     pub fn position(&self, id: &str) -> Option<u32> {
@@ -85,11 +98,20 @@ impl Scheduler {
     }
 
     fn directory_conflict(&self, index: usize, task: &ScheduledTask) -> bool {
-        !self.allow_concurrent_directory_writes
-            && (self.running.values().any(|running| task.conflicts(running))
-                || self.queued[..index]
-                    .iter()
-                    .any(|earlier| task.conflicts(earlier)))
+        self.conflicts_with_unconfirmed_write(task)
+            || (!self.allow_concurrent_directory_writes
+                && (self.running.values().any(|running| task.conflicts(running))
+                    || self.queued[..index].iter().any(|earlier| {
+                        task.conflicts(earlier) && !self.conflicts_with_unconfirmed_write(earlier)
+                    })))
+    }
+
+    fn conflicts_with_unconfirmed_write(&self, task: &ScheduledTask) -> bool {
+        task.permission == PermissionMode::AllowEdits
+            && self
+                .unconfirmed_writes
+                .values()
+                .any(|cwd| task.overlaps(cwd))
     }
 
     pub fn acquire(&mut self, id: &str) -> bool {
@@ -113,6 +135,14 @@ impl Scheduler {
     pub fn release(&mut self, id: &str) {
         self.queued.retain(|task| task.id != id);
         self.running.remove(id);
+    }
+
+    pub fn protect_unconfirmed_write(&mut self, id: String, cwd: PathBuf) {
+        self.unconfirmed_writes.insert(id, cwd);
+    }
+
+    pub fn release_removed_history(&mut self, ids: &HashSet<String>) {
+        self.unconfirmed_writes.retain(|id, _| !ids.contains(id));
     }
 }
 

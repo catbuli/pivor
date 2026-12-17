@@ -60,6 +60,13 @@ fn initialize(connection: &mut Connection) -> Result<(), ApiError> {
         }
     }
     settings::migrate_if_needed(&transaction)?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS deepseek_pending_tools (
+                task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+            );",
+        )
+        .map_err(failure)?;
     transaction.commit().map_err(failure)
 }
 
@@ -289,7 +296,8 @@ impl Store {
                         'updated_at', json_extract(data,'$.updated_at'),
                         'prompt_preview', data -> '$.prompt'
                     ), json_extract(data,'$.started_at') IS NOT NULL,
-                    EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id)
+                    EXISTS(SELECT 1 FROM task_processes WHERE task_id = tasks.id),
+                    json_extract(data,'$.failure.code')
                     FROM tasks WHERE COALESCE(json_extract(data, '$.kind'), 'standard') = ?1
                     ORDER BY rowid DESC LIMIT 100",
                 )
@@ -301,17 +309,19 @@ impl Store {
                         row.get::<_, String>(1)?,
                         row.get::<_, bool>(2)?,
                         row.get::<_, bool>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 })
                 .map_err(failure)?;
             rows.map(|row| {
-                let (created_at, data, started, process_pending) = row.map_err(failure)?;
+                let (created_at, data, started, process_pending, failure_code) = row.map_err(failure)?;
                 let mut activity: TaskActivitySummary = serde_json::from_str(&data).map_err(failure)?;
                 activity.stop_unconfirmed = crate::adapters::stop_unconfirmed(
                     activity.cli_id,
                     activity.state,
                     started,
                     process_pending,
+                    failure_code.as_deref(),
                 );
                 if let Some((offset, _)) = activity
                     .prompt_preview

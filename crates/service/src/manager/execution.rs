@@ -1,6 +1,6 @@
 use super::{Active, TaskManager, inputs, validation};
 use crate::{
-    adapters::{self, RolloutLookup},
+    adapters::{self, RolloutLookup, interaction::Interaction},
     clis,
     executables::ExecutableEnvironment,
     process::ManagedChild,
@@ -17,6 +17,9 @@ use tokio::{
 const MAX_STDOUT_LINE_BYTES: usize = 2 * MAX_LOG_BYTES;
 const MAX_EVENT_TEXT_BYTES: usize = 512;
 const STREAM_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
+const DEEPSEEK_CANCEL_PROMPT_GRACE: Duration = Duration::from_secs(5);
+const DEEPSEEK_CANCEL_CLOSE_GRACE: Duration = Duration::from_secs(1);
+const DEEPSEEK_ACP_EOF: &str = "deepseek_acp_eof";
 type OutputEvent = Result<(bool, String, bool), ApiError>;
 
 fn event_text_bytes(event: &TaskEvent) -> usize {
@@ -211,8 +214,12 @@ impl TaskManager {
                 },
             )
         });
+        {
+            let mut scheduler = self.0.scheduler.lock().await;
+            Self::protect_unconfirmed_task_directory(&mut scheduler, &task);
+            scheduler.release(&id);
+        }
         drop(task);
-        self.0.scheduler.lock().await.release(&id);
         if settlement.persisted {
             self.0.active.lock().await.remove(&id);
         } else {
@@ -401,6 +408,25 @@ impl TaskManager {
                 &self.0.data_dir,
             ) => result?,
         };
+        let (interaction, resolved_settings) = if config.interactive_approval {
+            let (desired, resolved) = if config.id == CliId::Deepseek {
+                (resolved_settings, clis::ResolvedSettings::default())
+            } else {
+                (clis::ResolvedSettings::default(), resolved_settings)
+            };
+            (
+                Some(Interaction::start(
+                    config,
+                    &request,
+                    execution_cwd,
+                    session_id.as_deref(),
+                    desired,
+                )?),
+                resolved,
+            )
+        } else {
+            (None, resolved_settings)
+        };
         let rollout_lookup = (!is_summary)
             .then(|| RolloutLookup::for_execution(config, environment, execution_cwd))
             .flatten();
@@ -433,7 +459,9 @@ impl TaskManager {
                 format!("Could not start CLI ({}): {error}", config.executable),
             )
         })?;
+        let deepseek_acp = config.id == CliId::Deepseek && config.interactive_approval;
         let mut timeout_cleanup = None;
+        let mut channel = None;
         let result = async {
             if let Some(identity) = process.identity() {
                 self.0.store.save_task_process(id.clone(), identity).await?;
@@ -449,11 +477,20 @@ impl TaskManager {
                 .stderr
                 .take()
                 .ok_or_else(|| ApiError::new("spawn_failed", "Could not read CLI error output"))?;
+            let stdout_sender = sender.clone();
             let _readers = OutputReaders([
-                tokio::spawn(read_lines(stdout, sender.clone(), false)),
-                tokio::spawn(read_lines(stderr, sender.clone(), true)),
+                tokio::spawn(async move {
+                    if read_lines(stdout, stdout_sender.clone(), false).await && deepseek_acp {
+                        let _ = stdout_sender.send(Err(ApiError::new(
+                            DEEPSEEK_ACP_EOF,
+                            "Harness ACP output closed before the session finished",
+                        ))).await;
+                    }
+                }),
+                tokio::spawn(async move {
+                    read_lines(stderr, sender, true).await;
+                }),
             ]);
-            drop(sender);
             let mut parsed = clis::ParsedOutput {
                 resolved_model: resolved_settings.model,
                 resolved_reasoning_effort: resolved_settings.reasoning_effort,
@@ -475,10 +512,9 @@ impl TaskManager {
             let mut log_bytes = 0usize;
             let mut rollout_updates = None;
             let mut rollout_started = false;
-            let mut channel = if config.interactive_approval {
+            channel = if let Some(interaction) = interaction {
                 Some(super::approvals::Channel::open(
-                    self, active, process.child.stdin.take(), config, &request,
-                    execution_cwd, session_id.as_deref(),
+                    self, active, process.child.stdin.take(), interaction,
                 ).await?)
             } else {
                 None
@@ -539,6 +575,12 @@ impl TaskManager {
                         };
                         let (stderr, mut line, truncated) = match event {
                             Ok(event) => event,
+                            Err(error) if error.code == DEEPSEEK_ACP_EOF => {
+                                if parsed.completed {
+                                    continue;
+                                }
+                                return Err(error);
+                            }
                             Err(error) => {
                                 parsed.failure_detail = Some(crate::task_failure::from_message(
                                     &error.message,
@@ -642,8 +684,46 @@ impl TaskManager {
                 }
             }
             if stop_reason.is_some() && let Some(channel) = channel.as_mut() {
-                channel.cancel().await;
-                if ended.is_none() {
+                if channel.cancel().await {
+                    let mut awaiting_prompt = channel.awaiting_prompt_response();
+                    let mut deadline = Instant::now() + if awaiting_prompt {
+                        DEEPSEEK_CANCEL_PROMPT_GRACE
+                    } else {
+                        DEEPSEEK_CANCEL_CLOSE_GRACE
+                    };
+                    while ended.is_none() || (output_open && !parsed.completed) {
+                        tokio::select! {
+                            _ = tokio::time::sleep_until(deadline) => {
+                                if !awaiting_prompt {
+                                    break;
+                                }
+                                awaiting_prompt = false;
+                                deadline = Instant::now() + DEEPSEEK_CANCEL_CLOSE_GRACE;
+                                channel.close_cancelled_prompt().await;
+                            }
+                            event = receiver.recv(), if output_open && !parsed.completed => match event {
+                                Some(Ok((false, line, _))) => {
+                                    match tokio::time::timeout_at(
+                                        deadline, channel.receive(&line, &mut parsed)
+                                    ).await {
+                                        Ok(result) => { result?; }
+                                        Err(_) => output_open = false,
+                                    }
+                                    if awaiting_prompt && !channel.awaiting_prompt_response() {
+                                        awaiting_prompt = false;
+                                        deadline = Instant::now() + DEEPSEEK_CANCEL_CLOSE_GRACE;
+                                    }
+                                }
+                                Some(Ok(_)) => {}
+                                Some(Err(error)) => return Err(error),
+                                None => output_open = false,
+                            },
+                            status = process.wait_for_exit_and_terminate(), if ended.is_none() => {
+                                ended = Some(status.map_err(crate::internal)?);
+                            }
+                        }
+                    }
+                } else if ended.is_none() {
                     let _ = tokio::time::timeout(Duration::from_millis(500), process.wait_for_exit()).await;
                 }
             }
@@ -665,11 +745,21 @@ impl TaskManager {
             Ok::<_, ApiError>((ended, stop_reason, parsed, stderr_summary, rollout_settings))
         }
         .await;
+        let deepseek_unconfirmed = channel
+            .as_ref()
+            .is_some_and(super::approvals::Channel::has_unresolved_approved_tool);
+        drop(channel);
         let cleanup = match timeout_cleanup {
             Some(result) => result,
             None => process.terminate_process_tree().await,
         };
-        drop(temporary_file);
+        if cleanup.is_err() && deepseek_acp {
+            if let Some(patch) = temporary_file {
+                let _ = patch.keep();
+            }
+        } else {
+            drop(temporary_file);
+        }
         drop(summary);
         let mut result = result;
         if let Ok((_, _, parsed, _, rollout)) = &mut result
@@ -697,7 +787,13 @@ impl TaskManager {
         }
         let result = async {
             let (ended, stop_reason, mut parsed, stderr_summary, rollout_settings) = result?;
-            let stop_reason = if active.cancel.is_cancelled() {
+            let stop_reason = if active.cancel.is_cancelled()
+                || (stop_reason.is_none()
+                    && parsed.completed
+                    && parsed.cancelled
+                    && parsed.failure.is_none()
+                    && ended.is_some_and(|status| status.success()))
+            {
                 Some("cancelled")
             } else {
                 stop_reason
@@ -732,15 +828,19 @@ impl TaskManager {
         let (ended, stop_reason, parsed, stderr_summary) = match result {
             Ok(result) => result,
             Err(error) => {
-                if active.cancel.is_cancelled() && cleanup.is_ok() {
+                if !deepseek_acp && active.cancel.is_cancelled() && cleanup.is_ok() {
                     record.state = TaskState::Cancelled;
                 } else {
                     record.state = TaskState::Failed;
                     record.error = Some(task_cleanup_error(Some(error.message), &cleanup));
                 }
-                let persisted = self
+                if deepseek_unconfirmed {
+                    adapters::deepseek::record_unconfirmed_stop(&mut record);
+                }
+                let mut persisted = self
                     .persist_finished_task(active, &mut record, cleanup.is_ok(), Some(&error.code))
                     .await;
+                persisted.cleanup_confirmed &= !deepseek_unconfirmed;
                 active.changed.notify_waiters();
                 return Ok(persisted);
             }
@@ -769,7 +869,7 @@ impl TaskManager {
                     TaskFailureCategory::Timeout,
                 ))
             }
-            Some("cancelled") => None,
+            Some("cancelled") if !deepseek_acp || parsed.failure.is_none() => None,
             _ => parsed.failure_detail,
         };
         let failure_category = if unconfirmed.is_some() {
@@ -844,19 +944,20 @@ impl TaskManager {
         }
         record.state = if unconfirmed.is_some() {
             TaskState::Interrupted
-        } else if cleanup.is_err() {
+        } else if cleanup.is_err() || record.error.is_some() {
             TaskState::Failed
         } else if stop_reason == Some("cancelled") {
             TaskState::Cancelled
-        } else if record.error.is_some() {
-            TaskState::Failed
         } else {
             TaskState::Succeeded
         };
+        if deepseek_unconfirmed {
+            adapters::deepseek::record_unconfirmed_stop(&mut record);
+        }
         let mut settlement = self
             .persist_finished_task(active, &mut record, cleanup.is_ok(), stop_reason)
             .await;
-        settlement.cleanup_confirmed &= unconfirmed.is_none();
+        settlement.cleanup_confirmed &= unconfirmed.is_none() && !deepseek_unconfirmed;
         active.changed.notify_waiters();
         Ok(settlement)
     }
@@ -894,7 +995,7 @@ pub(in crate::manager) async fn read_lines(
     mut input: impl AsyncRead + Unpin,
     sender: tokio::sync::mpsc::Sender<OutputEvent>,
     stderr: bool,
-) {
+) -> bool {
     let line_limit = if stderr {
         MAX_OUTPUT_BYTES
     } else {
@@ -915,7 +1016,7 @@ pub(in crate::manager) async fn read_lines(
                         format!("Could not read CLI {stream}: {error}"),
                     )))
                     .await;
-                return;
+                return false;
             }
         };
         for byte in &chunk[..count] {
@@ -923,7 +1024,7 @@ pub(in crate::manager) async fn read_lines(
                 let event = output_event(stderr, &line, truncated);
                 let failed = event.is_err();
                 if sender.send(event).await.is_err() || failed {
-                    return;
+                    return false;
                 }
                 line.clear();
                 truncated = false;
@@ -935,8 +1036,11 @@ pub(in crate::manager) async fn read_lines(
         }
     }
     if !line.is_empty() || truncated {
-        let _ = sender.send(output_event(stderr, &line, truncated)).await;
+        let event = output_event(stderr, &line, truncated);
+        let reached_eof = event.is_ok();
+        return sender.send(event).await.is_ok() && reached_eof;
     }
+    true
 }
 
 fn output_event(stderr: bool, line: &[u8], truncated: bool) -> OutputEvent {

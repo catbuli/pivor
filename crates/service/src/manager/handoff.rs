@@ -5,7 +5,7 @@ use crate::{
 };
 use pivor_core::{
     ApiError, HandoffHistoryScope, HandoffTaskRequest, HandoffWorkspace, TaskHandoff, TaskKind,
-    TaskRecord, TaskState,
+    TaskRecord,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -45,10 +45,7 @@ impl super::TaskManager {
                 ),
             ));
         }
-        if pending
-            || (task.state == TaskState::Interrupted
-                && crate::adapters::unconfirmed_execution(task.cli_id).is_some())
-        {
+        if pending || crate::adapters::unconfirmed_task_execution(&task).is_some() {
             return Err(ApiError::new(
                 "session_outcome_unknown",
                 "The previous execution may still be running. Confirm it has stopped before starting a new task",

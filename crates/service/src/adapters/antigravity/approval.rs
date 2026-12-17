@@ -30,10 +30,6 @@ pub(crate) struct Antigravity {
     requests: VecDeque<(&'static str, Value)>,
 }
 
-fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-}
-
 fn ingest_config_options(output: &mut ParsedOutput, value: &Value) {
     let options = value["configOptions"].as_array().into_iter().flatten();
     let model = options.clone().filter(|option| option["id"] == "model");
@@ -88,16 +84,12 @@ impl Antigravity {
                 prompting: false,
                 requests,
             },
-            request(
+            acp_request(
                 1,
                 "initialize",
                 json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"pivor","version":env!("CARGO_PKG_VERSION")}}),
             ),
         )
-    }
-
-    fn cancelled(id: &Value) -> Value {
-        json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
     }
 
     pub(in crate::adapters) fn cancel<'a>(
@@ -107,7 +99,7 @@ impl Antigravity {
         let mut frames = vec![
             json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session.as_ref()?}}),
         ];
-        frames.extend(pending.map(Self::cancelled));
+        frames.extend(pending.map(acp_cancelled));
         Some(Value::Array(frames))
     }
 
@@ -132,7 +124,7 @@ impl Antigravity {
             } else {
                 "session/new"
             };
-            return Ok(Action::Send(request(2, method, params)));
+            return Ok(Action::Send(acp_request(2, method, params)));
         }
         if self.expected == 3 {
             if let Some(id) = &self.session {
@@ -148,7 +140,7 @@ impl Antigravity {
         if let Some((method, mut params)) = self.requests.pop_front() {
             self.prompting = method == "session/prompt";
             params["sessionId"] = json!(self.session);
-            let frame = request(self.expected, method, params);
+            let frame = acp_request(self.expected, method, params);
             return Ok(if self.prompting {
                 Action::Started(Some(frame))
             } else {
@@ -193,7 +185,7 @@ impl Antigravity {
                 .ok_or_else(|| protocol("Missing ACP options"))?;
             let selected = |option: &str| json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}});
             let Some(reject) = single_option(options, "reject_once") else {
-                return Ok(Action::Send(Self::cancelled(id)));
+                return Ok(Action::Send(acp_cancelled(id)));
             };
             let deny = selected(reject);
             if let Some((kind, detail)) = self.review(tool)
@@ -348,18 +340,6 @@ fn tool_kind(tool: &Value) -> Option<ExecutionStepKind> {
         "other" | "switch_mode" => Tool,
         _ => return None,
     })
-}
-
-fn single_option<'a>(options: &'a [Value], kind: &str) -> Option<&'a str> {
-    let mut matching = options.iter().filter(|o| o["kind"] == kind);
-    let id = matching.next()?["optionId"].as_str()?;
-    if id.trim().is_empty()
-        || matching.next().is_some()
-        || options.iter().filter(|o| o["optionId"] == id).count() != 1
-    {
-        return None;
-    }
-    Some(id)
 }
 
 #[cfg(test)]

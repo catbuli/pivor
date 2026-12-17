@@ -1,11 +1,11 @@
 use super::{Active, TaskManager};
 use crate::{
-    adapters::interaction::{Action, Interaction, NativeApproval},
+    adapters::interaction::{Action, Interaction, NativeApproval, acp_cancelled},
     clis::ParsedOutput,
 };
 use pivor_core::*;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 use tokio::{
     io::AsyncWriteExt,
     process::ChildStdin,
@@ -83,12 +83,8 @@ impl<'a> Channel<'a> {
         manager: &'a TaskManager,
         active: &'a Active,
         input: Option<ChildStdin>,
-        config: &CliConfig,
-        task: &StartTaskRequest,
-        cwd: &Path,
-        session: Option<&str>,
+        (adapter, init): (Interaction, Value),
     ) -> Result<Self, ApiError> {
-        let (adapter, init) = Interaction::start(config, task, cwd, session)?;
         let mut channel = Self {
             manager,
             active,
@@ -105,6 +101,10 @@ impl<'a> Channel<'a> {
 
     pub fn waiting_for_input(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    pub fn has_unresolved_approved_tool(&self) -> bool {
+        self.adapter.is_deepseek() && !self.awaiting_result.is_empty()
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -133,14 +133,29 @@ impl<'a> Channel<'a> {
             .map_err(crate::internal)
     }
 
-    pub async fn cancel(&mut self) {
+    pub async fn cancel(&mut self) -> bool {
         if let Some(frame) = self
             .adapter
             .cancel(self.pending.iter().map(|p| &p.request.id))
         {
             let _ = timeout(Duration::from_millis(250), self.send(&frame)).await;
         }
+        if self.adapter.is_deepseek() {
+            self.pending.clear();
+            return true;
+        }
         self.input.take();
+        false
+    }
+
+    pub fn awaiting_prompt_response(&self) -> bool {
+        self.adapter.awaiting_prompt_response()
+    }
+
+    pub async fn close_cancelled_prompt(&mut self) {
+        if let Some(frame) = self.adapter.cancel_close() {
+            let _ = timeout(Duration::from_millis(250), self.send(&frame)).await;
+        }
     }
 
     async fn save(&self, task: &mut TaskRecord) -> Result<(), ApiError> {
@@ -172,22 +187,47 @@ impl<'a> Channel<'a> {
         if self.active.cancel.is_cancelled() {
             return Ok(());
         }
+        let task_id = task.id.clone();
         let approval = task
             .approvals
             .iter_mut()
             .find(|a| a.request_id == response.request_id && a.detail.is_some())
             .ok_or_else(stale)?;
         let pending = self.pending.remove(index);
-        let frame = match response.decision {
+        let decision = if self.adapter.still_local(&pending.request.item) {
+            response.decision
+        } else {
+            ApprovalDecision::Deny
+        };
+        let frame = match decision {
             ApprovalDecision::ApproveOnce => pending.request.allow,
             ApprovalDecision::Deny => pending.request.deny,
         };
+        if self.adapter.is_deepseek() && decision == ApprovalDecision::ApproveOnce {
+            if !self.has_unresolved_approved_tool() {
+                self.manager
+                    .0
+                    .store
+                    .set_deepseek_tool_pending(task_id, true)
+                    .await?;
+            }
+            self.awaiting_result.push(pending.request.item.clone());
+        }
         self.send(&frame).await?;
-        self.awaiting_result.push(pending.request.item);
+        if !self.adapter.is_deepseek() {
+            self.awaiting_result.push(pending.request.item);
+        }
         approval.detail = None;
-        approval.decision = Some(response.decision);
+        approval.decision = Some(decision);
         self.save(&mut task).await?;
-        let _ = receipt.send(Ok(()));
+        let _ = receipt.send(if decision == response.decision {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                "approval_closed",
+                "The reviewed path changed outside task permissions",
+            ))
+        });
         Ok(())
     }
 
@@ -220,6 +260,28 @@ impl<'a> Channel<'a> {
                 }
                 self.startup = None;
             }
+            Action::Closing(frame) => {
+                if !self.pending.is_empty() {
+                    if output.failure.is_none() && !output.cancelled {
+                        output.report_failure(
+                            &Value::Null,
+                            "Harness ended the prompt with unresolved approvals",
+                        );
+                    }
+                    let cancelled = Value::Array(
+                        self.pending
+                            .iter()
+                            .map(|p| acp_cancelled(&p.request.id))
+                            .collect(),
+                    );
+                    self.send(&cancelled).await?;
+                    while !self.pending.is_empty() {
+                        self.withdraw(self.pending.len() - 1).await?;
+                    }
+                }
+                self.send(&frame).await?;
+                self.startup = Some(Instant::now() + Duration::from_secs(5));
+            }
             Action::Send(frame) => {
                 self.send(&frame).await?;
                 if output.steps.is_empty() && output.session_id.is_none() {
@@ -234,8 +296,21 @@ impl<'a> Channel<'a> {
                 return Ok(false);
             }
             Action::Finished(item) => {
+                let had_approved_tool = self.has_unresolved_approved_tool();
                 self.awaiting_result.retain(|id| *id != item);
+                if had_approved_tool && !self.has_unresolved_approved_tool() {
+                    let task_id = self.active.record.lock().await.id.clone();
+                    self.manager
+                        .0
+                        .store
+                        .set_deepseek_tool_pending(task_id, false)
+                        .await?;
+                }
                 while let Some(i) = self.pending.iter().position(|p| p.request.item == item) {
+                    if self.adapter.is_deepseek() {
+                        self.send(&acp_cancelled(&self.pending[i].request.id))
+                            .await?;
+                    }
                     self.withdraw(i).await?
                 }
             }
@@ -284,6 +359,7 @@ impl<'a> Channel<'a> {
         }
         if output.completed {
             if output.failure.is_none()
+                && !output.cancelled
                 && (!self.pending.is_empty() || !self.awaiting_result.is_empty())
             {
                 return Err(ApiError::new(

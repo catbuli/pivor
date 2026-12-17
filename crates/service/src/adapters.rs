@@ -185,7 +185,7 @@ pub fn supports_reasoning_override(id: CliId) -> bool {
 }
 
 pub fn supports_approval(id: CliId) -> bool {
-    matches!(id, CliId::Codex | CliId::Antigravity)
+    matches!(id, CliId::Codex | CliId::Antigravity | CliId::Deepseek)
 }
 
 pub fn supports_output_schema(config: &CliConfig) -> bool {
@@ -321,6 +321,7 @@ pub(crate) fn native_mode(config: &CliConfig) -> Option<String> {
             antigravity::approval_mode(config.permission)
         }
         CliId::Antigravity => antigravity::native_mode(config.permission),
+        CliId::Deepseek if config.interactive_approval => "read-only + ask",
         CliId::Deepseek => deepseek::native_mode(config.permission),
         CliId::Hermes => return None,
     };
@@ -351,6 +352,18 @@ pub(crate) async fn prepare_command(
         match config.id {
             CliId::Codex => codex::interactive_command(&mut command, config)?,
             CliId::Antigravity => antigravity::interactive_command(&mut command),
+            CliId::Deepseek => {
+                return deepseek::prepare_interactive_command(
+                    command,
+                    config,
+                    request,
+                    executable,
+                    cwd,
+                    environment,
+                    data_dir,
+                )
+                .await;
+            }
             _ => {
                 return Err(ApiError::new(
                     "unsupported_capability",
@@ -1093,10 +1106,32 @@ pub fn unconfirmed_execution(id: CliId) -> Option<&'static UnconfirmedExecution>
     }
 }
 
-pub fn stop_unconfirmed(id: CliId, state: TaskState, started: bool, process_pending: bool) -> bool {
+pub fn unconfirmed_task_execution(task: &TaskRecord) -> Option<&'static UnconfirmedExecution> {
+    if task.state != TaskState::Interrupted {
+        return None;
+    }
+    unconfirmed_execution(task.cli_id).or_else(|| {
+        deepseek_stop_unconfirmed(task.cli_id, task.failure.as_ref()?.code.as_deref())
+            .then_some(&deepseek::UNCONFIRMED_STOP)
+    })
+}
+
+fn deepseek_stop_unconfirmed(id: CliId, code: Option<&str>) -> bool {
+    id == CliId::Deepseek && code == Some(deepseek::UNCONFIRMED_STOP_CODE)
+}
+
+pub fn stop_unconfirmed(
+    id: CliId,
+    state: TaskState,
+    started: bool,
+    process_pending: bool,
+    failure_code: Option<&str>,
+) -> bool {
     match state {
         TaskState::Interrupted => {
-            process_pending || (started && unconfirmed_execution(id).is_some())
+            process_pending
+                || (started && unconfirmed_execution(id).is_some())
+                || deepseek_stop_unconfirmed(id, failure_code)
         }
         TaskState::Failed => process_pending,
         _ => false,

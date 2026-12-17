@@ -10,6 +10,7 @@ import {
 import { api } from '@/api'
 import type { CliConfig, CliId, CliStatus } from '@/bindings'
 import {
+  approvalChannel,
   cliAccountAuth,
   cliState,
   executableCheckDetail,
@@ -49,6 +50,7 @@ export function CliPage({
 }) {
   const { t } = useI18n()
   const supportsApproval = status?.capabilities.interactive_approval
+  const channel = approvalChannel(cli, status)
   const [verifiedExecutable, setVerifiedExecutable] = useState<{
     executable: string
     resolvedPath: string
@@ -86,7 +88,14 @@ export function CliPage({
       <Section
         title={t('cli.executionSettings')}
         icon={Terminal}
-        hint={cli.id === 'deepseek' && t('cli.harnessProfiles')}
+        hint={
+          cli.id === 'deepseek' &&
+          t(
+            channel === 'acp'
+              ? 'cli.harnessProfilesAcp'
+              : 'cli.harnessProfiles',
+          )
+        }
       >
         <SurfaceCard padding="none">
           <ExecutablePicker
@@ -149,13 +158,30 @@ export function CliPage({
           <SettingRow
             title={t('cli.approval')}
             htmlFor="interactive-approval"
-            description={t(
-              supportsApproval ? 'cli.approvalDescription' : 'cli.noApproval',
-            )}
+            description={
+              supportsApproval ? (
+                <>
+                  <p>{t('cli.approvalDescription')}</p>
+                  {channel && (
+                    <p>
+                      {t(
+                        channel === 'acp'
+                          ? 'cli.deepseekChannelAcp'
+                          : 'cli.deepseekChannelHeadless',
+                      )}
+                    </p>
+                  )}
+                </>
+              ) : (
+                t('cli.noApproval')
+              )
+            }
             hint={
               supportsApproval &&
               [
                 t('cli.approvalHint'),
+                cli.id === 'deepseek' && t('cli.deepseekApprovalModes'),
+                cli.id === 'deepseek' && t('cli.deepseekApprovalResume'),
                 cli.id === 'antigravity' && t('cli.acpApproval'),
                 cli.id === 'codex' && t('cli.codexApprovalHint'),
               ]

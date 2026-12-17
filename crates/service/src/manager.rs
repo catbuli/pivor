@@ -109,6 +109,29 @@ impl TaskManager {
         }))
     }
 
+    pub(crate) async fn restore_unconfirmed_directories(&self) -> Result<(), ApiError> {
+        let tasks = self.0.store.unconfirmed_deepseek_tasks().await?;
+        let mut scheduler = self.0.scheduler.lock().await;
+        for task in &tasks {
+            Self::protect_unconfirmed_task_directory(&mut scheduler, task);
+        }
+        Ok(())
+    }
+
+    fn protect_unconfirmed_task_directory(scheduler: &mut Scheduler, task: &TaskRecord) {
+        if task.cli_id == CliId::Deepseek
+            && task.permission != Some(PermissionMode::ReadOnly)
+            && crate::adapters::unconfirmed_task_execution(task).is_some()
+        {
+            let cwd = task
+                .execution_cwd
+                .as_ref()
+                .or(task.worktree_path.as_ref())
+                .unwrap_or(&task.cwd);
+            scheduler.protect_unconfirmed_write(task.id.clone(), PathBuf::from(cwd));
+        }
+    }
+
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn with_fixture_prerequisite(mut self, prompt: String) -> Self {
         Arc::get_mut(&mut self.0).unwrap().fixture_prerequisite = Some(prompt);
@@ -280,6 +303,10 @@ impl TaskManager {
                 record.state,
                 record.started_at.is_some(),
                 false,
+                record
+                    .failure
+                    .as_ref()
+                    .and_then(|failure| failure.code.as_deref()),
             );
             tasks.insert(record.id.clone(), (record.created_at.clone(), summary));
         }

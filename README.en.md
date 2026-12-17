@@ -49,12 +49,14 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Output schema constraints | ✅ | ✅ Standard mode only | ✅ | ❔ | ❔ | ❔ |
 | Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Human approval | ✅ | ✅ | 🚧 | 🚧 | 🚧 | 🚧 |
+| Human approval | ✅ | ✅ | 🚧 | 🚧 | ✅ | 🚧 |
 | Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
 | Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
 | Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
 
 DeepSeek Harness keeps providers, credentials, and model definitions in its Web profile as the single source of truth. Pivor only generates a temporary patch for each run and never rewrites Harness's persistent patches or account settings. Under **Model and reasoning effort**, models from all providers are listed as `provider/model`; leave them blank to follow the Web default. Both new sessions and native resumes accept model and reasoning effort overrides. Switching provider or model does not carry over the Web default effort of the previous route, and the reasoning efforts of a route are fetched on demand when it is selected.
+
+DeepSeek Harness picks its execution channel from the human approval switch. When approval is off (the default), it runs unattended on the `headless` channel, using read-only or `workspace-write` with `--approval-policy never` according to the task permission. When approval is on, it switches to the standard ACP channel with a fixed `read-only + ask` baseline sandbox: read-only tasks reject every escalation request, and edit-capable tasks ask you to approve or reject each `write`, `edit`, or `bash` escalation in your conversation or the desktop app. Each grant applies once, with no full-access or automatic approval. The two channels keep separate native session stores, and cross-channel resume is not supported yet: after toggling approval, restore the original switch to resume an existing session, or start a new session or use `task_handoff`. Context summary tasks always use the read-only `headless` channel, and `output_schema` is unsupported on both channels.
 
 ### MCP Client Setup
 

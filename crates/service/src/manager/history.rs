@@ -200,7 +200,7 @@ impl TaskManager {
         &self,
         request: CleanupHistoryRequest,
     ) -> Result<HistoryCleanupResult, ApiError> {
-        self.cleanup_history_for(request, "Manual task history cleanup complete")
+        self.cleanup_history_for(request, "Manual task history cleanup complete", true)
             .await
             .inspect_err(|error| {
                 crate::log_operation_failure(
@@ -215,17 +215,37 @@ impl TaskManager {
         &self,
         request: CleanupHistoryRequest,
         message: &'static str,
+        remove_unconfirmed: bool,
     ) -> Result<HistoryCleanupResult, ApiError> {
         let _guard = self.0.starts.lock().await;
         let before = validate_before(&request.before)?;
+        let mut protected = self.protected_history().await;
+        if !remove_unconfirmed {
+            protected.extend(
+                self.0
+                    .store
+                    .unconfirmed_deepseek_tasks()
+                    .await?
+                    .into_iter()
+                    .map(|task| task.id),
+            );
+        }
         let (selected, database_compacted) = self
             .0
             .store
             .cleanup_history(
                 before.to_rfc3339_opts(SecondsFormat::Millis, true),
-                self.protected_history().await,
+                protected,
             )
             .await?;
+        if !selected.task_ids.is_empty() {
+            self.0
+                .scheduler
+                .lock()
+                .await
+                .release_removed_history(&selected.task_ids);
+            self.0.schedule_changed.notify_waiters();
+        }
         if let Err(error) = self.cleanup_markers(&selected.task_ids, before).await {
             crate::log_operation_failure(
                 "service/history",
@@ -293,6 +313,7 @@ impl TaskManager {
                     before: cutoff(days)?,
                 },
                 "Scheduled task history cleanup complete",
+                false,
             )
             .await?;
         }

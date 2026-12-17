@@ -365,9 +365,7 @@ impl TaskManager {
 
     async fn resumable_task(&self, task_id: &str) -> Result<TaskRecord, ApiError> {
         let previous = self.task_of_kind(task_id, Some(TaskKind::Standard)).await?;
-        if previous.state == TaskState::Interrupted
-            && let Some(policy) = crate::adapters::unconfirmed_execution(previous.cli_id)
-        {
+        if let Some(policy) = crate::adapters::unconfirmed_task_execution(&previous) {
             return Err(ApiError::new(
                 "session_outcome_unknown",
                 policy.resume_message,
@@ -544,6 +542,22 @@ impl TaskManager {
             return Err(ApiError::new(
                 "unsupported_capability",
                 "This CLI does not support interactive approval",
+            ));
+        }
+        if config.id == CliId::Deepseek
+            && let Some(previous) = origin.previous_turn()
+            && previous.interactive_approval != config.interactive_approval
+        {
+            let setting = if previous.interactive_approval {
+                "Enable"
+            } else {
+                "Disable"
+            };
+            return Err(ApiError::new(
+                "deepseek_channel_mismatch",
+                format!(
+                    "{setting} interactive approval for DeepSeek to resume this session, or start a new session or handoff with the current setting"
+                ),
             ));
         }
         if request.output_schema.is_some() && !crate::adapters::supports_output_schema(&config) {

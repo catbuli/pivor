@@ -254,7 +254,8 @@ printf '%s\n' '{"type":"turn.completed"}'
     assert!(capabilities.cancellation);
     assert!(capabilities.resume);
     assert!(!capabilities.output_schema);
-    assert!(!capabilities.interactive_approval);
+    assert!(capabilities.interactive_approval);
+    assert!(!deepseek.config.interactive_approval);
     let bare_model = rpc(
         "tools/call",
         json!({"name":"cli_models","arguments":{"cli_id":"deepseek","model":"deepseek-flash"}}),

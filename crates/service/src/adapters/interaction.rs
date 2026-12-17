@@ -1,5 +1,5 @@
-use super::{antigravity::Antigravity, codex::Codex};
-use crate::clis::ParsedOutput;
+use super::{antigravity::Antigravity, codex::Codex, deepseek::approval::Deepseek};
+use crate::clis::{ParsedOutput, ResolvedSettings};
 use pivor_core::*;
 use serde_json::{Value, json};
 use std::path::{Component, Path};
@@ -17,6 +17,7 @@ pub(crate) enum Action {
     Ignore,
     Send(Value),
     Started(Option<Value>),
+    Closing(Value),
     Request(NativeApproval),
     Resolved(Value),
     Finished(String),
@@ -26,6 +27,27 @@ pub(crate) enum Action {
 pub(crate) enum Interaction {
     Codex(Codex),
     Antigravity(Antigravity),
+    Deepseek(Deepseek),
+}
+
+pub(super) fn acp_request(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+pub(crate) fn acp_cancelled(id: &Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+}
+
+pub(super) fn single_option<'a>(options: &'a [Value], kind: &str) -> Option<&'a str> {
+    let mut matching = options.iter().filter(|o| o["kind"] == kind);
+    let id = matching.next()?["optionId"].as_str()?;
+    if id.trim().is_empty()
+        || matching.next().is_some()
+        || options.iter().filter(|o| o["optionId"] == id).count() != 1
+    {
+        return None;
+    }
+    Some(id)
 }
 
 pub(super) fn protocol(message: &str) -> ApiError {
@@ -97,6 +119,7 @@ impl Interaction {
         request: &StartTaskRequest,
         cwd: &Path,
         session: Option<&str>,
+        desired: ResolvedSettings,
     ) -> Result<(Self, Value), ApiError> {
         match config.id {
             CliId::Codex => {
@@ -106,6 +129,10 @@ impl Interaction {
             CliId::Antigravity => {
                 let (state, init) = Antigravity::start(config, request, cwd, session);
                 Ok((Self::Antigravity(state), init))
+            }
+            CliId::Deepseek => {
+                let (state, init) = Deepseek::start(config, request, cwd, session, desired)?;
+                Ok((Self::Deepseek(state), init))
             }
             _ => Err(protocol("Unsupported interactive CLI")),
         }
@@ -117,7 +144,7 @@ impl Interaction {
         if !frame.is_object() {
             return Err(protocol("Invalid CLI message"));
         }
-        if frame.get("error").is_some_and(|e| !e.is_null()) {
+        if !self.is_deepseek() && frame.get("error").is_some_and(|e| !e.is_null()) {
             output.report_failure(&frame["error"], "The interactive CLI rejected the request");
             output.completed = true;
             return Ok(Action::Update);
@@ -129,13 +156,37 @@ impl Interaction {
         match self {
             Self::Codex(state) => state.receive(&frame, output),
             Self::Antigravity(state) => state.receive(&frame, output),
+            Self::Deepseek(state) => state.receive(&frame, output),
         }
     }
 
-    pub fn cancel<'a>(&self, pending: impl Iterator<Item = &'a Value>) -> Option<Value> {
+    pub fn cancel<'a>(&mut self, pending: impl Iterator<Item = &'a Value>) -> Option<Value> {
         match self {
             Self::Codex(state) => state.cancel(),
             Self::Antigravity(state) => state.cancel(pending),
+            Self::Deepseek(state) => state.cancel(pending),
+        }
+    }
+
+    pub fn is_deepseek(&self) -> bool {
+        matches!(self, Self::Deepseek(_))
+    }
+
+    pub fn cancel_close(&mut self) -> Option<Value> {
+        match self {
+            Self::Deepseek(state) => state.cancel_close(),
+            _ => None,
+        }
+    }
+
+    pub fn awaiting_prompt_response(&self) -> bool {
+        matches!(self, Self::Deepseek(state) if state.awaiting_prompt_response())
+    }
+
+    pub fn still_local(&self, item: &str) -> bool {
+        match self {
+            Self::Deepseek(state) => state.still_local(item),
+            _ => true,
         }
     }
 }

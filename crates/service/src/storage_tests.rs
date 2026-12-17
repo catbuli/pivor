@@ -2,6 +2,39 @@ use super::*;
 use pivor_core::{CliId, McpConnectionEvent, McpProtocolCheck, Settings, TaskState};
 
 #[tokio::test]
+async fn recovery_marks_only_unresolved_deepseek_approvals_as_stop_unconfirmed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pivor.sqlite3");
+    let store = Store::open(&path).await.unwrap();
+    for (id, completed) in [("unresolved", false), ("completed", true)] {
+        let mut task = session_task(id, id);
+        task.cli_id = CliId::Deepseek;
+        task.state = TaskState::Running;
+        task.interactive_approval = true;
+        store.insert(task, None, "{}".into()).await.unwrap();
+        store
+            .set_deepseek_tool_pending(id.into(), true)
+            .await
+            .unwrap();
+        if completed {
+            store
+                .set_deepseek_tool_pending(id.into(), false)
+                .await
+                .unwrap();
+        }
+    }
+    drop(store);
+
+    let store = Store::open(&path).await.unwrap();
+    let protected = store.unconfirmed_deepseek_tasks().await.unwrap();
+    assert_eq!(protected.len(), 1);
+    assert_eq!(protected[0].id, "unresolved");
+    let completed = store.task("completed".into()).await.unwrap();
+    assert_eq!(completed.state, TaskState::Interrupted);
+    assert!(crate::adapters::unconfirmed_task_execution(&completed).is_none());
+}
+
+#[tokio::test]
 async fn mcp_evidence_survives_restart_and_is_scoped_to_client_and_command() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("evidence.sqlite3");

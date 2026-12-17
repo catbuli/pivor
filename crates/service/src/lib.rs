@@ -197,6 +197,10 @@ async fn serve_locked(
         log.clone(),
         origin,
     ));
+    manager
+        .restore_unconfirmed_directories()
+        .await
+        .map_err(|error| startup_failure("Could not restore task directory protection", error))?;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|error| startup_failure("Could not bind the local listener", internal(error)))?;

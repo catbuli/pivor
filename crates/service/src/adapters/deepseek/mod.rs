@@ -1,5 +1,7 @@
+pub(super) mod approval;
 pub(crate) mod catalog;
 pub(crate) mod model;
+mod permission;
 
 use super::{EvidencePolicy, TurnEvidence, invalid_mcp_config, mcp_conflict};
 use crate::clis::{ParsedOutput, ResolvedSettings};
@@ -22,6 +24,29 @@ const LEGACY_SERVER_PLUGIN: &str = "@deepseek-ai/dsh-mcp-manager/server";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 const LOCAL_CREDENTIALS_PLUGIN: &str = "@deepseek-ai/dsh-credentials-local";
+pub(crate) const UNCONFIRMED_STOP_CODE: &str = "deepseek_stop_unconfirmed";
+pub(crate) const UNCONFIRMED_STOP: super::UnconfirmedExecution = super::UnconfirmedExecution {
+    disconnect_message: "Harness did not confirm that an approved operation stopped. It may still be running",
+    resume_message: "Harness did not confirm that an approved operation in the previous turn stopped. Confirm the operation has stopped before starting a new task",
+};
+
+pub(crate) fn record_unconfirmed_stop(task: &mut TaskRecord) {
+    let message = UNCONFIRMED_STOP.disconnect_message;
+    let error = match task.error.take() {
+        Some(error) => format!("{error}. {message}"),
+        None => message.into(),
+    };
+    task.state = TaskState::Interrupted;
+    task.failure = Some(pivor_core::TaskFailure {
+        source: pivor_core::TaskFailureSource::Service,
+        category: pivor_core::TaskFailureCategory::Interrupted,
+        message: error.clone(),
+        http_status: None,
+        code: Some(UNCONFIRMED_STOP_CODE.into()),
+    });
+    task.error = Some(error);
+}
+
 const MODEL_ENTRIES: [&str; 7] = [
     "agent-default-model",
     "llm-deepseek",
@@ -37,13 +62,14 @@ enum RuntimeProfile<'a> {
     Headless,
     HeadlessResume,
     AcpDiscovery { isolation_dir: &'a Path },
+    AcpExecution,
 }
 
 impl RuntimeProfile<'_> {
     fn name(self) -> &'static str {
         match self {
             Self::Headless | Self::HeadlessResume => "headless",
-            Self::AcpDiscovery { .. } => "acp",
+            Self::AcpDiscovery { .. } | Self::AcpExecution => "acp",
         }
     }
 }
@@ -215,7 +241,7 @@ fn runtime_config(
             .get(index)
             .and_then(|node| node.as_mapping().cloned())
             .ok_or_else(|| invalid_export("web"))?;
-        if id == "agent-default-model" {
+        if id == "agent-default-model" && !matches!(profile, RuntimeProfile::AcpExecution) {
             let config = entry_config(&mapping, "web")?;
             if *selection.route != web_route {
                 set_model_route(&config, selection.route);
@@ -255,11 +281,162 @@ fn runtime_config(
         }
         sequence.push(mapping);
     }
-    if let RuntimeProfile::AcpDiscovery { isolation_dir } = profile {
-        append_acp_discovery_entries(&sequence, target, &target_values, &web_route, isolation_dir)?;
+    match profile {
+        RuntimeProfile::AcpDiscovery { isolation_dir } => {
+            append_acp_discovery_entries(
+                &sequence,
+                target,
+                &target_values,
+                &web_route,
+                isolation_dir,
+            )?;
+        }
+        RuntimeProfile::AcpExecution => {
+            append_acp_execution_entries(&sequence, target, &target_values, &web_route)?;
+        }
+        _ => {}
     }
     let settings = ResolvedSettings::new(Some(&selection.route.id()), selection.reasoning_effort);
     Ok((result.to_string().into_bytes(), settings))
+}
+
+fn append_acp_execution_entries(
+    patch: &Sequence,
+    acp: &[u8],
+    values: &[Value],
+    web_route: &ModelRoute,
+) -> Result<(), ApiError> {
+    let document = configuration_document(acp, "acp")?;
+    let entries = document
+        .as_sequence()
+        .ok_or_else(|| invalid_export("acp"))?;
+    let shell = if cfg!(windows) { "pwsh" } else { "bash" };
+    let sandbox_shell = format!("{shell}-sandbox");
+    let tool_shell = format!("tool-{shell}");
+    let checked_entry = |id: &str, name: &str| {
+        let (index, entry) = profile_entry(values, "acp", id)?;
+        let mapping = entries
+            .get(index)
+            .and_then(|node| node.as_mapping().cloned())
+            .ok_or_else(|| invalid_export("acp"))?;
+        let enabled = match entry.get("disabled") {
+            None | Some(Value::Bool(false)) => true,
+            _ if id == sandbox_shell || id == tool_shell => {
+                mapping.get("disabled").is_some_and(|node| {
+                    node.as_tagged().is_some_and(|tag| {
+                        tag.tag().as_deref() == Some("!!js")
+                            && tag.as_string().as_deref()
+                                == Some(if cfg!(windows) {
+                                    "process.platform !== 'win32'"
+                                } else {
+                                    "process.platform === 'win32'"
+                                })
+                    })
+                })
+            }
+            _ => false,
+        };
+        if !enabled || entry["name"].as_str() != Some(name) {
+            return Err(runtime_error(format!(
+                "Harness ACP requires an enabled, compatible {id} plugin ({name})"
+            )));
+        }
+        Ok((mapping, entry))
+    };
+    let working_directory = Document::from_str("{id: tool-working-directory, disabled: true}")
+        .map_err(crate::internal)?;
+    patch.push(
+        working_directory
+            .as_mapping()
+            .ok_or_else(|| invalid_export("acp"))?,
+    );
+    for (id, name) in [
+        ("acp-app-startup", "acp-app"),
+        ("sandbox", "sandbox-local"),
+        ("subprocess", "subprocess-local"),
+        ("fs-sandbox", "fs-sandbox"),
+        ("tool-fs", "tool-fs"),
+        ("shell-env", "shell-env"),
+        ("tool-executor-native", "tool-executor-native"),
+        (&sandbox_shell, &sandbox_shell),
+        (&tool_shell, &tool_shell),
+    ] {
+        checked_entry(id, &format!("@deepseek-ai/dsh-{name}"))?;
+    }
+    for (id, name) in [
+        ("acp", "acp"),
+        ("session-persistence-jsonl", "session-persistence-jsonl"),
+        ("storage-json", "storage-json"),
+        ("sandbox-policy", "sandbox-policy"),
+        ("approval", "user-approval"),
+        ("permission", "permission-presets"),
+    ] {
+        let (mapping, entry) = checked_entry(id, &format!("@deepseek-ai/dsh-{name}"))?;
+        let config = entry_config(&mapping, "acp")?;
+        match id {
+            "acp" => {
+                set_model_route(&config, web_route);
+                let inject = Document::from_str("[acpAppStartup, credentials, deepseekAccount]")
+                    .map_err(crate::internal)?;
+                mapping.set(
+                    "inject",
+                    inject.as_sequence().ok_or_else(|| invalid_export("acp"))?,
+                );
+            }
+            "session-persistence-jsonl" | "storage-json" => {
+                let root = if id == "session-persistence-jsonl" {
+                    "{root: !!js dshHomePath('pivor-acp-v1/sessions')}"
+                } else {
+                    "{root: !!js dshHomePath('pivor-acp-v1/storages')}"
+                };
+                let doc = Document::from_str(root).map_err(crate::internal)?;
+                let root = doc
+                    .as_mapping()
+                    .and_then(|map| map.get("root"))
+                    .ok_or_else(|| invalid_export("acp"))?;
+                config.set("root", root);
+            }
+            "sandbox-policy" => {
+                let doc = Document::from_str(
+                    "{workspaceRoot: !!js process.cwd(), additionalWritableRoots: []}",
+                )
+                .map_err(crate::internal)?;
+                let fields = doc.as_mapping().ok_or_else(|| invalid_export("acp"))?;
+                config.set("mode", "read-only");
+                for key in ["workspaceRoot", "additionalWritableRoots"] {
+                    config.set(key, fields.get(key).ok_or_else(|| invalid_export("acp"))?);
+                }
+            }
+            "approval" => config.set("policy", "ask"),
+            "permission" => {
+                let presets = config.get_mapping("presets").ok_or_else(|| {
+                    runtime_error("Harness ACP permission plugin must export its presets")
+                })?;
+                for preset in ["read-only", "workspace-write"] {
+                    let value = &entry["config"]["presets"][preset];
+                    if value["sandbox"] != preset || value["approval"] != "ask" {
+                        return Err(runtime_error(format!(
+                            "Harness ACP requires the {preset} permission preset with approval: ask"
+                        )));
+                    }
+                }
+                for key in entry["config"]["presets"]
+                    .as_mapping()
+                    .ok_or_else(|| invalid_export("acp"))?
+                    .keys()
+                {
+                    let key = key.as_str().ok_or_else(|| invalid_export("acp"))?;
+                    if !matches!(key, "read-only" | "workspace-write") {
+                        presets.remove(key);
+                    }
+                }
+                config.set("defaultPreset", "read-only");
+            }
+            _ => unreachable!(),
+        }
+        patch.push(mapping);
+    }
+    Ok(())
 }
 
 fn append_acp_discovery_entries(
@@ -415,6 +592,33 @@ pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
     }
 }
 
+pub(super) async fn prepare_interactive_command(
+    mut command: Command,
+    config: &CliConfig,
+    task: &StartTaskRequest,
+    executable: &Path,
+    cwd: &Path,
+    environment: &ExecutableEnvironment,
+    data_dir: &Path,
+) -> Result<crate::clis::PreparedCommand, ApiError> {
+    let (patch, resolved_settings) = write_profile_config(
+        data_dir,
+        executable,
+        environment,
+        cwd,
+        RuntimeProfile::AcpExecution,
+        config.model.as_deref(),
+        task.reasoning_effort.as_deref(),
+    )
+    .await?;
+    command.args(["--profile", "acp", "--patch"]).arg(&patch);
+    Ok(crate::clis::PreparedCommand {
+        command,
+        temporary_file: Some(patch),
+        resolved_settings,
+    })
+}
+
 pub fn configure_command(
     command: &mut Command,
     config: &CliConfig,
@@ -520,9 +724,24 @@ pub fn execution_steps(kind: &str, value: &serde_json::Value) -> Vec<pivor_core:
 
 pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
     let steps = super::evidence_steps(task, |event| {
-        matches!(event.kind.as_str(), "tool_call" | "tool_result")
+        matches!(
+            event.kind.as_str(),
+            "tool_call" | "tool_result" | "interactive"
+        )
     });
-    let diagnostic = super::task_diagnostic(task).filter(|diagnostic| {
+    let rpc_code = task
+        .failure
+        .as_ref()
+        .filter(|_| task.interactive_approval)
+        .and_then(|failure| failure.code.as_deref())
+        .and_then(|code| code.parse().ok());
+    let diagnostic = if let Some(code) = rpc_code {
+        let failure = approval::rpc_failure(Some(code));
+        super::diagnostic(&failure.message, Some(failure.category))
+    } else {
+        super::task_diagnostic(task)
+    };
+    let diagnostic = diagnostic.filter(|diagnostic| {
         let message = &diagnostic.message;
         !message.contains("configuration export")
             && !message.contains("reported configuration diagnostics:")

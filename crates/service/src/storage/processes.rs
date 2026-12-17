@@ -7,7 +7,10 @@ use pivor_core::{
     ApiError, ContextSummaryReason, ContextSummaryStatus, ServiceLogLevel, TaskRecord, TaskState,
 };
 use rusqlite::params;
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 fn recovery_error(outcome: OrphanCleanupOutcome) -> String {
     match outcome {
@@ -64,6 +67,18 @@ fn cleanup_confirmed(outcome: &OrphanCleanupOutcome) -> bool {
 impl Store {
     pub(super) async fn recover_processes(&self, data_dir: &Path) -> Result<(), ApiError> {
         let tasks = self.records("SELECT data FROM tasks WHERE json_extract(data, '$.state') IN ('queued','starting','running','waiting_input','cancelling')", []).await?;
+        let pending_deepseek_tools = self
+            .run(|connection| {
+                let mut statement = connection
+                    .prepare("SELECT task_id FROM deepseek_pending_tools")
+                    .map_err(failure)?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(failure)?;
+                rows.map(|row| row.map_err(failure))
+                    .collect::<Result<HashSet<_>, _>>()
+            })
+            .await?;
         let (ids, identities): (Vec<_>, Vec<_>) = self.task_processes().await?.into_iter().unzip();
         let outcomes =
             service_log::spawn_blocking(move || terminate_orphaned_processes(identities))
@@ -97,6 +112,9 @@ impl Store {
                     pivor_core::TaskFailureCategory::Interrupted,
                 )
             });
+            if pending_deepseek_tools.contains(&task.id) {
+                crate::adapters::deepseek::record_unconfirmed_stop(&mut task);
+            }
             if clear_process {
                 self.save_task_and_clear_process(task.clone()).await?;
             } else {
@@ -117,6 +135,33 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    pub async fn set_deepseek_tool_pending(
+        &self,
+        task_id: String,
+        pending: bool,
+    ) -> Result<(), ApiError> {
+        self.run(move |connection| {
+            let query = if pending {
+                "INSERT OR IGNORE INTO deepseek_pending_tools(task_id) VALUES(?1)"
+            } else {
+                "DELETE FROM deepseek_pending_tools WHERE task_id=?1"
+            };
+            connection.execute(query, [task_id]).map_err(failure)?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn unconfirmed_deepseek_tasks(&self) -> Result<Vec<TaskRecord>, ApiError> {
+        self.records(
+            "SELECT data FROM tasks WHERE json_extract(data, '$.cli_id') = 'deepseek'
+             AND json_extract(data, '$.state') = 'interrupted'
+             AND json_extract(data, '$.failure.code') = ?1",
+            [crate::adapters::deepseek::UNCONFIRMED_STOP_CODE],
+        )
+        .await
     }
 
     pub async fn save_task_process(

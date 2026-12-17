@@ -696,3 +696,864 @@ fn installs_the_skill_next_to_the_web_profile_patch() {
     assert!(contents.contains(PLUGIN_VERSION));
     assert!(!contents.contains("{{SKILL_VERSION}}"));
 }
+
+fn acp_execution_configuration() -> Vec<u8> {
+    let mut acp = format!(
+        "{}{ACP_ENTRIES}",
+        String::from_utf8(model_configuration("other")).unwrap()
+    );
+    acp.push_str(
+        r#"- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: danger-full-access
+    workspaceRoot: /wrong
+    additionalWritableRoots: [/other]
+    requireSandbox: true
+- id: approval
+  name: '@deepseek-ai/dsh-user-approval'
+  config:
+    policy: never
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only: {sandbox: read-only, approval: ask, name: Read only}
+      workspace-write: {sandbox: workspace-write, approval: ask}
+      danger-full-access: {sandbox: danger-full-access, approval: never}
+      auto: {sandbox: workspace-write, approval: never}
+    defaultPreset: auto
+"#,
+    );
+    for (id, plugin) in [
+        ("acp-app-startup", "acp-app"),
+        ("sandbox", "sandbox-local"),
+        ("subprocess", "subprocess-local"),
+        ("fs-sandbox", "fs-sandbox"),
+        ("tool-fs", "tool-fs"),
+        ("shell-env", "shell-env"),
+        ("tool-executor-native", "tool-executor-native"),
+        ("tool-working-directory", "tool-working-directory"),
+        ("bash-sandbox", "bash-sandbox"),
+        ("tool-bash", "tool-bash"),
+        ("pwsh-sandbox", "pwsh-sandbox"),
+        ("tool-pwsh", "tool-pwsh"),
+    ] {
+        acp.push_str(&format!(
+            "- id: {id}\n  name: '@deepseek-ai/dsh-{plugin}'\n"
+        ));
+        if id.contains("bash") {
+            acp.push_str("  disabled: !!js process.platform === 'win32'\n");
+        } else if id.contains("pwsh") {
+            acp.push_str("  disabled: !!js process.platform !== 'win32'\n");
+        }
+    }
+    acp.into_bytes()
+}
+
+#[test]
+fn acp_execution_preserves_native_config_and_isolates_storage() {
+    let web = model_configuration("web/provider");
+    let acp = acp_execution_configuration();
+    let generate = || {
+        runtime_config(
+            &web,
+            &acp,
+            RuntimeProfile::AcpExecution,
+            Some("other/override"),
+            Some("low"),
+        )
+        .unwrap()
+    };
+    let (contents, desired) = generate();
+    assert_eq!(contents, generate().0);
+    assert_eq!(desired.model.as_deref(), Some("other/override"));
+    assert_eq!(desired.reasoning_effort.as_deref(), Some("low"));
+    let patch = String::from_utf8(contents).unwrap();
+    assert!(
+        patch.contains("!!js dshHomePath('pivor-acp-v1/sessions')"),
+        "{patch}"
+    );
+    assert!(patch.contains("!!js dshHomePath('pivor-acp-v1/storages')"));
+    assert!(patch.contains("!!js process.cwd()"));
+    assert!(patch.contains("!!js process.env.CLIENT_SETTING"));
+    assert!(!patch.contains("pivor-mcp"));
+    let entries: Vec<Value> = serde_yaml_ng::from_str(&patch).unwrap();
+    let entry = |id| entries.iter().find(|entry| entry["id"] == id).unwrap();
+    let config = |id| &entry(id)["config"];
+    assert_eq!(entry("tool-working-directory")["disabled"], true);
+    assert_eq!(config("sandbox-policy")["mode"], "read-only");
+    assert_eq!(config("sandbox-policy")["requireSandbox"], true);
+    assert_eq!(
+        config("sandbox-policy")["additionalWritableRoots"]
+            .as_sequence()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(config("session-persistence-jsonl")["compression"], "none");
+    assert_eq!(config("approval")["policy"], "ask");
+    let permission = config("permission");
+    assert_eq!(permission["defaultPreset"], "read-only");
+    let presets = permission["presets"].as_mapping().unwrap();
+    assert_eq!(presets.len(), 2);
+    assert_eq!(presets["read-only"]["name"], "Read only");
+    assert_eq!(presets["workspace-write"]["approval"], "ask");
+    assert_eq!(config("agent-default-model")["provider"], "web/provider");
+    assert_eq!(config("acp")["model"], "same-name");
+    assert!(config("llm-pi-ai")["providers"].get("custom").is_some());
+}
+
+#[test]
+fn acp_execution_fails_closed_when_required_plugins_or_presets_change() {
+    let web = model_configuration("web");
+    let acp = String::from_utf8(acp_execution_configuration()).unwrap();
+    let shell = if cfg!(windows) { "pwsh" } else { "bash" };
+    for (changed, expected) in [
+        (
+            acp.replace("- id: fs-sandbox", "- id: other-fs"),
+            "fs-sandbox",
+        ),
+        (
+            acp.replace("name: '@deepseek-ai/dsh-tool-fs'", "name: wrong"),
+            "tool-fs",
+        ),
+        (
+            acp.replace(&format!("- id: {shell}-sandbox"), "- id: other-shell"),
+            "sandbox",
+        ),
+        (
+            acp.replace(
+                "  name: '@deepseek-ai/dsh-user-approval'",
+                "  name: '@deepseek-ai/dsh-user-approval'\n  disabled: true",
+            ),
+            "approval",
+        ),
+        (
+            acp.replace(
+                "workspace-write: {sandbox: workspace-write, approval: ask}",
+                "workspace-write: {sandbox: workspace-write, approval: never}",
+            ),
+            "workspace-write",
+        ),
+        (
+            acp.replace(
+                "read-only: {sandbox: read-only, approval: ask, name: Read only}",
+                "unrelated: {}",
+            ),
+            "read-only",
+        ),
+    ] {
+        let error = runtime_config(
+            &web,
+            changed.as_bytes(),
+            RuntimeProfile::AcpExecution,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "deepseek_config_error");
+        assert!(error.message.contains(expected), "{}", error.message);
+    }
+}
+
+use crate::adapters::interaction::{Action, Interaction};
+use pivor_core::{ApprovalKind, CliId, Settings};
+use serde_json::Value as Json;
+
+fn acp_start(
+    cwd: &Path,
+    session: Option<&str>,
+    permission: PermissionMode,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Interaction {
+    let mut config = Settings::default()
+        .clis
+        .into_iter()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap();
+    config.permission = permission;
+    config.interactive_approval = true;
+    let task = serde_json::from_value(
+        json!({"cli_id":"deepseek","cwd":cwd,"prompt":"Inspect the workspace"}),
+    )
+    .unwrap();
+    let (interaction, init) = Interaction::start(
+        &config,
+        &task,
+        cwd,
+        session,
+        ResolvedSettings::new(model, effort),
+    )
+    .unwrap();
+    assert_eq!(init["method"], "initialize");
+    assert_eq!(init["params"]["protocolVersion"], 1);
+    interaction
+}
+
+fn acp_receive(
+    cli: &mut Interaction,
+    output: &mut ParsedOutput,
+    mut frame: Json,
+) -> Result<Action, ApiError> {
+    frame["jsonrpc"] = json!("2.0");
+    cli.receive(&frame.to_string(), output)
+}
+
+fn acp_config(provider: &str, effort: &str) -> Json {
+    json!({"configOptions":[
+        {"type":"select","id":"model","currentValue":json!([provider,"same"]).to_string(),"options":[
+            {"group":"first","options":[{"value":"[\"first\", \"same\"]"}]},
+            {"group":"second","options":[{"value":"[\"second\", \"same\"]"}]}
+        ]},
+        {"type":"select","id":"reasoning_effort","currentValue":effort,"options":[
+            {"value":""},{"value":"low"},{"value":"high"}
+        ]}
+    ]})
+}
+
+fn acp_open(cli: &mut Interaction, output: &mut ParsedOutput, resuming: bool) -> Json {
+    let Action::Send(open) = acp_receive(
+        cli,
+        output,
+        json!({"id":1,"result":{
+            "protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"close":{},"resume":{}}}
+        }}),
+    )
+    .unwrap() else {
+        panic!("expected a session request")
+    };
+    assert_eq!(
+        open["method"],
+        if resuming {
+            "session/resume"
+        } else {
+            "session/new"
+        }
+    );
+    assert_eq!(open["params"]["mcpServers"], json!([]));
+    let mut result = acp_config("first", "low");
+    if resuming {
+        assert_eq!(open["params"]["sessionId"], "session");
+    } else {
+        result["sessionId"] = json!("session");
+    }
+    result
+}
+
+fn acp_prompting(cwd: &Path, permission: PermissionMode) -> (Interaction, ParsedOutput) {
+    let mut cli = acp_start(
+        cwd,
+        Some("session"),
+        permission,
+        Some("first/same"),
+        Some("low"),
+    );
+    let mut output = ParsedOutput::default();
+    let opened = acp_open(&mut cli, &mut output, true);
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, json!({"id":2,"result":opened})).unwrap(),
+        Action::Started(Some(frame)) if frame["method"] == "session/prompt" && frame["id"] == 3
+    ));
+    assert_eq!(output.session_id.as_deref(), Some("session"));
+    (cli, output)
+}
+
+fn acp_update(update: Json) -> Json {
+    json!({"method":"session/update","params":{"sessionId":"session","update":update}})
+}
+
+#[test]
+fn acp_selects_model_then_effort_and_requires_close_acknowledgement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cli = acp_start(
+        dir.path(),
+        None,
+        PermissionMode::ReadOnly,
+        Some("second/same"),
+        Some("high"),
+    );
+    let mut output = ParsedOutput::default();
+    let opened = acp_open(&mut cli, &mut output, false);
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, json!({"id":2,"result":opened})).unwrap(),
+        Action::Send(frame) if frame["params"]["configId"] == "model"
+            && frame["params"]["value"] == "[\"second\", \"same\"]"
+    ));
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, json!({"id":3,"result":acp_config("second", "")})).unwrap(),
+        Action::Send(frame) if frame["params"]["configId"] == "reasoning_effort"
+            && frame["params"]["value"] == "high"
+    ));
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, json!({"id":4,"result":acp_config("second", "high")})).unwrap(),
+        Action::Started(Some(frame)) if frame["method"] == "session/prompt"
+    ));
+    for (kind, content) in [
+        ("agent_thought_chunk", "private thought"),
+        ("usage_update", "ignore"),
+        ("agent_message_chunk", "answer"),
+    ] {
+        acp_receive(
+            &mut cli,
+            &mut output,
+            acp_update(json!({"sessionUpdate":kind,"content":{"type":"text","text":content}})),
+        )
+        .unwrap();
+    }
+    assert_eq!(output.answer, "answer");
+    let Action::Closing(close) = acp_receive(
+        &mut cli,
+        &mut output,
+        json!({"id":5,"result":{"stopReason":"end_turn"}}),
+    )
+    .unwrap() else {
+        panic!("expected session/close")
+    };
+    assert_eq!(close["method"], "session/close");
+    assert!(!output.completed);
+    acp_receive(&mut cli, &mut output, json!({"id":6,"result":{}})).unwrap();
+    assert!(output.completed);
+    assert!(output.failure.is_none());
+}
+
+#[test]
+fn acp_rejects_a_mismatched_selection_and_invalid_config_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cli = acp_start(
+        dir.path(),
+        None,
+        PermissionMode::ReadOnly,
+        Some("second/same"),
+        Some("high"),
+    );
+    let mut output = ParsedOutput::default();
+    let opened = acp_open(&mut cli, &mut output, false);
+    acp_receive(&mut cli, &mut output, json!({"id":2,"result":opened})).unwrap();
+    assert_eq!(
+        acp_receive(
+            &mut cli,
+            &mut output,
+            json!({"id":3,"result":acp_config("first", "low")})
+        )
+        .err()
+        .unwrap()
+        .code,
+        "approval_protocol"
+    );
+    let (mut cli, mut output) = acp_prompting(dir.path(), PermissionMode::ReadOnly);
+    let mut update = acp_config("first", "low");
+    update["sessionUpdate"] = json!("config_option_update");
+    acp_receive(&mut cli, &mut output, acp_update(update.clone())).unwrap();
+    update["configOptions"][1]["currentValue"] = json!("unknown");
+    assert!(acp_receive(&mut cli, &mut output, acp_update(update)).is_err());
+}
+
+fn permission_request(tool: &str, id: u64) -> Json {
+    json!({"id":id,"method":"session/request_permission","params":{"sessionId":"session",
+    "toolCall":{"toolCallId":tool},"options":[
+        {"kind":"allow_once","optionId":"opaque-allow"},
+        {"kind":"reject_once","optionId":"opaque-deny"}
+    ]}})
+}
+
+fn tool_update(id: &str, title: &str, mut raw: Json) -> Json {
+    if raw.is_object() && raw.get("sandbox_permissions").is_none() {
+        raw["sandbox_permissions"] = json!("workspace-write");
+        raw["justification"] = json!("Needed for this action");
+    }
+    acp_update(
+        json!({"sessionUpdate":"tool_call","kind":"other","status":"in_progress","toolCallId":id,"title":title,"rawInput":raw}),
+    )
+}
+
+#[test]
+fn acp_links_permission_to_native_input_and_clears_finished_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let path = cwd.join("src/new.txt");
+    let (mut cli, mut output) = acp_prompting(&cwd, PermissionMode::AllowEdits);
+    for (index, (title, raw, kind, path_key, expected_path)) in [
+        (
+            "write",
+            json!({"file_path":cwd.join("src/./new.txt"),"content":"private payload"}),
+            ApprovalKind::FileChange,
+            "file_path",
+            path.clone(),
+        ),
+        (
+            "edit",
+            json!({"file_path":path,"old_string":"before","new_string":"","replace_all":true}),
+            ApprovalKind::FileChange,
+            "file_path",
+            path,
+        ),
+        (
+            "bash",
+            json!({"command":"cargo check","description":"Check the project","workdir":cwd.join("src/.")}),
+            ApprovalKind::Command,
+            "workdir",
+            cwd.join("src"),
+        ),
+        (
+            "pwsh",
+            json!({"command":"Get-ChildItem","description":"List workspace files","workdir":cwd}),
+            ApprovalKind::Command,
+            "workdir",
+            cwd.clone(),
+        ),
+    ].into_iter().enumerate() {
+        acp_receive(&mut cli, &mut output, tool_update(title, title, raw)).unwrap();
+        assert!(output.steps.iter().all(|step| step.detail.is_none()));
+        let Action::Request(review) =
+            acp_receive(&mut cli, &mut output, permission_request(title, 10 + index as u64)).unwrap()
+        else {
+            panic!("expected review for {title}")
+        };
+        assert_eq!(json!(review.kind), json!(kind));
+        let (_, arguments) = review.detail.split_once('\n').unwrap();
+        let arguments: Json = serde_json::from_str(arguments).unwrap();
+        assert_eq!(arguments[path_key], json!(expected_path));
+        assert!(review.detail.len() <= 16 * 1024);
+        assert_eq!(
+            review.allow["result"]["outcome"]["optionId"],
+            "opaque-allow"
+        );
+        assert_eq!(review.deny["result"]["outcome"]["optionId"], "opaque-deny");
+        assert!(cli.still_local(title));
+        assert!(matches!(
+            acp_receive(&mut cli, &mut output, acp_update(json!({"sessionUpdate":"tool_call_update","toolCallId":title,"status":"completed"}))).unwrap(),
+            Action::Finished(item) if item == title
+        ));
+        assert!(!cli.still_local(title));
+        assert!(matches!(
+            acp_receive(&mut cli, &mut output, permission_request(title, 20 + index as u64)).unwrap(),
+            Action::Send(_)
+        ));
+    }
+    let unsupported = json!({"id":9,"method":"client/unrecognized","params":{}});
+    assert!(
+        matches!(acp_receive(&mut cli, &mut output, unsupported).unwrap(), Action::Send(frame) if frame["error"]["code"] == -32601)
+    );
+}
+
+#[test]
+fn acp_rejects_unsafe_or_ambiguous_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let inside = cwd.join("inside");
+    let (mut cli, mut output) = acp_prompting(&cwd, PermissionMode::AllowEdits);
+    for (index, (title, raw)) in [
+        ("apply_patch", json!({"file_path":"inside"})),
+        ("unknown", json!({"file_path":"inside"})),
+        ("write", json!("not an object")),
+        ("write", json!({"file_path":"inside"})),
+        ("write", json!({"file_path":"inside","content":""})),
+        ("edit", json!({"file_path":"inside","old_string":"old","new_string":"new"})),
+        ("write", json!({"file_path":cwd.join("../outside"),"content":""})),
+        ("write", json!({"file_path":inside,"content":"","sandbox_permissions":"danger-full-access","justification":"Test"})),
+        ("write", json!({"file_path":inside,"content":"界".repeat(6000)})),
+        ("bash", json!({"command":"pwd","description":"Show directory"})),
+        ("pwsh", json!({"command":"Get-Location","description":"Show directory","workdir":"src"})),
+        ("bash", json!({"command":"pwd","description":"Show directory","workdir":"/outside"})),
+        ("bash", json!({"command":"pwd","description":"Show directory","workdir":cwd,"run_in_background":true})),
+    ].into_iter().enumerate() {
+        let id = format!("tool-{index}");
+        acp_receive(&mut cli, &mut output, tool_update(&id, title, raw)).unwrap();
+        assert!(matches!(
+            acp_receive(&mut cli, &mut output, permission_request(&id, index as u64)).unwrap(),
+            Action::Send(frame) if frame["result"]["outcome"]["optionId"] == "opaque-deny"
+        ), "{title} {index}");
+    }
+    for (rpc_id, id, field, value) in [
+        (30, "wrong", "sessionId", json!("other-session")),
+        (
+            31,
+            "duplicate",
+            "options",
+            json!([{"kind":"allow_once","optionId":"1"},{"kind":"allow_once","optionId":"2"},{"kind":"reject_once","optionId":"3"}]),
+        ),
+        (
+            32,
+            "no-deny",
+            "options",
+            json!([{"kind":"allow_once","optionId":"1"}]),
+        ),
+    ] {
+        acp_receive(
+            &mut cli,
+            &mut output,
+            tool_update(id, "write", json!({"file_path":inside,"content":""})),
+        )
+        .unwrap();
+        let mut request = permission_request(id, rpc_id);
+        request["params"][field] = value;
+        assert!(matches!(
+            acp_receive(&mut cli, &mut output, request).unwrap(),
+            Action::Send(_)
+        ));
+    }
+    let (mut cli, mut output) = acp_prompting(dir.path(), PermissionMode::ReadOnly);
+    acp_receive(
+        &mut cli,
+        &mut output,
+        tool_update("write", "write", json!({"file_path":inside,"content":""})),
+    )
+    .unwrap();
+    assert!(
+        matches!(acp_receive(&mut cli, &mut output, permission_request("write", 9)).unwrap(), Action::Send(frame) if frame["result"]["outcome"]["optionId"] == "opaque-deny")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn acp_blocks_symlink_escapes_and_rechecks_paths_after_review() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("workspace");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, cwd.join("escape")).unwrap();
+    let (mut cli, mut output) = acp_prompting(&cwd, PermissionMode::AllowEdits);
+    acp_receive(
+        &mut cli,
+        &mut output,
+        tool_update(
+            "blocked",
+            "write",
+            json!({"file_path":cwd.join("escape/no.txt"),"content":""}),
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, permission_request("blocked", 10)).unwrap(),
+        Action::Send(_)
+    ));
+    acp_receive(
+        &mut cli,
+        &mut output,
+        tool_update(
+            "pending",
+            "write",
+            json!({"file_path":cwd.join("new/no.txt"),"content":""}),
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, permission_request("pending", 11)).unwrap(),
+        Action::Request(_)
+    ));
+    std::os::unix::fs::symlink(&outside, cwd.join("new")).unwrap();
+    assert!(!cli.still_local("pending"));
+}
+
+#[test]
+fn acp_rejects_tampered_terminal_updates_for_active_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    for status in ["completed", "failed"] {
+        for (field, value) in [
+            ("rawInput", Json::Null),
+            ("title", json!("edit")),
+            ("kind", json!("execute")),
+        ] {
+            let (mut cli, mut output) = acp_prompting(&cwd, PermissionMode::AllowEdits);
+            acp_receive(
+                &mut cli,
+                &mut output,
+                tool_update(
+                    "write",
+                    "write",
+                    json!({"file_path":cwd.join("file"),"content":""}),
+                ),
+            )
+            .unwrap();
+            let mut update = json!({
+                "sessionUpdate":"tool_call_update","toolCallId":"write","status":status,
+                "title":"write","kind":"other"
+            });
+            update[field] = value;
+            assert_eq!(
+                acp_receive(&mut cli, &mut output, acp_update(update))
+                    .err()
+                    .unwrap()
+                    .code,
+                "approval_protocol"
+            );
+            assert!(cli.still_local("write"));
+        }
+    }
+}
+
+#[test]
+fn acp_cancellation_answers_all_pending_requests_before_closing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cli, mut output) = acp_prompting(dir.path(), PermissionMode::AllowEdits);
+    let frames = cli.cancel([json!(7), json!("eight")].iter()).unwrap();
+    assert_eq!(
+        frames[0],
+        json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"session"}})
+    );
+    for (offset, id) in [json!(7), json!("eight")].into_iter().enumerate() {
+        assert_eq!(frames[offset + 1]["id"], id);
+        assert_eq!(
+            frames[offset + 1]["result"]["outcome"],
+            json!({"outcome":"cancelled"})
+        );
+    }
+    assert!(matches!(
+        acp_receive(&mut cli, &mut output, json!({"id":3,"result":{"stopReason":"cancelled"}})).unwrap(),
+        Action::Closing(frame) if frame["method"] == "session/close"
+    ));
+    assert!(!output.completed);
+    acp_receive(&mut cli, &mut output, json!({"id":4,"result":{}})).unwrap();
+    assert!(output.completed && output.cancelled);
+}
+
+#[test]
+fn acp_preserves_native_stop_reasons_and_rpc_error_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    for reason in ["max_tokens", "max_turn_requests", "refusal", "-32603"] {
+        let (mut cli, mut output) = acp_prompting(dir.path(), PermissionMode::ReadOnly);
+        let frame = if reason == "-32603" {
+            json!({"id":3,"error":{
+                "code":-32603,"message":"private-rpc-message",
+                "detail":"private-rpc-detail","data":{"detail":"private-nested-detail"}
+            }})
+        } else {
+            json!({"id":3,"result":{"stopReason":reason}})
+        };
+        assert!(matches!(
+            acp_receive(&mut cli, &mut output, frame).unwrap(),
+            Action::Closing(_)
+        ));
+        acp_receive(&mut cli, &mut output, json!({"id":4,"result":{}})).unwrap();
+        if reason == "-32603" {
+            assert_eq!(
+                output.failure.as_deref(),
+                Some("Harness ACP reported an internal error")
+            );
+            assert_eq!(
+                output.failure_detail.as_ref().unwrap().category,
+                pivor_core::TaskFailureCategory::Protocol
+            );
+        }
+        assert_eq!(output.failure_detail.unwrap().code.as_deref(), Some(reason));
+        assert!(output.completed && !output.cancelled);
+    }
+}
+
+#[test]
+fn acp_failed_handoff_redacts_legacy_rpc_diagnostics_and_controls_tool_titles() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut cli, mut output) = acp_prompting(directory.path(), PermissionMode::AllowEdits);
+    acp_receive(
+        &mut cli,
+        &mut output,
+        tool_update(
+            "unknown",
+            "private-tool-argument",
+            json!({"command":"private-command"}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(output.steps[0].title, "Tool");
+    let task: TaskRecord = serde_json::from_value(json!({
+        "id":"task","cli_id":"deepseek","cwd":"/workspace","prompt":"run",
+        "state":"failed","created_at":"","updated_at":"",
+        "interactive_approval":true,"output":"","output_truncated":false,
+        "error":"private-rpc-message",
+        "failure":{"source":"cli","category":"network","message":"private-rpc-detail","code":"-32603"},
+        "events":[{"sequence":1,"kind":"interactive","text":"private-approval-body","steps":output.steps}]
+    }))
+    .unwrap();
+    let evidence = handoff_evidence(&task, &EvidencePolicy::default());
+    assert_eq!(evidence.actions[0].label, "Tool");
+    assert_eq!(
+        evidence.diagnostics[0].message,
+        "Harness ACP reported an internal error"
+    );
+    assert!(!format!("{evidence:?}").contains("private-"));
+}
+
+#[test]
+fn acp_handoff_carries_tool_steps_without_raw_approval_text() {
+    let task: TaskRecord = serde_json::from_value(json!({
+        "id":"task","cli_id":"deepseek","cwd":"/workspace","prompt":"run",
+        "state":"succeeded","created_at":"","updated_at":"",
+        "interactive_approval":true,"output":"answer","output_truncated":false,
+        "events":[{"sequence":1,"kind":"interactive","text":"private approval body","steps":[
+            {"id":"tool","title":"write","kind":"file_change","state":"completed"}
+        ]}]
+    }))
+    .unwrap();
+    let evidence = handoff_evidence(&task, &EvidencePolicy::default());
+    assert!(evidence.completeness.tool_trace_available);
+    assert_eq!(evidence.actions.len(), 1);
+    assert_eq!(evidence.actions[0].label, "write");
+    assert!(evidence.actions[0].detail.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_manager_waits_for_tool_results_and_closes_on_cancellation() {
+    use crate::{manager::TaskManager, service_log::ServiceLog, storage::Store};
+    use pivor_core::{ApprovalDecision, ApprovalResponse, ResumeTaskRequest, ServiceOrigin};
+    use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
+
+    let directory = tempfile::tempdir().unwrap();
+    let cwd = directory.path().canonicalize().unwrap();
+    fs::create_dir(cwd.join("logs")).unwrap();
+    fs::write(cwd.join("web.yml"), model_configuration("web")).unwrap();
+    fs::write(cwd.join("acp.yml"), acp_execution_configuration()).unwrap();
+    let executable = cwd.join("dsh-fixture");
+    fs::write(&executable, r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    printf '%s\n' 'dsh 0.2.2-rc.5'
+    exit 0
+fi
+if [ "$3" = --dump-config ]; then
+    exec /bin/cat "$2.yml"
+fi
+[ "$1 $2 $3" = '--profile acp --patch' ] && [ -f "$4" ] || exit 2
+read_frame() {
+    IFS= read -r frame
+    case "$frame" in *"$1"*) ;; *) exit 3 ;; esac
+}
+read_frame '"method":"initialize"'
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}'
+read_frame '"method":"session/new"'
+id="$PIVOR_PARENT_TASK_ID"
+printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s","configOptions":[{"id":"model","type":"select","currentValue":"[\\"web\\",\\"same-name\\"]","options":[{"group":"web","options":[{"value":"[\\"web\\",\\"same-name\\"]"}]}]},{"id":"reasoning_effort","type":"select","currentValue":"max","options":[{"value":"max"}]}]}}\n' "$id"
+read_frame '"method":"session/prompt"'
+case "$frame" in *cancel*) mode=cancel ;; *missing*) mode=missing ;; *) mode=allow ;; esac
+printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","title":"write","kind":"other","status":"in_progress","toolCallId":"write-1","rawInput":{"file_path":"%s/result.txt","content":"private marker","sandbox_permissions":"workspace-write","justification":"Test the approval channel"}}}}\n' "$id" "$PWD"
+printf '{"jsonrpc":"2.0","id":81,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"write-1"},"options":[{"kind":"allow_once","optionId":"opaque-allow"},{"kind":"reject_once","optionId":"opaque-deny"}]}}\n' "$id"
+if [ "$mode" = cancel ]; then
+    read_frame '"method":"session/cancel"'
+    read_frame '"outcome":"cancelled"'
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
+else
+    read_frame '"optionId":"opaque-allow"'
+    if [ "$mode" = allow ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call_update","toolCallId":"write-1","status":"completed"}}}\n' "$id"
+    fi
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+fi
+read_frame '"method":"session/close"'
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
+if IFS= read -r frame; then exit 4; fi
+[ -f "$4" ]
+printf '%s\n' "$mode" > "$mode.closed"
+"#).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let store = Store::open(&cwd.join("pivor.sqlite3")).await.unwrap();
+    let mut settings = Settings::default();
+    let cli = settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap();
+    cli.enabled = true;
+    cli.executable = executable.to_str().unwrap().into();
+    cli.permission = PermissionMode::AllowEdits;
+    cli.interactive_approval = true;
+    store.save_settings(settings).await.unwrap();
+    let manager = TaskManager::new(
+        store,
+        cwd.clone(),
+        Arc::new(ServiceLog::new(cwd.clone())),
+        ServiceOrigin::Cli,
+    );
+
+    let mut finished = None;
+    for (prompt, state) in [
+        ("allow", TaskState::Succeeded),
+        ("cancel", TaskState::Cancelled),
+        ("missing", TaskState::Interrupted),
+    ] {
+        let request = serde_json::from_value(json!({
+            "cli_id":"deepseek","cwd":cwd,"prompt":prompt,"worktree":false,"timeout_secs":10
+        }))
+        .unwrap();
+        let task = manager.start(request).await.unwrap();
+        let waiting = manager.wait(&task.id, 5, None).await.unwrap();
+        let approval = waiting.pending_approval().unwrap_or_else(|| {
+            panic!(
+                "expected approval, got {:?}: {:?}",
+                waiting.state, waiting.error
+            )
+        });
+        assert!(approval.detail.as_ref().unwrap().contains("private marker"));
+        if prompt == "cancel" {
+            manager.cancel(&task.id, None).await.unwrap();
+        } else {
+            manager
+                .answer_approval(
+                    &task.id,
+                    ApprovalResponse {
+                        request_id: approval.request_id.clone(),
+                        decision: ApprovalDecision::ApproveOnce,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let result = manager.wait(&task.id, 5, None).await.unwrap();
+        assert_eq!(result.state, state, "{:?}", result.error);
+        assert!(
+            result
+                .approvals
+                .iter()
+                .all(|approval| approval.detail.is_none())
+        );
+        if prompt == "missing" {
+            assert_eq!(
+                result.failure.as_ref().unwrap().code.as_deref(),
+                Some(UNCONFIRMED_STOP_CODE)
+            );
+            assert!(
+                result
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("operation result")
+            );
+        } else {
+            assert_eq!(result.exit_code, Some(0));
+            assert!(cwd.join(format!("{prompt}.closed")).is_file());
+        }
+        assert!(fs::read_dir(&cwd).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".pivor-deepseek-")
+        }));
+        if prompt == "allow" {
+            assert!(result.events.iter().all(|event| {
+                !serde_json::to_string(event)
+                    .unwrap()
+                    .contains("private marker")
+            }));
+            finished = Some(task.id);
+        }
+    }
+    let mut settings = manager.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap()
+        .interactive_approval = false;
+    manager.save_settings(settings).await.unwrap();
+    let resume: ResumeTaskRequest =
+        serde_json::from_value(json!({"task_id":finished.unwrap(),"prompt":"resume"})).unwrap();
+    let mismatch = manager.resume(resume).await.unwrap_err();
+    assert_eq!(mismatch.code, "deepseek_channel_mismatch");
+    assert!(mismatch.message.starts_with("Enable interactive approval"));
+    manager.shutdown().await;
+}

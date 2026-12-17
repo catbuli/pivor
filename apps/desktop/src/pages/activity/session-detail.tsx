@@ -23,6 +23,7 @@ import { ScrollArea } from '@/ui/components/scroll-area'
 import type { DashboardAlert } from '@/lib/dashboard-alerts'
 import {
   agentFallbackNotice,
+  approvalSandbox,
   handoffContext,
   handoffWorkspace,
   isTaskActive,
@@ -242,6 +243,7 @@ export function TaskSessionDetail({
   })
   const task = taskQuery.value?.id === selectedId ? taskQuery.value : null
   const permissionNotice = task && permissionChange(task)
+  const sandbox = task && approvalSandbox(task)
   const fallbackNotice = agentFallbackNotice(task?.agent_fallback_reason)
   const handoff = task?.handoff
   const summaryOrigin = task?.summary_origin
@@ -427,6 +429,11 @@ export function TaskSessionDetail({
           {permissionNotice && (
             <p className="wrap-anywhere text-xs leading-5 text-warning select-text">
               {permissionNotice}
+            </p>
+          )}
+          {sandbox && (
+            <p className="wrap-anywhere text-xs leading-5 text-muted-foreground select-text">
+              {sandbox.notice}
             </p>
           )}
           {task && handoff && (

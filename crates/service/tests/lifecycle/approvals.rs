@@ -11,15 +11,19 @@ async fn setup(cli: CliId) -> Harness {
 }
 
 async fn pending(h: &Harness, cli_id: CliId, timeout: u32) -> TaskRecord {
-    let started = h
-        .client
-        .start(&StartTaskRequest {
+    pending_request(
+        h,
+        &StartTaskRequest {
             cli_id: Some(cli_id),
             timeout_secs: Some(timeout),
             ..h.request("review")
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+}
+
+async fn pending_request(h: &Harness, request: &StartTaskRequest) -> TaskRecord {
+    let started = h.client.start(request).await.unwrap();
     assert!(started.wait_command.is_none() && started.interactive_approval);
     let record = h
         .client
@@ -373,7 +377,10 @@ async fn approval_is_opt_in_and_unsupported_clis_cannot_enable_it() {
     let h = Harness::new().await;
     for status in h.client.clis().await.unwrap() {
         assert!(!status.config.interactive_approval);
-        let supported = matches!(status.config.id, CliId::Codex | CliId::Antigravity);
+        let supported = matches!(
+            status.config.id,
+            CliId::Codex | CliId::Antigravity | CliId::Deepseek
+        );
         assert_eq!(status.capabilities.interactive_approval, supported);
         if !supported {
             let mut settings = h.client.settings().await.unwrap();
@@ -611,5 +618,575 @@ async fn mcp_routes_modern_legacy_and_desktop_decisions_without_exposing_a_tool(
         drop(lines);
         worker.await.unwrap();
     }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn deepseek_acp_approval_resume_cancellation_and_cross_channel_rejection() {
+    let h = setup(CliId::Deepseek).await;
+    let started = h
+        .client
+        .start(&StartTaskRequest {
+            cli_id: Some(CliId::Deepseek),
+            timeout_secs: Some(10),
+            ..h.request("review")
+        })
+        .await
+        .unwrap();
+    assert!(started.wait_command.is_none() && started.interactive_approval);
+    assert_eq!(
+        started.permission_context.unwrap().native_mode.as_deref(),
+        Some("read-only + ask")
+    );
+    let waiting = h
+        .client
+        .wait(&WaitTaskRequest {
+            task_id: started.id.clone(),
+            timeout_secs: Some(5),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting.state,
+        TaskState::WaitingInput,
+        "{:?}",
+        waiting.error
+    );
+    let request_id = waiting.pending_approval().unwrap().request_id.clone();
+    h.client
+        .answer_approval(
+            &started.id,
+            &ApprovalResponse {
+                request_id,
+                decision: ApprovalDecision::ApproveOnce,
+            },
+        )
+        .await
+        .unwrap();
+    let finished = h.finished(&started.id).await;
+    assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
+    assert_eq!(finished.output, "allow");
+    assert_eq!(finished.approvals.len(), 1);
+    assert!(finished.provider_session_id.is_some());
+
+    let resumed = h
+        .client
+        .resume(&ResumeTaskRequest {
+            task_id: finished.id.clone(),
+            prompt: "resumed".into(),
+            permission: None,
+            model: None,
+            reasoning_effort: None,
+            files: None,
+            caller: None,
+            output_schema: None,
+            idempotency_key: Some("deepseek-acp-resume".into()),
+            timeout_secs: Some(10),
+        })
+        .await
+        .unwrap();
+    let resumed_done = h.finished(&resumed.id).await;
+    assert_eq!(
+        resumed_done.state,
+        TaskState::Succeeded,
+        "{:?}",
+        resumed_done.error
+    );
+    assert_eq!(resumed_done.output, "resumed");
+
+    let mut settings = h.client.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|a| a.id == CliId::Deepseek)
+        .unwrap()
+        .interactive_approval = false;
+    h.client.save_settings(&settings).await.unwrap();
+    let acp_to_headless = h
+        .client
+        .resume(&ResumeTaskRequest {
+            task_id: resumed_done.id.clone(),
+            prompt: "cross".into(),
+            permission: None,
+            model: None,
+            reasoning_effort: None,
+            files: None,
+            caller: None,
+            output_schema: None,
+            idempotency_key: Some("deepseek-acp-to-headless".into()),
+            timeout_secs: Some(10),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(acp_to_headless.code, "deepseek_channel_mismatch");
+
+    let headless = h
+        .client
+        .start(&StartTaskRequest {
+            cli_id: Some(CliId::Deepseek),
+            ..h.request("headless")
+        })
+        .await
+        .unwrap();
+    let headless_done = h.finished(&headless.id).await;
+    assert_eq!(headless_done.state, TaskState::Succeeded);
+
+    let mut settings = h.client.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|a| a.id == CliId::Deepseek)
+        .unwrap()
+        .interactive_approval = true;
+    h.client.save_settings(&settings).await.unwrap();
+    let headless_to_acp = h
+        .client
+        .resume(&ResumeTaskRequest {
+            task_id: headless_done.id.clone(),
+            prompt: "cross".into(),
+            permission: None,
+            model: None,
+            reasoning_effort: None,
+            files: None,
+            caller: None,
+            output_schema: None,
+            idempotency_key: Some("deepseek-headless-to-acp".into()),
+            timeout_secs: Some(10),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(headless_to_acp.code, "deepseek_channel_mismatch");
+
+    let cancelling = h
+        .client
+        .start(&StartTaskRequest {
+            cli_id: Some(CliId::Deepseek),
+            timeout_secs: Some(10),
+            ..h.request("review")
+        })
+        .await
+        .unwrap();
+    let pending_cancel = h
+        .client
+        .wait(&WaitTaskRequest {
+            task_id: cancelling.id.clone(),
+            timeout_secs: Some(5),
+        })
+        .await
+        .unwrap();
+    assert_eq!(pending_cancel.state, TaskState::WaitingInput);
+    h.client.cancel(&cancelling.id).await.unwrap();
+    let cancelled = h.finished(&cancelling.id).await;
+    assert_eq!(cancelled.state, TaskState::Cancelled);
+    h.close().await;
+}
+
+#[cfg(unix)]
+async fn deepseek_scenario(h: &Harness, variables: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let launcher = h.dir.path().join("dsh-scenario");
+    let fixture = env!("CARGO_BIN_EXE_pivor-test-agent").replace('\'', "'\\''");
+    std::fs::write(
+        &launcher,
+        format!("#!/bin/sh\n{variables}\nexec '{fixture}' \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut settings = h.client.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap()
+        .executable = launcher.to_string_lossy().into_owned();
+    h.client.save_settings(&settings).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_acp_bash_approval_and_denial() {
+    let h = setup(CliId::Deepseek).await;
+    deepseek_scenario(&h, "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash").await;
+    for (decision, output) in [
+        (ApprovalDecision::ApproveOnce, "allow"),
+        (ApprovalDecision::Deny, "deny"),
+    ] {
+        let waiting = pending(&h, CliId::Deepseek, 10).await;
+        let approval = waiting.pending_approval().unwrap();
+        assert!(matches!(approval.kind, ApprovalKind::Command));
+        assert!(approval.detail.as_deref().unwrap().contains("workdir"));
+        h.client
+            .answer_approval(
+                &waiting.id,
+                &ApprovalResponse {
+                    request_id: approval.request_id.clone(),
+                    decision,
+                },
+            )
+            .await
+            .unwrap();
+        let finished = h.finished(&waiting.id).await;
+        assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
+        assert_eq!(finished.output, output);
+        assert_eq!(finished.approvals[0].decision, Some(decision));
+        assert!(finished.approvals[0].detail.is_none());
+    }
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_acp_automatically_rejects_read_only_escalation_and_full_access() {
+    let h = setup(CliId::Deepseek).await;
+    for (variables, permission) in [
+        (
+            "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash",
+            PermissionMode::ReadOnly,
+        ),
+        (
+            "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash PIVOR_FIXTURE_DSH_ACP_PERMISSION=full-access",
+            PermissionMode::AllowEdits,
+        ),
+    ] {
+        deepseek_scenario(&h, variables).await;
+        let task = h
+            .client
+            .start(&StartTaskRequest {
+                cli_id: Some(CliId::Deepseek),
+                permission: Some(permission),
+                ..h.request("Run the fixture")
+            })
+            .await
+            .unwrap();
+        let finished = h.finished(&task.id).await;
+        assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
+        assert_eq!(finished.output, "deny");
+        assert!(finished.approvals.is_empty());
+    }
+    h.close().await;
+}
+
+#[cfg(unix)]
+async fn approve_deepseek_tool(h: &Harness, waiting: &TaskRecord) {
+    h.client
+        .answer_approval(
+            &waiting.id,
+            &ApprovalResponse {
+                request_id: waiting.pending_approval().unwrap().request_id.clone(),
+                decision: ApprovalDecision::ApproveOnce,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+async fn assert_deepseek_stop_unconfirmed(h: &Harness, finished: &TaskRecord) {
+    assert_eq!(
+        finished.state,
+        TaskState::Interrupted,
+        "{:?}",
+        finished.error
+    );
+    assert_eq!(
+        finished.failure.as_ref().unwrap().code.as_deref(),
+        Some("deepseek_stop_unconfirmed")
+    );
+    assert!(finished.approvals[0].detail.is_none());
+    let status = h.client.service_status().await.unwrap();
+    assert!(
+        status
+            .recent_tasks
+            .iter()
+            .any(|task| { task.id == finished.id && task.stop_unconfirmed })
+    );
+    assert_eq!(
+        h.client
+            .resume(&h.continuation(&finished.id, "resume"))
+            .await
+            .unwrap_err()
+            .code,
+        "session_outcome_unknown"
+    );
+    super::handoff::rejected(
+        &h.client,
+        &super::handoff::review(finished),
+        "session_outcome_unknown",
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_acp_interruption_with_unresolved_approved_tool_blocks_resume_and_handoff() {
+    let h = setup(CliId::Deepseek).await;
+    for (scenario, error) in [
+        ("missing-update", "reporting the operation result"),
+        ("invalid-frame", "requires JSON-RPC 2.0"),
+        ("eof", "output closed before the session finished"),
+        ("crash", "output closed before the session finished"),
+    ] {
+        deepseek_scenario(
+            &h,
+            &format!(
+                "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash PIVOR_FIXTURE_DSH_ACP_RESULT={scenario}"
+            ),
+        )
+        .await;
+        let waiting = pending(&h, CliId::Deepseek, 10).await;
+        approve_deepseek_tool(&h, &waiting).await;
+        let finished = h.finished(&waiting.id).await;
+        assert_deepseek_stop_unconfirmed(&h, &finished).await;
+        assert!(finished.error.as_deref().unwrap().contains(error));
+        let preview = wait_for_cleanup_preview(&h.client, 1).await;
+        h.client
+            .cleanup_history(&CleanupHistoryRequest {
+                before: preview.before,
+            })
+            .await
+            .unwrap();
+    }
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_acp_cancellation_waits_for_native_tool_cleanup() {
+    let h = setup(CliId::Deepseek).await;
+    for (scenario, state) in [
+        ("slow", TaskState::Cancelled),
+        ("stall", TaskState::Interrupted),
+    ] {
+        deepseek_scenario(&h, &format!(
+            "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash PIVOR_FIXTURE_DSH_ACP_RESULT=on-cancel PIVOR_FIXTURE_DSH_ACP_TURN=cancelled PIVOR_FIXTURE_DSH_ACP_CANCEL={scenario}"
+        )).await;
+        let waiting = pending(&h, CliId::Deepseek, 10).await;
+        approve_deepseek_tool(&h, &waiting).await;
+        let cancel_started = tokio::time::Instant::now();
+        h.client.cancel(&waiting.id).await.unwrap();
+        let finished = h.finished(&waiting.id).await;
+        assert_eq!(finished.state, state, "{:?}", finished.error);
+        assert!(cancel_started.elapsed() >= Duration::from_millis(3500));
+        assert!(finished.approvals[0].detail.is_none());
+        if scenario == "slow" {
+            assert_eq!(finished.exit_code, Some(0));
+            assert!(finished.error.is_none());
+        } else {
+            assert!(cancel_started.elapsed() >= Duration::from_secs(6));
+            assert_eq!(
+                finished.failure.as_ref().unwrap().category,
+                TaskFailureCategory::Interrupted
+            );
+            assert_deepseek_stop_unconfirmed(&h, &finished).await;
+        }
+    }
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_unconfirmed_write_keeps_directory_locked_until_history_cleanup() {
+    let h = setup(CliId::Deepseek).await;
+    let mut settings = h.client.settings().await.unwrap();
+    settings.max_concurrent_tasks = 1;
+    settings.restrict_workspaces = false;
+    settings.clis[0].permission = PermissionMode::AllowEdits;
+    h.client.save_settings(&settings).await.unwrap();
+    let nested = h.workspace.join("nested");
+    let other = h.dir.path().join("other-workspace");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    deepseek_scenario(
+        &h,
+        "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash PIVOR_FIXTURE_DSH_ACP_RESULT=eof",
+    )
+    .await;
+    let waiting = pending(&h, CliId::Deepseek, 10).await;
+    let writer = h.request("same-directory writer");
+    let blocked = h.client.start(&writer).await.unwrap();
+    assert_eq!(blocked.state, TaskState::Queued);
+    let nested_writer = h
+        .client
+        .start(&StartTaskRequest {
+            cwd: nested.to_string_lossy().into_owned(),
+            ..writer.clone()
+        })
+        .await
+        .unwrap();
+    approve_deepseek_tool(&h, &waiting).await;
+    let finished = h.finished(&waiting.id).await;
+    assert_deepseek_stop_unconfirmed(&h, &finished).await;
+    let other_writer = h
+        .client
+        .start(&StartTaskRequest {
+            cwd: other.to_string_lossy().into_owned(),
+            ..writer.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        h.finished(&other_writer.id).await.state,
+        TaskState::Succeeded
+    );
+    let reader = h
+        .client
+        .start(&StartTaskRequest {
+            permission: Some(PermissionMode::ReadOnly),
+            ..h.request("same-directory reader")
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.finished(&reader.id).await.state, TaskState::Succeeded);
+    settings = h.client.settings().await.unwrap();
+    settings.allow_concurrent_directory_writes = true;
+    h.client.save_settings(&settings).await.unwrap();
+    for id in [&blocked.id, &nested_writer.id] {
+        let task = h.client.task(id).await.unwrap();
+        assert_eq!(task.state, TaskState::Queued);
+        assert_eq!(
+            task.queue_wait_reason,
+            Some(QueueWaitReason::DirectoryConflict)
+        );
+        h.client.cancel(id).await.unwrap();
+        assert_eq!(h.finished(id).await.state, TaskState::Cancelled);
+    }
+
+    h.client.shutdown().await.unwrap();
+    h.server.await.unwrap().unwrap();
+    let data = h.dir.path().join("data");
+    let server = tokio::spawn(pivor_service::serve(data.clone()));
+    let client = connect(&data).await;
+    let h = Harness {
+        client,
+        server,
+        ..h
+    };
+    let blocked = h.client.start(&writer).await.unwrap();
+    assert_eq!(blocked.state, TaskState::Queued);
+    assert_eq!(
+        blocked.queue_wait_reason,
+        Some(QueueWaitReason::DirectoryConflict)
+    );
+    let preview = wait_for_cleanup_preview(&h.client, 5).await;
+    let result = h
+        .client
+        .cleanup_history(&CleanupHistoryRequest {
+            before: preview.before,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.removed_tasks, 5);
+    assert_eq!(h.finished(&blocked.id).await.state, TaskState::Succeeded);
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_unconfirmed_worktree_is_protected_from_cleanup() {
+    let h = setup(CliId::Deepseek).await;
+    initialize_git_repository(&h.workspace);
+    let mut settings = h.client.settings().await.unwrap();
+    settings.clis[0].permission = PermissionMode::AllowEdits;
+    h.client.save_settings(&settings).await.unwrap();
+    deepseek_scenario(
+        &h,
+        "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash PIVOR_FIXTURE_DSH_ACP_RESULT=eof",
+    )
+    .await;
+    let waiting = pending_request(
+        &h,
+        &StartTaskRequest {
+            cli_id: Some(CliId::Deepseek),
+            worktree: Some(true),
+            ..h.request("review")
+        },
+    )
+    .await;
+    approve_deepseek_tool(&h, &waiting).await;
+    let finished = h.finished(&waiting.id).await;
+    assert_deepseek_stop_unconfirmed(&h, &finished).await;
+    let status = h
+        .client
+        .session_worktree(&finished.session_id)
+        .await
+        .unwrap();
+    assert!(status.exists);
+    assert!(status.cleanup_blocked.is_some());
+    assert_eq!(
+        h.client
+            .cleanup_session_worktree(
+                &finished.session_id,
+                &CleanupWorktreeRequest {
+                    force: Some(true),
+                    delete_branch: Some(true),
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "session_busy"
+    );
+    assert!(std::path::Path::new(finished.worktree_path.as_deref().unwrap()).is_dir());
+
+    let independent = h
+        .client
+        .start(&StartTaskRequest {
+            worktree: Some(true),
+            ..h.request("independent worktree")
+        })
+        .await
+        .unwrap();
+    let independent = h.finished(&independent.id).await;
+    assert_eq!(independent.state, TaskState::Succeeded);
+    assert_ne!(independent.worktree_path, finished.worktree_path);
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deepseek_acp_rpc_failures_are_redacted_through_handoff() {
+    let h = setup(CliId::Deepseek).await;
+    deepseek_scenario(
+        &h,
+        "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash PIVOR_FIXTURE_DSH_ACP_CLOSE=fail",
+    )
+    .await;
+    let waiting = pending(&h, CliId::Deepseek, 10).await;
+    h.client
+        .answer_approval(
+            &waiting.id,
+            &ApprovalResponse {
+                request_id: waiting.pending_approval().unwrap().request_id.clone(),
+                decision: ApprovalDecision::ApproveOnce,
+            },
+        )
+        .await
+        .unwrap();
+    let failed = h.finished(&waiting.id).await;
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("Harness ACP reported an internal error")
+    );
+    let failure = failed.failure.as_ref().unwrap();
+    assert_eq!(failure.code.as_deref(), Some("-32603"));
+    assert_eq!(failure.category, TaskFailureCategory::Protocol);
+    assert!(
+        !serde_json::to_string(&failed)
+            .unwrap()
+            .contains("fixture-private-")
+    );
+    let mut handoff = super::handoff::review(&failed);
+    handoff.include_output = Some(true);
+    handoff.include_steps = Some(true);
+    super::handoff::handoff(&h, &handoff).await;
+    let arguments = fixture_arguments(&h.workspace);
+    let prompt = arguments.last().unwrap();
+    assert!(
+        prompt.contains("Harness ACP reported an internal error"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("fixture-private-"), "{prompt}");
     h.close().await;
 }

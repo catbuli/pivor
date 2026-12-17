@@ -170,6 +170,7 @@ pub struct ParsedOutput {
     pub final_answer: Option<std::ops::Range<usize>>,
     pub answer_span: Option<AnswerSpan>,
     pub completed: bool,
+    pub cancelled: bool,
     pub failure: Option<String>,
     pub failure_detail: Option<TaskFailure>,
     pub truncated: bool,
