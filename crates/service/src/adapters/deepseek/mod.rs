@@ -1,7 +1,11 @@
+pub(crate) mod catalog;
+pub(crate) mod model;
+
 use super::{EvidencePolicy, TurnEvidence, invalid_mcp_config, mcp_conflict};
 use crate::clis::{ParsedOutput, ResolvedSettings};
 use crate::executables::ExecutableEnvironment;
 use crate::files::RuntimeFileKind;
+use model::{ModelRoute, effective_selection};
 use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest, TaskRecord, TaskState};
 use serde_json::json;
 use serde_yaml_ng::Value;
@@ -10,13 +14,14 @@ use std::{
     str::FromStr,
 };
 use tokio::process::Command;
-use yaml_edit::{Document, Mapping, YamlFile};
+use yaml_edit::{Document, Mapping, Sequence, YamlFile};
 
 const ENTRY_ID: &str = "pivor-mcp";
 const SERVER_PLUGIN: &str = "@deepseek-ai/dsh-mcp-client";
 const LEGACY_SERVER_PLUGIN: &str = "@deepseek-ai/dsh-mcp-manager/server";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
+const LOCAL_CREDENTIALS_PLUGIN: &str = "@deepseek-ai/dsh-credentials-local";
 const MODEL_ENTRIES: [&str; 7] = [
     "agent-default-model",
     "llm-deepseek",
@@ -27,15 +32,72 @@ const MODEL_ENTRIES: [&str; 7] = [
     "deepseek-account",
 ];
 
-pub async fn write_runtime_config(
+#[derive(Clone, Copy)]
+enum RuntimeProfile<'a> {
+    Headless,
+    HeadlessResume,
+    AcpDiscovery { isolation_dir: &'a Path },
+}
+
+impl RuntimeProfile<'_> {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Headless | Self::HeadlessResume => "headless",
+            Self::AcpDiscovery { .. } => "acp",
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+async fn write_runtime_config(
     data_dir: &Path,
     executable: &Path,
     environment: &ExecutableEnvironment,
     cwd: &Path,
 ) -> Result<(tempfile::TempPath, ResolvedSettings), ApiError> {
+    write_runtime_config_with_overrides(data_dir, executable, environment, cwd, None, None, false)
+        .await
+}
+
+pub(crate) async fn write_runtime_config_with_overrides(
+    data_dir: &Path,
+    executable: &Path,
+    environment: &ExecutableEnvironment,
+    cwd: &Path,
+    model_override: Option<&str>,
+    effort_override: Option<&str>,
+    resuming: bool,
+) -> Result<(tempfile::TempPath, ResolvedSettings), ApiError> {
+    let profile = if resuming {
+        RuntimeProfile::HeadlessResume
+    } else {
+        RuntimeProfile::Headless
+    };
+    write_profile_config(
+        data_dir,
+        executable,
+        environment,
+        cwd,
+        profile,
+        model_override,
+        effort_override,
+    )
+    .await
+}
+
+async fn write_profile_config(
+    data_dir: &Path,
+    executable: &Path,
+    environment: &ExecutableEnvironment,
+    cwd: &Path,
+    profile: RuntimeProfile<'_>,
+    model_override: Option<&str>,
+    effort_override: Option<&str>,
+) -> Result<(tempfile::TempPath, ResolvedSettings), ApiError> {
     let web = export_configuration(executable, environment, cwd, "web").await?;
-    let headless = export_configuration(executable, environment, cwd, "headless").await?;
-    let (contents, settings) = runtime_config(&web, &headless)?;
+    let target = export_configuration(executable, environment, cwd, profile.name()).await?;
+    let (contents, settings) =
+        runtime_config(&web, &target, profile, model_override, effort_override)?;
     let patch = RuntimeFileKind::ConfigurationPatch
         .write(data_dir, &contents)
         .map_err(crate::internal)?;
@@ -62,12 +124,7 @@ async fn export_configuration(
             ))
         })?;
     let diagnostics = String::from_utf8_lossy(&stderr);
-    let configuration_diagnostics = diagnostics
-        .lines()
-        .filter(|line| {
-            let line = line.trim_start();
-            line.starts_with("dsh:") || line.starts_with("patch:")
-        })
+    let configuration_diagnostics = configuration_diagnostics(&diagnostics)
         .take(4)
         .collect::<Vec<_>>()
         .join("\n");
@@ -94,79 +151,102 @@ async fn export_configuration(
     Ok(stdout)
 }
 
+fn configuration_diagnostics(diagnostics: &str) -> impl Iterator<Item = &str> {
+    diagnostics.lines().filter(|line| {
+        let line = line.trim_start();
+        line.starts_with("dsh:") || line.starts_with("patch:")
+    })
+}
+
 fn runtime_error(message: impl Into<String>) -> ApiError {
     ApiError::new("deepseek_config_error", message)
 }
 
-fn runtime_config(web: &[u8], headless: &[u8]) -> Result<(Vec<u8>, ResolvedSettings), ApiError> {
-    let invalid = || {
-        runtime_error(
-            "Invalid Harness configuration export. Check the Web and headless profiles in Harness",
-        )
-    };
-    let web_values: Value = serde_yaml_ng::from_slice(web).map_err(|_| invalid())?;
-    let headless_values: Value = serde_yaml_ng::from_slice(headless).map_err(|_| invalid())?;
-    let web_values = web_values.as_sequence().ok_or_else(invalid)?;
-    let headless_values = headless_values.as_sequence().ok_or_else(invalid)?;
-    let web_document = Document::from_str(std::str::from_utf8(web).map_err(|_| invalid())?)
-        .map_err(|_| invalid())?;
-    let web_sequence = web_document.as_sequence().ok_or_else(invalid)?;
-    let result = Document::from_str("[]\n").map_err(|_| invalid())?;
-    let sequence = result.as_sequence().ok_or_else(invalid)?;
-    let mut settings = ResolvedSettings::default();
+fn runtime_config(
+    web: &[u8],
+    target: &[u8],
+    profile: RuntimeProfile<'_>,
+    model_override: Option<&str>,
+    effort_override: Option<&str>,
+) -> Result<(Vec<u8>, ResolvedSettings), ApiError> {
+    let model_override = model_override.map(ModelRoute::parse).transpose()?;
+    let profile_name = profile.name();
+    let web_values: Vec<Value> =
+        serde_yaml_ng::from_slice(web).map_err(|_| invalid_export("web"))?;
+    let target_values: Vec<Value> =
+        serde_yaml_ng::from_slice(target).map_err(|_| invalid_export(profile_name))?;
+    let web_document = configuration_document(web, "web")?;
+    let web_sequence = web_document
+        .as_sequence()
+        .ok_or_else(|| invalid_export("web"))?;
+    let result = Document::from_str("[]\n").map_err(crate::internal)?;
+    let sequence = result
+        .as_sequence()
+        .ok_or_else(|| invalid_export(profile_name))?;
+
+    let (_, default) = profile_entry(&web_values, "web", "agent-default-model")?;
+    let web_route = web_model_route(default)?;
+    let web_effort = ["reasoningEffort", "reasoning_effort"]
+        .into_iter()
+        .filter_map(|key| default["config"][key].as_str())
+        .map(str::trim)
+        .find(|value| !value.is_empty());
+    let effort_override = effort_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let selection = effective_selection(
+        &web_route,
+        web_effort.filter(|_| {
+            !matches!(profile, RuntimeProfile::HeadlessResume) || model_override.is_none()
+        }),
+        model_override.as_ref(),
+        effort_override,
+    );
+
     for id in MODEL_ENTRIES {
-        let matches = web_values
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry["id"].as_str() == Some(id))
-            .collect::<Vec<_>>();
-        let targets = headless_values
-            .iter()
-            .filter(|entry| entry["id"].as_str() == Some(id))
-            .collect::<Vec<_>>();
-        let ([(index, source)], [target]) = (matches.as_slice(), targets.as_slice()) else {
+        let (index, source) = profile_entry(&web_values, "web", id)?;
+        let (_, target) = profile_entry(&target_values, profile_name, id)?;
+        if source["name"] != target["name"] {
             return Err(runtime_error(format!(
-                "Harness must export exactly one {id} entry in both Web and headless profiles"
-            )));
-        };
-        if source["name"].as_str().is_none() || source["name"] != target["name"] {
-            return Err(runtime_error(format!(
-                "Harness Web and headless use different plugins for {id}. Align their model provider plugins in Harness"
+                "Harness Web and {profile_name} use different plugins for {id}. Align their model provider plugins in Harness"
             )));
         }
+        let mapping = web_sequence
+            .get(index)
+            .and_then(|node| node.as_mapping().cloned())
+            .ok_or_else(|| invalid_export("web"))?;
         if id == "agent-default-model" {
-            for key in ["provider", "model"] {
-                if source["config"][key]
-                    .as_str()
-                    .is_none_or(|value| value.trim().is_empty())
-                {
-                    return Err(runtime_error(format!(
-                        "Select a default {key} in Harness Web settings before starting a task"
-                    )));
-                }
+            let config = entry_config(&mapping, "web")?;
+            if *selection.route != web_route {
+                set_model_route(&config, selection.route);
             }
-            if source["disabled"].as_bool() == Some(true) {
-                return Err(runtime_error(
-                    "The Harness Web default model plugin is disabled",
+            config.remove("reasoning_effort");
+            match selection.reasoning_effort {
+                Some(effort)
+                    if effort_override.is_some()
+                        || source["config"]["reasoningEffort"].as_str() != Some(effort) =>
+                {
+                    config.set("reasoningEffort", effort);
+                }
+                None => {
+                    config.remove("reasoningEffort");
+                }
+                _ => {}
+            }
+        } else if source.get("config").is_none() {
+            entry_config(&mapping, "web")?;
+        }
+        if id == "credentials" && matches!(profile, RuntimeProfile::AcpDiscovery { .. }) {
+            if source["name"].as_str() != Some(LOCAL_CREDENTIALS_PLUGIN)
+                || ["path", "dshHome"]
+                    .iter()
+                    .any(|key| !source["config"][*key].is_null())
+            {
+                return Err(crate::models::query_error(
+                    "The Harness model query requires the built-in credentials plugin and its default path",
                 ));
             }
-            let config = &source["config"];
-            let effort = ["reasoningEffort", "reasoning_effort"]
-                .into_iter()
-                .filter_map(|key| config[key].as_str())
-                .find(|value| !value.trim().is_empty());
-            settings = ResolvedSettings::new(config["model"].as_str(), effort);
-        }
-        let node = web_sequence.get(*index).ok_or_else(invalid)?;
-        let mapping = node.as_mapping().ok_or_else(invalid)?;
-        if source.get("config").is_none() {
-            mapping.set(
-                "config",
-                Document::from_str("{}\n")
-                    .map_err(|_| invalid())?
-                    .as_mapping()
-                    .ok_or_else(invalid)?,
-            );
+            entry_config(&mapping, "web")?.set("watch", false);
         }
         if matches!(id, "credentials" | "authorization" | "deepseek-account")
             || source.get("disabled").is_none()
@@ -175,7 +255,157 @@ fn runtime_config(web: &[u8], headless: &[u8]) -> Result<(Vec<u8>, ResolvedSetti
         }
         sequence.push(mapping);
     }
+    if let RuntimeProfile::AcpDiscovery { isolation_dir } = profile {
+        append_acp_discovery_entries(&sequence, target, &target_values, &web_route, isolation_dir)?;
+    }
+    let settings = ResolvedSettings::new(Some(&selection.route.id()), selection.reasoning_effort);
     Ok((result.to_string().into_bytes(), settings))
+}
+
+fn append_acp_discovery_entries(
+    patch: &Sequence,
+    acp: &[u8],
+    values: &[Value],
+    web_route: &ModelRoute,
+    isolation_dir: &Path,
+) -> Result<(), ApiError> {
+    let document = configuration_document(acp, "acp")?;
+    let entries = document
+        .as_sequence()
+        .ok_or_else(|| invalid_export("acp"))?;
+    for (id, plugin_name, storage_directory) in [
+        ("acp", Some("@deepseek-ai/dsh-acp"), None),
+        (
+            "session-persistence-jsonl",
+            Some("@deepseek-ai/dsh-session-persistence-jsonl"),
+            Some("sessions"),
+        ),
+        (
+            "storage-json",
+            Some("@deepseek-ai/dsh-storage-json"),
+            Some("storages"),
+        ),
+        ("session-query-sqlite", None, None),
+        ("session-title-llm", None, None),
+    ] {
+        let (index, entry) = profile_entry(values, "acp", id)?;
+        if plugin_name.is_some_and(|name| entry["name"].as_str() != Some(name)) {
+            return Err(runtime_error(format!(
+                "Harness acp uses an incompatible plugin for {id}"
+            )));
+        }
+        let mapping = entries
+            .get(index)
+            .and_then(|node| node.as_mapping().cloned())
+            .ok_or_else(|| invalid_export("acp"))?;
+        match (id, storage_directory) {
+            ("acp", _) => {
+                if entry["disabled"].as_bool() == Some(true) {
+                    return Err(runtime_error("The Harness ACP plugin is disabled"));
+                }
+                set_model_route(&entry_config(&mapping, "acp")?, web_route);
+                let services = Document::from_str("[acpAppStartup, credentials, deepseekAccount]")
+                    .map_err(crate::internal)?;
+                mapping.set(
+                    "inject",
+                    services
+                        .as_sequence()
+                        .ok_or_else(|| invalid_export("acp"))?,
+                );
+            }
+            (_, Some(directory)) => {
+                let root = isolation_dir.join(directory);
+                let root = root.to_str().ok_or_else(|| {
+                    runtime_error("The Harness ACP isolation path must be valid UTF-8")
+                })?;
+                entry_config(&mapping, "acp")?.set("root", root);
+            }
+            _ => mapping.set("disabled", true),
+        }
+        patch.push(mapping);
+    }
+    Ok(())
+}
+
+fn configuration_document(bytes: &[u8], profile: &str) -> Result<Document, ApiError> {
+    Document::from_str(std::str::from_utf8(bytes).map_err(|_| invalid_export(profile))?)
+        .map_err(|_| invalid_export(profile))
+}
+
+fn invalid_export(profile: &str) -> ApiError {
+    runtime_error(format!(
+        "Invalid Harness {profile} configuration export. Check the profile in Harness"
+    ))
+}
+
+fn profile_entry<'a>(
+    entries: &'a [Value],
+    profile: &str,
+    id: &str,
+) -> Result<(usize, &'a Value), ApiError> {
+    let mut matches = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["id"].as_str() == Some(id));
+    let entry = matches
+        .next()
+        .filter(|_| matches.next().is_none())
+        .ok_or_else(|| {
+            runtime_error(format!(
+                "Harness {profile} must export exactly one {id} entry"
+            ))
+        })?;
+    if entry.1["name"]
+        .as_str()
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(runtime_error(format!(
+            "Harness {profile} must export a plugin name for {id}"
+        )));
+    }
+    Ok(entry)
+}
+
+fn entry_config(entry: &Mapping, profile: &str) -> Result<Mapping, ApiError> {
+    if !entry.contains_key("config") {
+        let empty = Document::from_str("{}\n").map_err(crate::internal)?;
+        entry.set(
+            "config",
+            empty.as_mapping().ok_or_else(|| invalid_export(profile))?,
+        );
+    }
+    entry
+        .get_mapping("config")
+        .ok_or_else(|| invalid_export(profile))
+}
+
+fn web_model_route(entry: &Value) -> Result<ModelRoute, ApiError> {
+    if entry["disabled"].as_bool() == Some(true) {
+        return Err(runtime_error(
+            "The Harness Web default model plugin is disabled",
+        ));
+    }
+    let required = |key| {
+        entry["config"][key]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                runtime_error(format!(
+                    "Select a default {key} in Harness Web settings before starting a task"
+                ))
+            })
+    };
+    ModelRoute::from_parts(required("provider")?, required("model")?).map_err(|error| {
+        runtime_error(format!(
+            "Invalid Harness Web default model route. {}",
+            error.message
+        ))
+    })
+}
+
+fn set_model_route(config: &Mapping, route: &ModelRoute) {
+    config.set("provider", route.provider.as_str());
+    config.set("model", route.model.as_str());
 }
 
 pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
@@ -192,16 +422,6 @@ pub fn configure_command(
     session_id: Option<&str>,
     runtime_config: &Path,
 ) -> Result<(), ApiError> {
-    if config
-        .model
-        .as_deref()
-        .is_some_and(|model| !model.trim().is_empty())
-    {
-        return Err(ApiError::new(
-            "unsupported_model_override",
-            "DeepSeek Harness CLI does not support --model. Select the default provider and model in Harness Web settings",
-        ));
-    }
     command
         .args(["--profile", "headless", "--patch"])
         .arg(runtime_config)
@@ -216,7 +436,15 @@ pub fn configure_command(
 }
 
 pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &serde_json::Value) {
-    output.set_resolved_model(value["model"].as_str());
+    if let Some(model) = value["model"].as_str() {
+        if let Some(provider) = value["provider"].as_str() {
+            if let Ok(route) = ModelRoute::from_parts(provider, model) {
+                output.set_resolved_model(Some(&route.id()));
+            }
+        } else if output.resolved_model.is_none() {
+            output.set_resolved_model(Some(model));
+        }
+    }
     output.set_resolved_reasoning_effort(super::first_nonblank([
         &value["reasoningEffort"],
         &value["reasoning_effort"],

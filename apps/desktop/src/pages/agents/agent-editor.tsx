@@ -19,6 +19,7 @@ import { SurfaceCard } from '@/ui/components/surface-card'
 import { Switch } from '@/ui/components/switch'
 import { Textarea } from '@/ui/components/textarea'
 import { cliIds, cliNames } from '@/lib/cli-labels'
+import { modelCatalogKey } from '@/lib/model-selection'
 import { taskPermission } from '@/lib/task-labels'
 
 function createAgentId() {
@@ -76,6 +77,7 @@ export function AgentEditor({
   const { t } = useI18n()
   const [draft, setDraft] = useState<AgentConfig>(initial)
   const [error, setError] = useState('')
+  const [effortPending, setEffortPending] = useState(false)
 
   const boundCli =
     clis.find((item) => item.id === draft.cli_id) ?? clis[0]
@@ -319,7 +321,11 @@ export function AgentEditor({
                   />
                 ) : (
                   <ModelSettings
-                    key={draft.cli_id}
+                    key={modelCatalogKey(
+                      draft.cli_id,
+                      boundCli.executable,
+                      resolvedPath,
+                    )}
                     cli={{
                       ...boundCli,
                       model: draft.model,
@@ -333,6 +339,7 @@ export function AgentEditor({
                     fallbackModel={boundCli.model}
                     fallbackReasoningEffort={boundCli.reasoning_effort}
                     onEnvironmentChanged={onEnvironmentChanged}
+                    onPendingEffortChange={setEffortPending}
                     onChange={(patch) =>
                       setDraft((current) => ({
                         ...current,
@@ -491,7 +498,7 @@ export function AgentEditor({
             <Button
               type="button"
               size="sm"
-              disabled={disabled}
+              disabled={disabled || effortPending}
               onClick={validateAndSubmit}
             >
               {mode === 'create' ? t('agents.add') : t('agents.apply')}

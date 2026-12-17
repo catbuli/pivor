@@ -23,6 +23,7 @@ fn emit(value: serde_json::Value) {
 }
 
 mod approval;
+mod deepseek;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -45,32 +46,13 @@ fn main() {
         return;
     }
     if arguments.len() == 3 && arguments[0] == "--profile" && arguments[2] == "--dump-config" {
-        if Path::new("fixture-block-config-export").is_file() {
-            write_heartbeat("fixture-config-heartbeat");
-        }
-        let path = format!("fixture-harness-{}.yml", arguments[1]);
-        match std::fs::read_to_string(path) {
-            Ok(contents) => print!("{contents}"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                for (id, plugin) in [
-                    ("agent-default-model", "dsh-agent-default-model"),
-                    ("llm-deepseek", "dsh-llm-deepseek-api-key"),
-                    ("llm-deepseek-account", "dsh-llm-deepseek-account"),
-                    ("llm-pi-ai", "dsh-llm-pi-ai"),
-                    ("credentials", "dsh-credentials-local"),
-                    ("authorization", "dsh-authorization"),
-                    ("deepseek-account", "dsh-deepseek-account"),
-                ] {
-                    println!("- id: {id}\n  name: '@deepseek-ai/{plugin}'");
-                    if id == "agent-default-model" {
-                        println!(
-                            "  config:\n    provider: deepseek-official\n    model: deepseek-flash\n    reasoningEffort: max"
-                        );
-                    }
-                }
-            }
-            Err(error) => panic!("{error}"),
-        }
+        deepseek::dump_config(&arguments[1]);
+        return;
+    }
+    if let [profile, acp, patch, path] = arguments.as_slice()
+        && [profile.as_str(), acp.as_str(), patch.as_str()] == ["--profile", "acp", "--patch"]
+    {
+        deepseek::run_acp(path);
         return;
     }
     if arguments == ["exec", "--help"] || arguments == ["exec", "resume", "--help"] {
@@ -173,11 +155,7 @@ fn main() {
     }
     std::fs::write("fixture-args.json", serde_json::to_vec(&arguments).unwrap()).unwrap();
     if deepseek {
-        let path = arguments
-            .windows(2)
-            .find(|pair| pair[0] == "--patch")
-            .unwrap();
-        std::fs::copy(&path[1], "fixture-harness-runtime.yml").unwrap();
+        deepseek::capture_headless_patch(&arguments);
     }
     let structured_output = if claude || antigravity {
         arguments
@@ -514,6 +492,19 @@ fn context_summary(arguments: &[String], prompt: &str, codex: bool, deepseek: bo
         assert!(arguments.windows(2).any(|pair| pair == ["-s", "read-only"]));
     } else {
         assert!(schema_path.is_none());
+    }
+    if deepseek {
+        deepseek::capture_headless_patch(arguments);
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair == ["--permission-mode", "read-only"])
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair == ["--approval-policy", "never"])
+        );
     }
     if matches!(mode, "gate" | "deadline" | "inactive") {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())

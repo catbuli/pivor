@@ -2,7 +2,7 @@ mod antigravity;
 mod claude;
 mod codex;
 pub(crate) use codex::RolloutLookup;
-mod deepseek;
+pub(crate) mod deepseek;
 mod hermes;
 pub(crate) mod interaction;
 mod zcode;
@@ -163,14 +163,25 @@ pub(crate) fn account_auth(id: CliId, path: Option<&Path>) -> Option<CliAccountA
 }
 
 pub fn supports_model_override(id: CliId) -> bool {
-    id != CliId::Deepseek
+    match id {
+        CliId::Codex
+        | CliId::Antigravity
+        | CliId::Claude
+        | CliId::Zcode
+        | CliId::Deepseek
+        | CliId::Hermes => true,
+    }
 }
 
 pub fn supports_reasoning_override(id: CliId) -> bool {
-    matches!(
-        id,
-        CliId::Codex | CliId::Antigravity | CliId::Zcode | CliId::Hermes | CliId::Claude
-    )
+    match id {
+        CliId::Codex
+        | CliId::Antigravity
+        | CliId::Claude
+        | CliId::Zcode
+        | CliId::Deepseek
+        | CliId::Hermes => true,
+    }
 }
 
 pub fn supports_approval(id: CliId) -> bool {
@@ -216,19 +227,6 @@ pub async fn check_output_schema(
     }
 }
 
-pub fn unavailable_model_catalog(id: CliId) -> CliModelCatalog {
-    CliModelCatalog {
-        cli_id: id,
-        models: Vec::new(),
-        default_model: None,
-        reasoning_efforts: Vec::new(),
-        model_override: supports_model_override(id),
-        reasoning_override: supports_reasoning_override(id),
-        model_list_supported: false,
-        detail: "This CLI entry point does not support model or reasoning effort overrides. Configure them in the CLI".into(),
-    }
-}
-
 pub(crate) async fn zcode_model_catalog(home: Option<&Path>) -> CliModelCatalog {
     zcode::model_catalog(home).await
 }
@@ -242,8 +240,14 @@ pub(crate) fn validate_model_settings(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<(), ApiError> {
-    if id == CliId::Zcode {
-        zcode::validate_model_settings(model, effort)?;
+    match id {
+        CliId::Zcode => zcode::validate_model_settings(model, effort)?,
+        CliId::Deepseek => {
+            if let Some(model) = model {
+                deepseek::model::ModelRoute::parse(model)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -271,16 +275,28 @@ pub(crate) fn confirm_cli_logout(auth: CliAccountAuth, output: &Output) -> bool 
 
 pub async fn query_models(
     id: CliId,
-    command: Command,
-    help: Command,
+    executable: &Path,
+    environment: &ExecutableEnvironment,
+    model: Option<&str>,
+    timeout: std::time::Duration,
 ) -> Result<CliModelCatalog, ApiError> {
-    match id {
-        CliId::Codex => crate::models::stream_query(command, id).await,
-        CliId::Antigravity => antigravity::query_models(command, help).await,
-        CliId::Hermes => hermes::query_models(command).await,
-        CliId::Claude => claude::query_models(command, help).await,
-        _ => Ok(unavailable_model_catalog(id)),
+    if id == CliId::Deepseek {
+        return deepseek::catalog::query_models(executable, environment, model, timeout).await;
     }
+    let directory = tempfile::tempdir().map_err(crate::internal)?;
+    let command = || environment.command(id, executable, directory.path());
+    tokio::time::timeout(timeout, async {
+        match id {
+            CliId::Codex => crate::models::stream_query(command(), id).await,
+            CliId::Antigravity => antigravity::query_models(command(), command()).await,
+            CliId::Hermes => hermes::query_models(command()).await,
+            CliId::Claude => claude::query_models(command(), command()).await,
+            CliId::Zcode => Ok(zcode_model_catalog(environment.home.as_deref()).await),
+            CliId::Deepseek => unreachable!(),
+        }
+    })
+    .await
+    .map_err(|_| crate::models::query_timeout())?
 }
 
 pub async fn query_stream_models(
@@ -390,8 +406,16 @@ pub(crate) async fn prepare_command(
             Ok(())
         }
         CliId::Deepseek => {
-            let (patch, settings) =
-                deepseek::write_runtime_config(data_dir, executable, environment, cwd).await?;
+            let (patch, settings) = deepseek::write_runtime_config_with_overrides(
+                data_dir,
+                executable,
+                environment,
+                cwd,
+                config.model.as_deref(),
+                request.reasoning_effort.as_deref(),
+                session_id.is_some(),
+            )
+            .await?;
             deepseek::configure_command(&mut command, config, request, session_id, &patch)?;
             temporary_file = Some(patch);
             resolved_settings = settings;

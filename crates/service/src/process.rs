@@ -8,7 +8,7 @@ use tokio::process::{Child, Command};
 mod capture;
 #[cfg(unix)]
 pub(crate) use capture::collect_output;
-pub(crate) use capture::{CommandTimeout, capture_output, read_bounded};
+pub(crate) use capture::{CommandTimeout, capture_output, collect_output_until, read_bounded};
 
 const CLEANUP_TIMEOUT: Duration = Duration::from_millis(1500);
 const CLEANUP_POLL: Duration = Duration::from_millis(25);

@@ -355,7 +355,7 @@ impl PivorMcp {
     }
 
     #[tool(
-        description = "Query the configured CLI for the selected CLI's models and reasoning effort levels without starting tasks or changing global CLI settings. Codex reports effort levels per model. Antigravity, Hermes, and Claude Code report the general levels advertised by their CLIs. If model_list_supported is false, enter a model ID or a supported CLI alias manually. Results are cached for five minutes. Set refresh=true to bypass the cache. Login, network, or version issues return retryable errors.",
+        description = "Query the configured CLI for models and reasoning effort levels without starting tasks or changing global CLI settings. The optional model ID requests effort levels on demand for CLIs that support this lookup, currently DeepSeek Harness. Other CLIs ignore model. DeepSeek's catalog and discovered effort levels share a five-minute in-memory cache. Set refresh=true to refresh cached discovery results. If model_list_supported is false, enter a model ID or a supported CLI alias manually. Login, network, or version issues return retryable errors.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

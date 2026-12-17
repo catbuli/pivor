@@ -34,6 +34,7 @@ pub async fn query_models(command: Command, help: Command) -> Result<CliModelCat
                 name: name.trim().to_owned(),
                 reasoning_efforts: reasoning_efforts.clone(),
                 default_reasoning_effort: None,
+                reasoning_efforts_known: None,
             })
         })
         .collect::<Vec<_>>();

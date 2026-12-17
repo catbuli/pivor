@@ -10,6 +10,7 @@ import { ContentDialog } from '@/components/shared/content-dialog'
 import { SettingRow } from '@/components/shared/setting-row'
 import { useI18n } from '@/i18n'
 import { cliIds, cliNames } from '@/lib/cli-labels'
+import { modelCatalogKey } from '@/lib/model-selection'
 import { ModelSettings, ZcodeModelSettings } from '@/pages/cli/model-settings'
 import { Button } from '@/ui/components/button'
 import { NativeSelect, NativeSelectOption } from '@/ui/components/native-select'
@@ -41,6 +42,7 @@ export function ContextSummaryEditor({
   const { t } = useI18n()
   const [draft, setDraft] = useState(initial)
   const [error, setError] = useState('')
+  const [effortPending, setEffortPending] = useState(false)
   const cli = clis.find(({ id }) => id === draft.cli_id)
   const status = cliStatuses.find(({ config }) => config.id === draft.cli_id)
   const currentStatus =
@@ -145,13 +147,18 @@ export function ContextSummaryEditor({
                   <ZcodeModelSettings {...modelProps} />
                 ) : (
                   <ModelSettings
-                    key={cli.id}
+                    key={modelCatalogKey(
+                      cli.id,
+                      cli.executable,
+                      currentStatus?.resolved_path ?? null,
+                    )}
                     {...modelProps}
                     capabilities={currentStatus?.capabilities}
                     resolvedPath={currentStatus?.resolved_path ?? null}
                     fallbackModel={cli.model}
                     fallbackReasoningEffort={cli.reasoning_effort}
                     onEnvironmentChanged={onEnvironmentChanged}
+                    onPendingEffortChange={setEffortPending}
                   />
                 )}
               </SurfaceCard>
@@ -169,7 +176,7 @@ export function ContextSummaryEditor({
             <Button
               type="button"
               size="sm"
-              disabled={disabled}
+              disabled={disabled || effortPending}
               onClick={submit}
             >
               {t('agents.apply')}

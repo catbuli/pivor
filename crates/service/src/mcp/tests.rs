@@ -92,7 +92,9 @@ printf '%s\n' '{"type":"turn.completed"}'
         pivor_core::ServiceOrigin::Cli,
     );
     let mut settings = Settings::default();
-    settings.clis[0].executable = fake_codex.to_string_lossy().into_owned();
+    for cli in &mut settings.clis {
+        cli.executable = fake_codex.to_string_lossy().into_owned();
+    }
     manager.save_settings(settings).await.unwrap();
     let stop = CancellationToken::new();
     let state = crate::AppState {
@@ -237,6 +239,37 @@ printf '%s\n' '{"type":"turn.completed"}'
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].event.client_name, "wire-test");
     assert_eq!(history[0].event.transport, "http");
+    let listed = rpc("tools/call", json!({"name":"cli_list","arguments":{}})).await;
+    let listed = &listed.last().unwrap()["result"];
+    assert_eq!(listed["isError"], false, "{listed}");
+    let clis: Vec<pivor_core::CliStatus> =
+        serde_json::from_str(listed["content"][0]["text"].as_str().unwrap()).unwrap();
+    let deepseek = clis
+        .iter()
+        .find(|cli| cli.config.id == CliId::Deepseek)
+        .unwrap();
+    let capabilities = &deepseek.capabilities;
+    assert!(capabilities.model_override);
+    assert!(capabilities.reasoning_override);
+    assert!(capabilities.cancellation);
+    assert!(capabilities.resume);
+    assert!(!capabilities.output_schema);
+    assert!(!capabilities.interactive_approval);
+    let bare_model = rpc(
+        "tools/call",
+        json!({"name":"cli_models","arguments":{"cli_id":"deepseek","model":"deepseek-flash"}}),
+    )
+    .await;
+    let error = &bare_model.last().unwrap()["result"];
+    assert_eq!(error["isError"], true);
+    assert_eq!(error["structuredContent"]["code"], "invalid_request");
+    assert!(
+        error["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("provider/model")
+    );
+
     let schema = json!({"type":"object"});
     let task_request: StartTaskRequest = serde_json::from_value(json!({
         "cli_id":"codex","cwd":data_dir,"prompt":"Review the notes","files":["./notes.txt"],"output_schema":schema
@@ -346,14 +379,6 @@ printf '%s\n' '{"type":"turn.completed"}'
     );
     manager.cancel(&queued.id, None).await.unwrap();
     manager.cancel(&running.id, None).await.unwrap();
-    let mut settings = manager.settings().await.unwrap();
-    settings
-        .clis
-        .iter_mut()
-        .find(|cli| cli.id == CliId::Claude)
-        .unwrap()
-        .executable = fake_codex.to_string_lossy().into_owned();
-    manager.save_settings(settings).await.unwrap();
     let catalog = rpc(
         "tools/call",
         json!({"name":"cli_models","arguments":{"cli_id":"claude"}}),

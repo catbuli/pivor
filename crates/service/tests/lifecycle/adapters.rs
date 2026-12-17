@@ -1,5 +1,34 @@
 use super::*;
 
+pub(super) fn assert_deepseek_patch(
+    workspace: &std::path::Path,
+    provider: &str,
+    model: &str,
+    effort: Option<&str>,
+) {
+    let patch: Vec<Value> = serde_yaml_ng::from_slice(
+        &std::fs::read(workspace.join("fixture-harness-runtime.yml")).unwrap(),
+    )
+    .unwrap();
+    let entry = patch
+        .iter()
+        .find(|entry| entry["id"] == "agent-default-model")
+        .unwrap();
+    let config = &entry["config"];
+    assert_eq!(config["provider"], provider);
+    assert_eq!(config["model"], model);
+    match effort {
+        Some(effort) => assert_eq!(config["reasoningEffort"], effort),
+        None => assert!(config.get("reasoningEffort").is_none(), "{config:?}"),
+    }
+    let arguments = fixture_arguments(workspace);
+    let path = arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--patch")
+        .unwrap();
+    assert!(!std::path::Path::new(&path[1]).exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn slow_version_finishes_in_the_background_and_is_shared_by_submissions() {
@@ -403,7 +432,7 @@ async fn deepseek_enforces_permissions_model_and_terminal_outcomes() {
             .await
             .unwrap_err()
             .code,
-        "unsupported_model_override"
+        "invalid_request"
     );
     let cli = settings
         .clis
@@ -486,11 +515,20 @@ async fn deepseek_refreshes_native_defaults_on_resume_and_rejects_broken_configu
     let first = harness.client.start(&request).await.unwrap();
     let first = harness.finished(&first.id).await;
     assert_eq!(first.state, TaskState::Succeeded);
-    assert_eq!(first.resolved_model.as_deref(), Some("deepseek-flash"));
+    assert_eq!(
+        first.resolved_model.as_deref(),
+        Some("deepseek-official/deepseek-flash")
+    );
     assert_eq!(first.resolved_reasoning_effort.as_deref(), Some("max"));
     assert_eq!(first.model, None);
     assert_eq!(first.reasoning_effort, None);
     let runtime_path = harness.workspace.join("fixture-harness-runtime.yml");
+    assert_deepseek_patch(
+        &harness.workspace,
+        "deepseek-official",
+        "deepseek-flash",
+        Some("max"),
+    );
     let original = std::fs::read(&runtime_path).unwrap();
     let mut web: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&original).unwrap();
     assert_eq!(web[0]["config"]["provider"], "deepseek-official");
@@ -513,7 +551,10 @@ async fn deepseek_refreshes_native_defaults_on_resume_and_rejects_broken_configu
         let resumed = harness.finished(&resumed.id).await;
         assert_eq!(resumed.state, TaskState::Succeeded);
         assert_eq!(resumed.provider_session_id, first.provider_session_id);
-        assert_eq!(resumed.resolved_model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(
+            resumed.resolved_model.as_deref(),
+            Some(format!("{provider}/deepseek-flash").as_str())
+        );
         assert_eq!(resumed.resolved_reasoning_effort.as_deref(), Some(effort));
         assert_eq!(resumed.model, None);
         assert_eq!(resumed.reasoning_effort, None);
@@ -523,13 +564,50 @@ async fn deepseek_refreshes_native_defaults_on_resume_and_rejects_broken_configu
         assert_eq!(actual[0]["config"], web[0]["config"]);
         assert_eq!(actual[0]["config"]["model"], model);
         assert_eq!(actual[3]["config"], web[3]["config"]);
-        let args: Vec<String> = serde_json::from_slice(
-            &std::fs::read(harness.workspace.join("fixture-args.json")).unwrap(),
-        )
-        .unwrap();
-        let patch = args.windows(2).find(|pair| pair[0] == "--patch").unwrap();
-        assert!(!std::path::Path::new(&patch[1]).exists());
+        assert_deepseek_patch(&harness.workspace, provider, "deepseek-flash", Some(effort));
     }
+    let mut continuation = harness.continuation(&latest_id, "override defaults");
+    continuation.model = Some("deepseek-account/deepseek-flash".into());
+    continuation.reasoning_effort = Some("max".into());
+    let overridden = harness.client.resume(&continuation).await.unwrap();
+    let overridden = harness.finished(&overridden.id).await;
+    assert_eq!(overridden.state, TaskState::Succeeded, "{overridden:?}");
+    assert_eq!(overridden.provider_session_id, first.provider_session_id);
+    assert_eq!(overridden.session_id, first.session_id);
+    assert_eq!(overridden.model, continuation.model);
+    assert_eq!(overridden.reasoning_effort, continuation.reasoning_effort);
+    assert_eq!(overridden.resolved_model, continuation.model);
+    assert_eq!(
+        overridden.resolved_reasoning_effort,
+        continuation.reasoning_effort
+    );
+    assert_deepseek_patch(
+        &harness.workspace,
+        "deepseek-account",
+        "deepseek-flash",
+        Some("max"),
+    );
+    let resumed = harness
+        .client
+        .resume(&harness.continuation(&overridden.id, "restore defaults"))
+        .await
+        .unwrap();
+    let resumed = harness.finished(&resumed.id).await;
+    assert_eq!(resumed.state, TaskState::Succeeded, "{resumed:?}");
+    assert_eq!(resumed.provider_session_id, first.provider_session_id);
+    assert_eq!(resumed.session_id, first.session_id);
+    assert_eq!(
+        resumed.resolved_model.as_deref(),
+        Some("third-party/deepseek-flash")
+    );
+    assert_eq!(resumed.resolved_reasoning_effort.as_deref(), Some("low"));
+    assert_deepseek_patch(
+        &harness.workspace,
+        "third-party",
+        "deepseek-flash",
+        Some("low"),
+    );
+
     std::fs::write(harness.workspace.join("fixture-harness-web.yml"), "[]\n").unwrap();
     std::fs::remove_file(harness.workspace.join("fixture-args.json")).unwrap();
     let failed = harness.client.start(&request).await.unwrap();

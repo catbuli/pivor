@@ -275,7 +275,15 @@ async fn stdio_bridge_uses_running_service_and_disconnect_keeps_it_alive() {
     }
     let models = tools.iter().find(|tool| tool.name == "cli_models").unwrap();
     assert!(models.input_schema["properties"]["cli_id"].is_object());
+    assert!(models.input_schema["properties"]["model"].is_object());
     assert!(models.input_schema["properties"].get("agent_id").is_none());
+    assert!(
+        !models.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field == "model")
+    );
     let resume = tools
         .iter()
         .find(|tool| tool.name == "task_resume")

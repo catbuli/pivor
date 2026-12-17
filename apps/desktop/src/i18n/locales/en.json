@@ -61,7 +61,7 @@
   "cli.versionChecking": "Checking version…",
   "cli.cliStartupFailed": "CLI startup failed",
   "cli.executionSettings": "Execution Settings",
-  "cli.harnessProfiles": "MCP uses the Web profile. Tasks use the headless profile.",
+  "cli.harnessProfiles": "MCP uses the Web profile. Tasks use the headless profile. Models and credentials are managed in Harness Web.",
   "cli.hermesPermissions": "Tasks use Hermes CLI permissions. Verify gateway task cancellation in Hermes.",
   "cli.mcpConflict": "MCP conflict",
   "cli.mcpFailed": "MCP check failed",
@@ -959,5 +959,11 @@
   "agents.errorDescriptionTooLong": "Description must be 512 characters or fewer.",
   "agents.errorInstructionsTooLong": "Role instructions must be 8192 bytes or fewer.",
   "agents.errorPermissionExceedsCli": "Preset permission cannot exceed the bound local CLI limit.",
-  "agents.errorHermesReadOnly": "Hermes does not support read-only mode."
+  "agents.errorHermesReadOnly": "Hermes does not support read-only mode.",
+  "models.deepseekHint": "Choose from the providers and models configured in Harness Web, or leave empty to use the Harness Web default. Reasoning effort is queried on demand after you switch models.",
+  "models.deepseekEffortHint": "Override the reasoning effort of the selected model for new tasks. When left empty, new tasks on the same route keep the Harness Web reasoning effort, while switching models or providers uses the target model's default. In an Agent preset, the CLI configuration applies first.",
+  "models.effortLoading": "Loading reasoning effort for this model…",
+  "models.effortLoadFailed": "Could not load reasoning effort for this model: {{error}} Refresh to retry.",
+  "models.effortUnsupported": "This model does not support reasoning effort.",
+  "models.legacyBareModel": "The model \"{{model}}\" uses an outdated format and cannot start tasks. Choose a model from the catalog again."
 }

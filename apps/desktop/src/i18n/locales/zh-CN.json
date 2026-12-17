@@ -61,7 +61,7 @@
   "cli.versionChecking": "正在检查版本…",
   "cli.cliStartupFailed": "CLI 启动失败",
   "cli.executionSettings": "执行配置",
-  "cli.harnessProfiles": "MCP 使用 Web profile，任务使用 headless profile。",
+  "cli.harnessProfiles": "MCP 使用 Web profile，任务使用 headless profile。模型与认证配置由 Harness Web 管理。",
   "cli.hermesPermissions": "Hermes 沿用 CLI 权限，取消网关任务需在 Hermes 确认。",
   "cli.mcpConflict": "MCP 冲突",
   "cli.mcpFailed": "MCP 自检未通过",
@@ -959,5 +959,11 @@
   "agents.errorDescriptionTooLong": "描述不能超过 512 个字符。",
   "agents.errorInstructionsTooLong": "角色指令不能超过 8192 字节。",
   "agents.errorPermissionExceedsCli": "预设权限不能高于绑定本机 CLI 的权限上限。",
-  "agents.errorHermesReadOnly": "Hermes 不支持只读权限。"
+  "agents.errorHermesReadOnly": "Hermes 不支持只读权限。",
+  "models.deepseekHint": "从 Harness Web 已配置的提供商和模型中选择，留空沿用 Harness Web 的默认模型。切换模型后会按需查询该模型支持的推理强度。",
+  "models.deepseekEffortHint": "覆盖所选模型在新任务中的推理强度。留空时，同一路由的新任务沿用 Harness Web 的推理强度，切换模型或提供商后使用目标模型的默认值；在 Agent 预设中优先沿用 CLI 配置。",
+  "models.effortLoading": "正在读取该模型的推理强度…",
+  "models.effortLoadFailed": "无法读取该模型的推理强度：{{error}} 点击刷新可重试。",
+  "models.effortUnsupported": "该模型不支持调整推理强度。",
+  "models.legacyBareModel": "模型「{{model}}」使用旧格式，无法启动任务。请从目录重新选择模型。"
 }

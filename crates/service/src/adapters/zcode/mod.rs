@@ -163,6 +163,7 @@ pub(super) async fn model_catalog(home: Option<&Path>) -> CliModelCatalog {
                 name: model.clone(),
                 reasoning_efforts: reasoning_levels(),
                 default_reasoning_effort: None,
+                reasoning_efforts_known: None,
             })
             .collect(),
         default_model,

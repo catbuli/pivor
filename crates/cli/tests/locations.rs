@@ -3,11 +3,12 @@
 use pivor_client::ServiceClient;
 use pivor_core::*;
 use std::{
+    collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Output, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::process::{Child, Command};
 
@@ -566,7 +567,7 @@ async fn isolated_manifest_rejects_redirected_directories_and_hides_external_pro
 }
 
 #[tokio::test]
-async fn hermes_probes_and_tasks_use_the_managed_profile_and_deepseek_keeps_native_exports() {
+async fn hermes_uses_the_managed_profile_and_deepseek_isolates_model_discovery() {
     for named in [false, true] {
         let variables = named
             .then_some(("HERMES_HOME", "$HOME/profiles/work"))
@@ -596,19 +597,86 @@ esac
             r#"
 printf '%s %s\n' "$DSH_HOME" "$2" >> "$HOME/dsh-roots"
 if [ "$1" = --version ]; then echo 'dsh 1.0.0'; exit; fi
+if [ "$DSH_HOME" != "$HOME/dsh-work" ]; then
+  profile="$DSH_HOME/profiles/$2"
+  mkdir -p "$profile"
+  printf 'generated' > "$profile/cordis.yml"
+  if [ "$2" = web ]; then
+    [ -f "$profile/package.json" ] && [ -f "$profile/compatibility.json" ] || exit 10
+    [ ! -e "$DSH_HOME/.credentials.yaml" ] && [ ! -e "$DSH_HOME/.env" ] || exit 11
+    [ "$(cat "$DSH_HOME/cordis.patch.yml")" = 'home patch' ] || exit 12
+    [ "$(cat "$profile/cordis.patch.yml")" = 'web patch' ] || exit 13
+  fi
+fi
 if [ "$3" = --dump-config ]; then
-  echo '- {id: agent-default-model, name: model, config: {provider: fixture, model: selected}}'
-  for entry in llm-deepseek llm-deepseek-account llm-pi-ai credentials authorization deepseek-account; do
-    echo "- {id: $entry, name: fixture-$entry}"
+  cat <<'YAML'
+- id: agent-default-model
+  name: model
+  config: {provider: fixture, model: selected}
+YAML
+  for entry in llm-deepseek llm-deepseek-account llm-pi-ai authorization deepseek-account; do
+    printf '%s\n' "- id: $entry" "  name: fixture-$entry"
+  done
+  printf '%s\n' '- id: credentials' "  name: '@deepseek-ai/dsh-credentials-local'"
+  if [ "$2" = acp ]; then
+    cat <<'YAML'
+- id: acp
+  name: '@deepseek-ai/dsh-acp'
+  config: {provider: fixture, model: selected}
+- id: session-persistence-jsonl
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+  config: {root: native-sessions}
+- id: storage-json
+  name: '@deepseek-ai/dsh-storage-json'
+  config: {root: native-storages}
+- id: session-query-sqlite
+  name: '@deepseek-ai/dsh-session-query-sqlite'
+- id: session-title-llm
+  name: '@deepseek-ai/dsh-session-title-llm'
+YAML
+  fi
+  exit
+fi
+if [ "$2" = acp ]; then
+  [ "$3" = --patch ] && [ -f "$4" ] || exit 1
+  [ -L "$DSH_HOME/.credentials.yaml" ] && [ "$(cat "$DSH_HOME/.credentials.yaml")" = 'fixture token' ] || exit 14
+  [ -L "$DSH_HOME/.env" ] && [ "$(cat "$DSH_HOME/.env")" = 'DSH_TEST=1' ] || exit 15
+  printf 'atomic replacement' > "$DSH_HOME/.credentials.yaml.tmp"
+  mv -f "$DSH_HOME/.credentials.yaml.tmp" "$DSH_HOME/.credentials.yaml"
+  while IFS= read -r request; do
+    id=$(printf '%s\n' "$request" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+    [ -n "$id" ] || exit 1
+    case "$request" in
+      *'"method":"initialize"'*) result='{"protocolVersion":1}' ;;
+      *'"method":"session/new"'*) result='{"sessionId":"acp-fixture","configOptions":[{"id":"model","currentValue":"[\"fixture\",\"selected\"]","options":[{"group":"fixture","options":[{"value":"[\"fixture\",\"selected\"]"},{"value":"[\"fixture\",\"vendor/model\"]"}]}]}]}' ;;
+      *'"method":"session/set_config_option"'*'\"fixture\",\"vendor/model\"'*) result='{"configOptions":[{"id":"model","currentValue":"[\"fixture\",\"vendor/model\"]","options":[{"group":"fixture","options":[{"value":"[\"fixture\",\"selected\"]"},{"value":"[\"fixture\",\"vendor/model\"]"}]}]},{"id":"reasoning_effort","currentValue":"low","options":[{"value":"low"}]}]}' ;;
+      *'"method":"session/close"'*) result='{}' ;;
+      *) exit 1 ;;
+    esac
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
   done
   exit
 fi
+[ "$2" = headless ] && [ "$3" = --patch ] && [ -f "$4" ] && [ "$5" = --json ] || exit 1
 echo '{"type":"final","sessionId":"dsh1","text":"ok","reason":{"kind":"completed"}}'
 "#,
         );
-        let headless = home.join("dsh-work/profiles/headless/cordis.patch.yml");
-        fs::create_dir_all(headless.parent().unwrap()).unwrap();
-        fs::write(&headless, "control").unwrap();
+        let dsh = home.join("dsh-work");
+        let headless = dsh.join("profiles/headless/cordis.patch.yml");
+        for (name, contents) in [
+            ("cordis.patch.yml", "home patch"),
+            ("profiles/web/cordis.patch.yml", "web patch"),
+            ("profiles/web/cordis.yml", "web control"),
+            ("profiles/web/package.json", "{}"),
+            ("profiles/web/compatibility.json", "{}"),
+            ("profiles/headless/cordis.patch.yml", "control"),
+            (".credentials.yaml", "fixture token"),
+            (".env", "DSH_TEST=1"),
+        ] {
+            let path = dsh.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
         let clients = f.client.connections().await.unwrap();
         f.client.clis().await.unwrap();
         assert!(!home.join("hermes-roots").exists());
@@ -639,9 +707,33 @@ echo '{"type":"final","sessionId":"dsh1","text":"ok","reason":{"kind":"completed
                 cli_id: CliId::Hermes,
                 executable: hermes.executable.clone().unwrap(),
                 refresh: false,
+                model: None,
             })
             .await
             .unwrap();
+        let before = harness_tree(&dsh);
+        let catalog = f
+            .client
+            .cli_models(&CliModelsRequest {
+                cli_id: CliId::Deepseek,
+                refresh: false,
+                model: Some("fixture/vendor/model".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(harness_tree(&dsh), before);
+        assert!(
+            catalog.model_list_supported && catalog.model_override && catalog.reasoning_override
+        );
+        assert_eq!(catalog.default_model.as_deref(), Some("fixture/selected"));
+        let selected = catalog
+            .models
+            .iter()
+            .find(|model| model.id == "fixture/vendor/model")
+            .unwrap();
+        assert_eq!(selected.reasoning_efforts_known, Some(true));
+        assert_eq!(selected.reasoning_efforts, ["low"]);
+        assert_eq!(selected.default_reasoning_effort.as_deref(), Some("low"));
         for id in [CliId::Hermes, CliId::Deepseek] {
             let started = f.client.start(&f.task(id)).await.unwrap();
             f.wait(started.id).await;
@@ -657,13 +749,29 @@ echo '{"type":"final","sessionId":"dsh1","text":"ok","reason":{"kind":"completed
                 .contains("--profile default"),
             !named
         );
-        let dsh = home.join("dsh-work");
         let records = fs::read_to_string(home.join("dsh-roots")).unwrap();
-        let profiles: Vec<_> = records
+        let invocations: Vec<_> = records
             .lines()
-            .map(|line| line.strip_prefix(dsh.to_str().unwrap()).unwrap().trim())
+            .map(|line| line.rsplit_once(' ').unwrap())
             .collect();
-        assert_eq!(profiles, ["", "web", "headless", "headless"]);
+        assert_eq!(
+            invocations
+                .iter()
+                .map(|(_, profile)| *profile)
+                .collect::<Vec<_>>(),
+            ["", "web", "acp", "acp", "web", "headless", "headless"]
+        );
+        for index in [0, 4, 5, 6] {
+            assert_eq!(Path::new(invocations[index].0), dsh);
+        }
+        let web_home = Path::new(invocations[1].0);
+        let acp_home = Path::new(invocations[2].0);
+        assert_ne!(web_home, acp_home);
+        assert_eq!(Path::new(invocations[3].0), acp_home);
+        for root in [web_home, acp_home] {
+            assert!(!root.starts_with(&dsh));
+            assert!(!root.exists());
+        }
         f.client
             .install_mcp(&InstallMcpRequest {
                 confirm_target: true,
@@ -675,6 +783,31 @@ echo '{"type":"final","sessionId":"dsh1","text":"ok","reason":{"kind":"completed
         assert!(home.join(".dsh/skills/pivor/SKILL.md").is_file());
         f.stop().await;
     }
+}
+
+fn harness_tree(root: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)> {
+    fn walk(
+        root: &Path,
+        path: &Path,
+        manifest: &mut BTreeMap<PathBuf, (SystemTime, Option<Vec<u8>>)>,
+    ) {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        let contents = if metadata.is_dir() {
+            for child in fs::read_dir(path).unwrap() {
+                walk(root, &child.unwrap().path(), manifest);
+            }
+            None
+        } else {
+            Some(fs::read(path).unwrap())
+        };
+        manifest.insert(
+            path.strip_prefix(root).unwrap().into(),
+            (metadata.modified().unwrap(), contents),
+        );
+    }
+    let mut manifest = BTreeMap::new();
+    walk(root, root, &mut manifest);
+    manifest
 }
 
 async fn wait_for_file(path: &Path) {
@@ -729,6 +862,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
     let query = CliModelsRequest {
         cli_id: CliId::Codex,
         refresh: false,
+        model: None,
     };
     let old = tokio::spawn(async move { client.cli_models(&query).await.unwrap() });
     wait_for_file(&root.join("pending")).await;
@@ -737,6 +871,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}' '{"type":"item.c
     let query = CliModelsRequest {
         cli_id: CliId::Codex,
         refresh: false,
+        model: None,
     };
     let new = tokio::time::timeout(Duration::from_secs(4), f.client.cli_models(&query))
         .await

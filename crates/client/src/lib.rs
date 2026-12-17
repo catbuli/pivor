@@ -681,6 +681,7 @@ impl ServiceClient {
             cli_id: cli.id,
             executable: cli.executable,
             refresh: request.refresh,
+            model: request.model.clone(),
         })
         .await
     }

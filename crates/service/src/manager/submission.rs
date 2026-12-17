@@ -616,13 +616,24 @@ impl TaskManager {
             request.reasoning_effort.as_deref(),
         )?;
         let environment = self.executable_environment(false).await;
-        if let Some(effort) = &request.reasoning_effort
+        if config.id == CliId::Deepseek {
+            config.model = self
+                .0
+                .models
+                .resolve_deepseek_model(
+                    &config.executable,
+                    &environment,
+                    config.model.as_deref(),
+                    request.reasoning_effort.as_deref(),
+                )
+                .await?;
+        } else if let Some(effort) = &request.reasoning_effort
             && config.id != CliId::Zcode
         {
             let catalog = self
                 .0
                 .models
-                .query(config.id, &config.executable, &environment, false)
+                .query(config.id, &config.executable, &environment, false, None)
                 .await?;
             let selected = config.model.as_deref().or_else(|| {
                 if origin.previous_turn().is_none() {
@@ -697,6 +708,7 @@ impl TaskManager {
                     context,
                     &settings,
                     &environment,
+                    &self.0.models,
                     &self.0.data_dir,
                     self.summary_timeout(),
                     inputs::handoff_budget(&request, input.instructions.as_deref())?,

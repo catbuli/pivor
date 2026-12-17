@@ -16,6 +16,7 @@ import {
   executableCheckDetail,
 } from '@/lib/cli-labels'
 import type { McpConnections } from '@/lib/use-mcp-connections'
+import { modelCatalogKey } from '@/lib/model-selection'
 import { McpConnection } from '@/pages/cli/mcp-connection'
 import { ExecutionLocation } from '@/pages/cli/locations'
 import { ModelSettings, ZcodeModelSettings } from '@/pages/cli/model-settings'
@@ -282,7 +283,7 @@ export function CliPage({
             />
           ) : (
             <ModelSettings
-              key={JSON.stringify([cli.id, cli.executable, path])}
+              key={modelCatalogKey(cli.id, cli.executable, path)}
               cli={cli}
               capabilities={status?.capabilities}
               resolvedPath={path}

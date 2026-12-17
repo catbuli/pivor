@@ -1,9 +1,31 @@
 import { useI18n } from '@/i18n'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { List, RefreshCw } from 'lucide-react'
-import { api, errorMessage } from '@/api'
-import type { CliCapabilities, CliConfig, CliId, CliModelCatalog } from '@/bindings'
+import { errorMessage } from '@/api'
+import type { CliCapabilities, CliConfig, CliModelCatalog } from '@/bindings'
 import { cliNames } from '@/lib/cli-labels'
+import {
+  catalogOnlyModels,
+  fetchModelCatalog,
+  fetchModelEfforts,
+  isLegacyBareModel,
+  modelCatalogCache,
+  modelCatalogKey,
+  modelChangeEffort,
+  modelQueryDelayMs,
+  reasoningEffortOptions,
+  routedModelLabel,
+  selectCatalogModel,
+  settlePendingEffort,
+  type PendingEffort,
+} from '@/lib/model-selection'
 import { useToast } from '@/lib/use-toast'
 import { Button } from '@/ui/components/button'
 import { SettingRow } from '@/components/shared/setting-row'
@@ -21,6 +43,7 @@ type Props = {
   fallbackModel?: string | null
   fallbackReasoningEffort?: string | null
   onEnvironmentChanged?: () => Promise<void>
+  onPendingEffortChange?: (pending: boolean) => void
   onChange: (patch: Partial<CliConfig>) => void
 }
 
@@ -31,14 +54,14 @@ type Query = {
   error?: string
 }
 
-const catalogCache = new Map<string, CliModelCatalog>()
+type EffortQuery = {
+  model: string
+  error?: string
+}
 
-function catalogCacheKey(
-  cliId: CliId,
-  executable: string,
-  resolvedPath: string | null,
-) {
-  return JSON.stringify([cliId, executable, resolvedPath ?? ''])
+type AttemptedEfforts = {
+  key: string
+  models: Set<string>
 }
 
 const zcodeSelections = [
@@ -148,17 +171,30 @@ export function ModelSettings({
   fallbackModel,
   fallbackReasoningEffort,
   onEnvironmentChanged,
+  onPendingEffortChange,
   onChange,
 }: Props) {
   const { t } = useI18n()
   const executableFound = !!resolvedPath
-  const key = catalogCacheKey(cli.id, cli.executable, resolvedPath)
+  const catalogOnly = catalogOnlyModels(cli.id)
+  const key = modelCatalogKey(cli.id, cli.executable, resolvedPath)
   const [query, setQuery] = useState<Query | null>(() => {
-    const cached = catalogCache.get(key)
+    const cached = modelCatalogCache.get(key)
     return cached ? { key, catalog: cached, loading: false } : null
   })
   const [manualModel, setManualModel] = useState(false)
+  const [effortQuery, setEffortQuery] = useState<EffortQuery | null>(null)
+  const [pendingEffort, setPendingEffort] = useState<PendingEffort | null>(null)
   const generation = useRef(0)
+  const effortGeneration = useRef(0)
+  const attempted = useRef<AttemptedEfforts>({ key, models: new Set() })
+  useEffect(
+    () => () => {
+      generation.current += 1
+      effortGeneration.current += 1
+    },
+    [],
+  )
   const notify = useToast()
   const supported =
     !capabilities ||
@@ -167,25 +203,36 @@ export function ModelSettings({
   const load = useCallback(
     async (refresh: boolean) => {
       const current = ++generation.current
+      effortGeneration.current += 1
       const executable = cli.executable
+      const catalogFor = (previous: Query | null) =>
+        previous?.key === key ? previous.catalog : modelCatalogCache.get(key)
       setQuery((previous) => ({
         key,
-        catalog:
-          previous?.key === key ? previous.catalog : catalogCache.get(key),
+        catalog: catalogFor(previous),
         loading: true,
       }))
+      setEffortQuery((previous) => (previous?.error ? previous : null))
       try {
-        const catalog = await api.cliModels({
-          cli_id: cli.id,
-          executable,
-          refresh,
+        const catalog = await fetchModelCatalog({
+          key,
+          request: { cli_id: cli.id, executable, refresh },
+          current: () => current === generation.current,
         })
-        catalogCache.set(key, catalog)
-        if (current === generation.current) {
-          setQuery({ key, catalog, loading: false })
-          if (refresh)
-            notify({ tone: 'success', message: () => t('models.refreshed') })
+        if (!catalog) {
+          if (current === generation.current)
+            setQuery((previous) => ({
+              key,
+              catalog: modelCatalogCache.get(key) ?? previous?.catalog,
+              loading: false,
+            }))
+          return
         }
+        attempted.current = { key, models: new Set() }
+        setEffortQuery(null)
+        setQuery({ key, catalog, loading: false })
+        if (refresh)
+          notify({ tone: 'success', message: () => t('models.refreshed') })
       } catch (error) {
         if (current !== generation.current) return
         const message = errorMessage(error)
@@ -196,8 +243,7 @@ export function ModelSettings({
           })
         setQuery((previous) => ({
           key,
-          catalog:
-            previous?.key === key ? previous.catalog : catalogCache.get(key),
+          catalog: catalogFor(previous),
           loading: false,
           error: message,
         }))
@@ -208,14 +254,47 @@ export function ModelSettings({
     },
     [cli.id, cli.executable, key, notify, t, onEnvironmentChanged],
   )
+  const loadEfforts = useCallback(
+    async (model: string) => {
+      const current = ++effortGeneration.current
+      if (attempted.current.key !== key)
+        attempted.current = { key, models: new Set() }
+      setEffortQuery({ model })
+      try {
+        const catalog = await fetchModelEfforts({
+          key,
+          request: {
+            cli_id: cli.id,
+            executable: cli.executable,
+            refresh: false,
+            model,
+          },
+          current: () => current === effortGeneration.current,
+        })
+        if (current !== effortGeneration.current) return
+        attempted.current.models.add(model)
+        setEffortQuery(null)
+        if (catalog) setQuery({ key, catalog, loading: false })
+      } catch (error) {
+        if (current !== effortGeneration.current) return
+        setEffortQuery({ model, error: errorMessage(error) })
+      }
+    },
+    [cli.id, cli.executable, key],
+  )
 
   useEffect(() => {
-    if (disabled || !supported || !executableFound || catalogCache.has(key))
+    if (
+      disabled ||
+      !supported ||
+      !executableFound ||
+      modelCatalogCache.has(key)
+    )
       return
     const request = generation.current
     const timer = window.setTimeout(() => {
       if (generation.current === request) void load(false)
-    }, 400)
+    }, modelQueryDelayMs)
     return () => {
       window.clearTimeout(timer)
       generation.current += 1
@@ -224,45 +303,134 @@ export function ModelSettings({
 
   const current = query?.key === key ? query : null
   const catalog = current?.catalog
+  const catalogLoading = current?.loading ?? false
   const modelSupported =
     catalog?.model_override ?? capabilities?.model_override ?? false
   const reasoningSupported =
     catalog?.reasoning_override ?? capabilities?.reasoning_override ?? false
   const modelOverride = cli.model?.trim() || null
-  const selected = catalog?.models.find(
-    (model) =>
-      model.id === (modelOverride ?? fallbackModel ?? catalog.default_model),
+  const effectiveModel =
+    modelOverride ?? fallbackModel ?? catalog?.default_model ?? null
+  const selected = selectCatalogModel(catalog, modelOverride, fallbackModel)
+  const effortLookup =
+    catalogOnly &&
+    reasoningSupported &&
+    selected?.reasoning_efforts_known === false
+      ? selected.id
+      : null
+
+  const activeEffortQuery =
+    effortQuery?.model === effortLookup ? effortQuery : null
+  const effortLoading = activeEffortQuery !== null && !activeEffortQuery.error
+  const effortError = activeEffortQuery?.error
+  const effortLookupPending =
+    !!effortLookup &&
+    !effortError &&
+    !(
+      attempted.current.key === key &&
+      attempted.current.models.has(effortLookup)
+    )
+
+  useEffect(() => {
+    setEffortQuery((previous) =>
+      previous?.model === effortLookup ? previous : null,
+    )
+    if (!effortLookup || !effortLookupPending || disabled || catalogLoading)
+      return
+    const request = effortGeneration.current
+    const timer = window.setTimeout(() => {
+      if (effortGeneration.current === request) void loadEfforts(effortLookup)
+    }, modelQueryDelayMs)
+    return () => {
+      window.clearTimeout(timer)
+      effortGeneration.current += 1
+      setEffortQuery((previous) => (previous?.error ? previous : null))
+    }
+  }, [
+    effortLookup,
+    effortLookupPending,
+    catalogLoading,
+    disabled,
+    key,
+    loadEfforts,
+  ])
+
+  const pendingOutcome = settlePendingEffort(
+    pendingEffort,
+    selected,
+    cli.reasoning_effort,
+    effortLookupPending,
   )
-  const efforts =
-    selected?.reasoning_efforts ??
-    catalog?.reasoning_efforts ??
-    capabilities?.reasoning_efforts ??
-    []
+  const effortPending = pendingOutcome === 'pending'
+  const pendingEffortConfirmed =
+    selected?.reasoning_efforts_known === true &&
+    pendingEffort?.model === selected.id
+
+  useLayoutEffect(() => {
+    if (!pendingEffortConfirmed) return
+    setPendingEffort(null)
+    if (pendingOutcome === 'clear') onChange({ reasoning_effort: null })
+  }, [onChange, pendingEffortConfirmed, pendingOutcome])
+
+  useLayoutEffect(() => {
+    onPendingEffortChange?.(effortPending)
+    if (effortPending && onPendingEffortChange)
+      return () => onPendingEffortChange(false)
+  }, [effortPending, onPendingEffortChange])
+
+  const { state: effortState, efforts } = reasoningEffortOptions({
+    cliId: cli.id,
+    model: selected,
+    catalog,
+    capabilities,
+    loading: effortLoading || catalogLoading,
+  })
+  const effortSelectable = effortState === 'known' || effortState === 'legacy'
+  const legacyBare = isLegacyBareModel(cli.id, effectiveModel)
   const effortMissing =
-    !!cli.reasoning_effort && !efforts.includes(cli.reasoning_effort)
+    !!cli.reasoning_effort &&
+    effortSelectable &&
+    !efforts.includes(cli.reasoning_effort)
   const inheritedEffortConflict =
-    catalog &&
-    modelOverride &&
+    !!catalog &&
+    !!modelOverride &&
     !cli.reasoning_effort &&
-    fallbackReasoningEffort &&
+    !!fallbackReasoningEffort &&
+    effortSelectable &&
     !efforts.includes(fallbackReasoningEffort)
+  const modelDisabled =
+    disabled || !modelSupported || (catalogOnly && catalogLoading)
+  const manualEntry =
+    !catalogOnly && (catalog?.model_list_supported !== true || manualModel)
+  const modelOptions = catalogOnly
+    ? (catalog?.models ?? []).map((model) => ({
+        id: model.id,
+        name: routedModelLabel(model.id, model.name),
+      }))
+    : (catalog?.models ?? [])
+  const canClearSavedEffort =
+    !!cli.reasoning_effort &&
+    (reasoningSupported || (catalogOnly && !effortSelectable))
+  const effortDisabled =
+    disabled ||
+    (!(reasoningSupported && effortSelectable) && !canClearSavedEffort)
 
   const selectModel = (model: string | null) => {
-    const next = catalog?.models.find(
-      (item) => item.id === (model ?? fallbackModel ?? catalog.default_model),
+    const next = selectCatalogModel(catalog, model, fallbackModel)
+    const effort = cli.reasoning_effort
+    const outcome = modelChangeEffort(cli.id, next, effort, catalog)
+    setPendingEffort(
+      outcome === 'pending' && next && effort
+        ? { model: next.id, effort }
+        : null,
     )
-    const allowed = next?.reasoning_efforts ?? catalog?.reasoning_efforts
     onChange({
       model,
-      ...(cli.reasoning_effort &&
-      allowed &&
-      !allowed.includes(cli.reasoning_effort)
-        ? { reasoning_effort: null }
-        : {}),
+      ...(outcome === 'clear' ? { reasoning_effort: null } : {}),
     })
   }
 
-  if (!supported)
+  if (!supported && !(catalogOnly && canClearSavedEffort))
     return (
       <SettingRow title={t('models.usesCli')} responsive>
         {null}
@@ -281,18 +449,26 @@ export function ModelSettings({
               {t(
                 !modelSupported
                   ? 'models.usesCli'
-                  : catalog?.model_list_supported
-                    ? 'models.catalogHint'
-                    : cli.id === 'claude'
-                      ? 'models.claudeHint'
-                      : 'models.manualHint',
+                  : catalogOnly
+                    ? 'models.deepseekHint'
+                    : catalog?.model_list_supported
+                      ? 'models.catalogHint'
+                      : cli.id === 'claude'
+                        ? 'models.claudeHint'
+                        : 'models.manualHint',
               )}
             </p>
-            {catalog?.model_list_supported &&
+            {catalog &&
               !catalog.models.length &&
-              !current?.loading && (
+              !catalogLoading &&
+              (catalog.model_list_supported || catalogOnly) && (
                 <p role="status">{t('models.noneListed')}</p>
               )}
+            {legacyBare && effectiveModel && (
+              <p className="text-warning">
+                {t('models.legacyBareModel', { model: effectiveModel })}
+              </p>
+            )}
             {current?.error && (
               <details className="group text-warning">
                 <summary className="cursor-pointer">
@@ -312,7 +488,7 @@ export function ModelSettings({
               type="button"
               size="icon-sm"
               preset="ghost"
-              disabled={disabled || current?.loading || !executableFound}
+              disabled={disabled || catalogLoading || !executableFound}
               aria-label={t(
                 cli.id === 'claude' && !catalog?.model_list_supported
                   ? 'models.refreshCapabilities'
@@ -328,10 +504,10 @@ export function ModelSettings({
             >
               <RefreshCw
                 aria-hidden="true"
-                className={current?.loading ? 'size-3.5 spin' : 'size-3.5'}
+                className={catalogLoading ? 'size-3.5 spin' : 'size-3.5'}
               />
             </Button>
-            {catalog?.model_list_supported !== true || manualModel ? (
+            {manualEntry ? (
               <div className="w-48 max-w-full sm:w-64">
                 <Input
                   id={`${idPrefix}model-${cli.id}`}
@@ -354,11 +530,11 @@ export function ModelSettings({
             ) : (
               <ModelSelect
                 id={`${idPrefix}model-${cli.id}`}
-                disabled={disabled || !modelSupported}
+                disabled={modelDisabled}
                 descriptionId={descriptionId}
                 defaultLabel={defaultLabel}
                 value={cli.model}
-                options={catalog.models}
+                options={modelOptions}
                 onChange={(model) => {
                   if (model === '__pivor_custom__') {
                     setManualModel(true)
@@ -410,9 +586,25 @@ export function ModelSettings({
           description={
             <div className="space-y-1">
               <p>
-                {t(reasoningSupported ? 'models.effortHint' : 'models.usesCli')}
+                {t(
+                  !reasoningSupported
+                    ? 'models.usesCli'
+                    : effortState === 'unsupported'
+                      ? 'models.effortUnsupported'
+                      : catalogOnly
+                        ? 'models.deepseekEffortHint'
+                        : 'models.effortHint',
+                )}
               </p>
-              {catalog && !current?.loading && effortMissing && (
+              {effortState === 'loading' && (
+                <p role="status">{t('models.effortLoading')}</p>
+              )}
+              {effortError && (
+                <p className="text-warning">
+                  {t('models.effortLoadFailed', { error: effortError })}
+                </p>
+              )}
+              {catalog && !catalogLoading && effortMissing && (
                 <p className="text-warning">{t('models.effortNotListed')}</p>
               )}
               {inheritedEffortConflict && (
@@ -429,12 +621,15 @@ export function ModelSettings({
           {(descriptionId) => (
             <ModelSelect
               id={`${idPrefix}effort-${cli.id}`}
-              disabled={disabled || !reasoningSupported}
+              disabled={effortDisabled}
               descriptionId={descriptionId}
               defaultLabel={defaultLabel}
               value={cli.reasoning_effort}
               options={efforts.map((id) => ({ id }))}
-              onChange={(value) => onChange({ reasoning_effort: value })}
+              onChange={(value) => {
+                setPendingEffort(null)
+                onChange({ reasoning_effort: value })
+              }}
             />
           )}
         </SettingRow>

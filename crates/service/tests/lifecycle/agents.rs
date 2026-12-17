@@ -1,4 +1,4 @@
-use super::*;
+use super::{adapters::assert_deepseek_patch, *};
 
 fn preset(id: &str) -> AgentConfig {
     AgentConfig {
@@ -496,6 +496,95 @@ async fn zcode_agent_resumes_ignore_presets_but_reject_explicit_model_changes() 
     assert_eq!(next.model, None);
     assert_eq!(next.reasoning_effort, None);
     assert_eq!(next.output, "zcode");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn deepseek_agent_uses_task_overrides_then_agent_cli_and_native_defaults() {
+    let h = Harness::new().await;
+    let mut settings = h.client.settings().await.unwrap();
+    let cli = settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap();
+    cli.model = Some("deepseek-account/deepseek-flash".into());
+    cli.reasoning_effort = Some("high".into());
+    let mut agent = AgentConfig {
+        cli_id: CliId::Deepseek,
+        model: Some("custom/deepseek-flash".into()),
+        reasoning_effort: Some("medium".into()),
+        ..preset("agt_deepseek")
+    };
+    settings.agents = vec![agent.clone()];
+    settings = h.client.save_settings(&settings).await.unwrap();
+    let listed = h.client.agents().await.unwrap();
+    assert_eq!(listed[0].model, agent.model);
+    assert_eq!(listed[0].reasoning_effort, agent.reasoning_effort);
+
+    let mut request = start_request(&h, "agt_deepseek", "remember:agent settings");
+    request.model = Some("deepseek-official/deepseek-flash".into());
+    request.reasoning_effort = Some("low".into());
+    let first = run(&h, &request).await;
+    assert_eq!(first.agent_id, Some(agent.id.clone()));
+    assert_eq!(first.model, request.model);
+    assert_eq!(first.reasoning_effort, request.reasoning_effort);
+    assert_deepseek_patch(
+        &h.workspace,
+        "deepseek-official",
+        "deepseek-flash",
+        Some("low"),
+    );
+
+    let preset_turn = resume(&h, &h.continuation(&first.id, "recall")).await;
+    assert_eq!(preset_turn.agent_id, first.agent_id);
+    assert_eq!(preset_turn.model, agent.model);
+    assert_eq!(preset_turn.reasoning_effort, agent.reasoning_effort);
+    assert_deepseek_patch(&h.workspace, "custom", "deepseek-flash", Some("medium"));
+
+    agent.model = None;
+    agent.reasoning_effort = None;
+    settings.agents[0] = agent;
+    settings = h.client.save_settings(&settings).await.unwrap();
+    let inherited = resume(&h, &h.continuation(&preset_turn.id, "recall")).await;
+    assert_eq!(
+        inherited.model.as_deref(),
+        Some("deepseek-account/deepseek-flash")
+    );
+    assert_eq!(inherited.reasoning_effort.as_deref(), Some("high"));
+    assert_deepseek_patch(
+        &h.workspace,
+        "deepseek-account",
+        "deepseek-flash",
+        Some("high"),
+    );
+
+    let cli = settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap();
+    cli.model = None;
+    cli.reasoning_effort = None;
+    h.client.save_settings(&settings).await.unwrap();
+    let native = resume(&h, &h.continuation(&inherited.id, "recall")).await;
+    assert_eq!(native.agent_id, first.agent_id);
+    assert_eq!(native.provider_session_id, first.provider_session_id);
+    assert_eq!(native.session_id, first.session_id);
+    assert_eq!(native.output, "agent settings");
+    assert_eq!(native.model, None);
+    assert_eq!(native.reasoning_effort, None);
+    assert_eq!(
+        native.resolved_model.as_deref(),
+        Some("deepseek-official/deepseek-flash")
+    );
+    assert_eq!(native.resolved_reasoning_effort.as_deref(), Some("max"));
+    assert_deepseek_patch(
+        &h.workspace,
+        "deepseek-official",
+        "deepseek-flash",
+        Some("max"),
+    );
     h.close().await;
 }
 

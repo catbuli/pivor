@@ -6,6 +6,7 @@ use crate::{
         execution::{ExecutionCompletion, ExecutionRequest},
         inputs, validation,
     },
+    models::ModelDiscovery,
 };
 use pivor_core::*;
 use serde::{Deserialize, Serialize};
@@ -104,6 +105,7 @@ pub(in crate::manager) async fn prepare_summary(
     context: &PreparedHandoffContext,
     settings: &Settings,
     environment: &ExecutableEnvironment,
+    models: &ModelDiscovery,
     data_dir: &Path,
     timeout_override: Option<Duration>,
     handoff_budget: usize,
@@ -150,6 +152,22 @@ pub(in crate::manager) async fn prepare_summary(
         config.reasoning_effort.as_deref(),
     )
     .map_err(|_| UnsupportedCapability)?;
+    if id == CliId::Deepseek {
+        config.model = models
+            .resolve_deepseek_model(
+                &config.executable,
+                environment,
+                config.model.as_deref(),
+                config.reasoning_effort.as_deref(),
+            )
+            .await
+            .map_err(|error| match error.code.as_str() {
+                "unsupported_model_override" | "unsupported_reasoning_effort" => {
+                    UnsupportedCapability
+                }
+                _ => Unavailable,
+            })?;
+    }
     let executable = environment
         .resolve(id, &config.executable)
         .ok_or(Unavailable)?;

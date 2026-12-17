@@ -23,13 +23,22 @@ use tokio::{
     time::Instant,
 };
 
-const MAX_QUERY_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_QUERY_BYTES: u64 = 2 * 1024 * 1024;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_CACHE_ENTRIES: usize = 32;
+const DEEPSEEK_TTL: Duration = Duration::from_secs(5 * 60);
 
+#[derive(Clone)]
 struct CacheEntry {
     queried_at: Option<Instant>,
+    expires_at: Option<Instant>,
     catalog: CliModelCatalog,
+}
+
+impl CacheEntry {
+    fn fresh(&self, now: Instant) -> bool {
+        self.expires_at.is_none_or(|expires| now < expires)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,10 +80,33 @@ impl ModelDiscovery {
         executable: &str,
         environment: &ExecutableEnvironment,
         refresh: bool,
+        model: Option<&str>,
+    ) -> Result<CliModelCatalog, ApiError> {
+        self.query_with_timeout(id, executable, environment, refresh, model, QUERY_TIMEOUT)
+            .await
+    }
+
+    async fn query_with_timeout(
+        &self,
+        id: CliId,
+        executable: &str,
+        environment: &ExecutableEnvironment,
+        refresh: bool,
+        model: Option<&str>,
+        timeout: Duration,
     ) -> Result<CliModelCatalog, ApiError> {
         if id == CliId::Zcode {
             return Ok(adapters::zcode_model_catalog(environment.home.as_deref()).await);
         }
+        let model = if id == CliId::Deepseek {
+            model
+                .map(adapters::deepseek::model::ModelRoute::parse)
+                .transpose()?
+                .map(|route| route.id())
+        } else {
+            None
+        };
+        let model = model.as_deref();
         let requested_at = Instant::now();
         let key = cache_key(id, executable, environment);
         let gate = {
@@ -88,38 +120,52 @@ impl ModelDiscovery {
             gate
         };
         let _query = gate.lock().await;
-        if let Some(entry) = self.cache.lock().await.get(&key)
-            && (!refresh
-                || entry
-                    .queried_at
-                    .is_some_and(|queried| queried >= requested_at))
-        {
-            return Ok(entry.catalog.clone());
+        let previous = self.cache.lock().await.get(&key).cloned();
+        let reusable = previous.as_ref().filter(|entry| {
+            entry.fresh(Instant::now())
+                && (!refresh
+                    || entry
+                        .queried_at
+                        .is_some_and(|queried| queried >= requested_at))
+        });
+        if let Some(entry) = reusable {
+            if let Some(model) = model {
+                let selected = entry.catalog.models.iter().find(|entry| entry.id == model);
+                if selected.is_some_and(|entry| entry.reasoning_efforts_known == Some(true)) {
+                    return Ok(entry.catalog.clone());
+                }
+                if selected.is_none() {
+                    return Err(unsupported_deepseek_model());
+                }
+            } else {
+                return Ok(entry.catalog.clone());
+            }
         }
-        let catalog = if !adapters::supports_model_override(id)
-            && !adapters::supports_reasoning_override(id)
-        {
-            adapters::unavailable_model_catalog(id)
+        let path = key.path.as_deref().ok_or_else(|| {
+            ApiError::new(
+                "cli_unavailable",
+                "CLI not found. Check the path and retry the model query",
+            )
+        })?;
+        let mut catalog = adapters::query_models(id, path, environment, model, timeout).await?;
+        let queried_at = Instant::now();
+        let (queried_at, expires_at) = if id == CliId::Deepseek {
+            if let Some(base) = reusable.filter(|entry| entry.fresh(queried_at)) {
+                merge_deepseek_efforts(&mut catalog, &base.catalog);
+                (base.queried_at, base.expires_at)
+            } else {
+                (Some(queried_at), Some(queried_at + DEEPSEEK_TTL))
+            }
         } else {
-            let path = key.path.as_deref().ok_or_else(|| {
-                ApiError::new(
-                    "cli_unavailable",
-                    "CLI not found. Check the path and retry the model query",
-                )
-            })?;
-            let directory = tempfile::tempdir().map_err(crate::internal)?;
-            let command = environment.command(id, path, directory.path());
-            let help = environment.command(id, path, directory.path());
-            tokio::time::timeout(QUERY_TIMEOUT, adapters::query_models(id, command, help))
-                .await
-                .map_err(|_| query_error("The query timed out. Check the CLI login and network connection, then try again"))??
+            (Some(queried_at), None)
         };
         let persisted = {
             let mut cache = self.cache.lock().await;
             cache.insert(
                 key.clone(),
                 CacheEntry {
-                    queried_at: Some(Instant::now()),
+                    queried_at,
+                    expires_at,
                     catalog: catalog.clone(),
                 },
             );
@@ -134,15 +180,19 @@ impl ModelDiscovery {
                 };
                 cache.remove(&oldest);
             }
-            self.cache_path.as_ref().map(|_| {
-                cache
-                    .iter()
-                    .map(|(entry_key, entry)| PersistedModelEntry {
-                        key: entry_key.clone(),
-                        catalog: entry.catalog.clone(),
-                    })
-                    .collect::<Vec<_>>()
-            })
+            self.cache_path
+                .as_ref()
+                .filter(|_| id != CliId::Deepseek)
+                .map(|_| {
+                    cache
+                        .iter()
+                        .filter(|(entry_key, _)| entry_key.id != CliId::Deepseek)
+                        .map(|(entry_key, entry)| PersistedModelEntry {
+                            key: entry_key.clone(),
+                            catalog: entry.catalog.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                })
         };
         if let (Some(cache_path), Some(entries)) = (self.cache_path.clone(), persisted) {
             let _ =
@@ -150,6 +200,49 @@ impl ModelDiscovery {
                     .await;
         }
         Ok(catalog)
+    }
+
+    pub(crate) async fn resolve_deepseek_model(
+        &self,
+        executable: &str,
+        environment: &ExecutableEnvironment,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Option<String>, ApiError> {
+        if model.is_none() && effort.is_none() {
+            return Ok(None);
+        }
+        let model = model
+            .map(adapters::deepseek::model::ModelRoute::parse)
+            .transpose()?
+            .map(|route| route.id());
+        let catalog = self
+            .query(
+                CliId::Deepseek,
+                executable,
+                environment,
+                false,
+                effort.and(model.as_deref()),
+            )
+            .await?;
+        let selected = model
+            .as_deref()
+            .or(catalog.default_model.as_deref())
+            .and_then(|id| catalog.models.iter().find(|model| model.id == id))
+            .ok_or_else(unsupported_deepseek_model)?;
+        if let Some(effort) = effort
+            && (selected.reasoning_efforts_known != Some(true)
+                || !selected
+                    .reasoning_efforts
+                    .iter()
+                    .any(|value| value == effort))
+        {
+            return Err(ApiError::new(
+                "unsupported_reasoning_effort",
+                "The selected DeepSeek model route does not advertise this reasoning effort. Refresh the model list and choose again",
+            ));
+        }
+        Ok(Some(selected.id.clone()))
     }
 
     pub async fn cached_efforts(
@@ -166,9 +259,42 @@ impl ModelDiscovery {
             .lock()
             .await
             .get(&key)
+            .filter(|entry| entry.fresh(Instant::now()))
             .map(|entry| entry.catalog.reasoning_efforts.clone())
             .unwrap_or_default()
     }
+}
+
+fn merge_deepseek_efforts(catalog: &mut CliModelCatalog, previous: &CliModelCatalog) {
+    for model in &mut catalog.models {
+        if model.reasoning_efforts_known != Some(true)
+            && previous.default_model.as_deref() != Some(model.id.as_str())
+            && let Some(previous) = previous
+                .models
+                .iter()
+                .find(|entry| entry.id == model.id && entry.reasoning_efforts_known == Some(true))
+        {
+            model
+                .reasoning_efforts
+                .clone_from(&previous.reasoning_efforts);
+            model
+                .default_reasoning_effort
+                .clone_from(&previous.default_reasoning_effort);
+            model.reasoning_efforts_known = Some(true);
+        }
+        for effort in &model.reasoning_efforts {
+            if !catalog.reasoning_efforts.contains(effort) {
+                catalog.reasoning_efforts.push(effort.clone());
+            }
+        }
+    }
+}
+
+pub(crate) fn unsupported_deepseek_model() -> ApiError {
+    ApiError::new(
+        "unsupported_model_override",
+        "The selected DeepSeek model route was not found in the Harness model catalog",
+    )
 }
 
 fn cache_key(id: CliId, executable: &str, environment: &ExecutableEnvironment) -> ModelKey {
@@ -201,12 +327,14 @@ fn load_persisted_cache(path: &Path) -> HashMap<ModelKey, CacheEntry> {
     };
     entries
         .into_iter()
+        .filter(|entry| entry.key.id != CliId::Deepseek)
         .take(MAX_CACHE_ENTRIES)
         .map(|entry| {
             (
                 entry.key,
                 CacheEntry {
                     queried_at: None,
+                    expires_at: None,
                     catalog: entry.catalog,
                 },
             )
@@ -240,6 +368,10 @@ fn save_persisted_cache(path: &Path, entries: &[PersistedModelEntry]) {
 
 pub fn query_error(message: impl Into<String>) -> ApiError {
     ApiError::new("model_query_failed", message)
+}
+
+pub(crate) fn query_timeout() -> ApiError {
+    query_error("The query timed out. Check the CLI login and network connection, then try again")
 }
 
 pub async fn text_query(mut command: Command, args: &[&str]) -> Result<String, ApiError> {
@@ -280,6 +412,24 @@ pub struct ModelRpc {
 }
 
 impl ModelRpc {
+    pub(crate) fn from_child(process: &mut ManagedChild) -> Result<Self, ApiError> {
+        let input = process
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| query_error("Could not send the CLI query"))?;
+        let output = process
+            .child
+            .stdout
+            .take()
+            .ok_or_else(|| query_error("Could not read the CLI query response"))?;
+        Ok(Self {
+            input,
+            output: BufReader::new(output.take(MAX_QUERY_BYTES + 1)).lines(),
+            next_id: 0,
+        })
+    }
+
     pub async fn notify(&mut self, method: &str, params: Value) -> Result<(), ApiError> {
         self.send(serde_json::json!({"method": method, "params": params}))
             .await
@@ -331,6 +481,70 @@ impl ModelRpc {
             "The CLI query connection closed or its output exceeded the 2 MiB limit",
         ))
     }
+
+    pub(crate) async fn acp_request(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params
+        }))
+        .await
+        .map_err(|_| query_error("Could not send the Harness ACP request"))?;
+        while let Some(line) = self
+            .output
+            .next_line()
+            .await
+            .map_err(|_| query_error("Could not read the Harness ACP response"))?
+        {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(method) = value["method"].as_str() {
+                if method == "session/request_permission"
+                    && value["jsonrpc"] == "2.0"
+                    && let Some(request_id) = value
+                        .get("id")
+                        .filter(|id| id.is_number() || id.is_string())
+                {
+                    let _ = self
+                        .send(serde_json::json!({
+                            "jsonrpc": "2.0", "id": request_id,
+                            "result": {"outcome": {"outcome": "cancelled"}}
+                        }))
+                        .await;
+                    return Err(ApiError::new(
+                        "model_query_cancelled",
+                        "Harness requested unexpected permission during model discovery",
+                    ));
+                }
+                continue;
+            }
+            if value["id"] != id {
+                continue;
+            }
+            if value["jsonrpc"] == "2.0" {
+                match (value.get("result"), value.get("error")) {
+                    (Some(result), None) => return Ok(result.clone()),
+                    (None, Some(error))
+                        if error["code"].as_i64().is_some() && error["message"].is_string() =>
+                    {
+                        return Err(query_error(format!("Harness ACP rejected {method}")));
+                    }
+                    _ => {}
+                }
+            }
+            return Err(query_error(format!(
+                "Harness returned an invalid ACP response to {method}"
+            )));
+        }
+        Err(query_error(
+            "The Harness ACP connection closed or its output exceeded the 2 MiB limit",
+        ))
+    }
 }
 
 pub async fn stream_query(mut command: Command, id: CliId) -> Result<CliModelCatalog, ApiError> {
@@ -339,23 +553,7 @@ pub async fn stream_query(mut command: Command, id: CliId) -> Result<CliModelCat
     }
     let mut process =
         ManagedChild::spawn_with_stdin(command, Stdio::piped()).map_err(crate::internal)?;
-    let mut rpc = ModelRpc {
-        input: process
-            .child
-            .stdin
-            .take()
-            .ok_or_else(|| query_error("Could not send the CLI query"))?,
-        output: BufReader::new(
-            process
-                .child
-                .stdout
-                .take()
-                .ok_or_else(|| query_error("Could not read the CLI query response"))?
-                .take(MAX_QUERY_BYTES + 1),
-        )
-        .lines(),
-        next_id: 0,
-    };
+    let mut rpc = ModelRpc::from_child(&mut process)?;
     let stderr = process
         .child
         .stderr

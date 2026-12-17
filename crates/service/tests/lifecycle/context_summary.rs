@@ -117,7 +117,7 @@ async fn disabled_and_legacy_settings_stay_compatible_and_slot_is_not_an_agent()
     settings.context_summary.model = Some("unsupported".into());
     assert_eq!(
         h.client.save_settings(&settings).await.unwrap_err().code,
-        "unsupported_model_override"
+        "invalid_request"
     );
     settings.context_summary.cli_id = Some(CliId::Codex);
     settings.context_summary.model = Some("fixture-fast".into());
@@ -129,6 +129,43 @@ async fn disabled_and_legacy_settings_stay_compatible_and_slot_is_not_an_agent()
     let saved = h.client.save_settings(&settings).await.unwrap();
     assert!(saved.agents.is_empty());
     assert!(h.client.agents().await.unwrap().is_empty());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn deepseek_context_summary_uses_read_only_headless_with_slot_overrides() {
+    let h = Harness::new().await;
+    let mut settings = h.client.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap()
+        .permission = PermissionMode::AllowEdits;
+    settings.context_summary = ContextSummaryConfig {
+        enabled: true,
+        cli_id: Some(CliId::Deepseek),
+        model: Some("custom/deepseek-flash".into()),
+        reasoning_effort: Some("medium".into()),
+    };
+    h.client.save_settings(&settings).await.unwrap();
+    let source = start(&h, "summary-source:success").await;
+    let target = handoff(&h, &request(&source, CliId::Codex)).await;
+    resolution(&target, ContextSummaryStatus::Summarized, None);
+    let summary = h.client.task(summary_id(&target)).await.unwrap();
+    assert_eq!(summary.kind, TaskKind::ContextSummary);
+    assert_eq!(summary.cli_id, CliId::Deepseek);
+    assert_eq!(summary.state, TaskState::Succeeded, "{summary:?}");
+    assert_eq!(summary.permission, Some(PermissionMode::ReadOnly));
+    assert_eq!(
+        summary.resolved_model.as_deref(),
+        Some("custom/deepseek-flash")
+    );
+    assert_eq!(summary.resolved_reasoning_effort.as_deref(), Some("medium"));
+    assert_eq!(summary.validation, Some(OutputValidation::Valid));
+    assert!(summary.provider_session_id.is_none());
+    assert!(!std::path::Path::new(&summary.cwd).exists());
+    assert_eq!(reference(&h)["context_summary"]["objective"], "plain JSON");
     h.close().await;
 }
 

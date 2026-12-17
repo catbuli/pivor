@@ -50,3 +50,55 @@ fn legacy_settings_keep_sandbox_network_and_extra_writes_disabled() {
             .all(|cli| cli.codex_sandbox == CodexSandboxConfig::default())
     );
 }
+
+#[test]
+fn model_requests_without_a_model_keep_legacy_defaults() {
+    let legacy = serde_json::json!({"cli_id": "deepseek"});
+    let request: CliModelsRequest = serde_json::from_value(legacy).unwrap();
+    assert_eq!(request.cli_id, CliId::Deepseek);
+    assert!(!request.refresh);
+    assert_eq!(request.model, None);
+    let legacy = serde_json::json!({
+        "cli_id": "deepseek",
+        "executable": "dsh"
+    });
+    let request: DiscoverCliModelsRequest = serde_json::from_value(legacy).unwrap();
+    assert_eq!(request.cli_id, CliId::Deepseek);
+    assert_eq!(request.executable, "dsh");
+    assert!(!request.refresh);
+    assert_eq!(request.model, None);
+    let selected = serde_json::json!({"cli_id": "deepseek", "model": "deepseek-v4"});
+    let request: CliModelsRequest = serde_json::from_value(selected).unwrap();
+    assert_eq!(request.model.as_deref(), Some("deepseek-v4"));
+}
+
+#[test]
+fn legacy_model_catalogs_deserialize_without_reasoning_efforts_known() {
+    let legacy = serde_json::json!({
+        "cli_id": "deepseek",
+        "models": [{
+            "id": "deepseek-v4",
+            "name": "DeepSeek V4",
+            "reasoning_efforts": [],
+            "default_reasoning_effort": null
+        }],
+        "default_model": "deepseek-v4",
+        "reasoning_efforts": [],
+        "model_override": false,
+        "reasoning_override": false,
+        "model_list_supported": true,
+        "detail": "legacy"
+    });
+    let catalog: CliModelCatalog = serde_json::from_value(legacy).unwrap();
+    assert_eq!(catalog.models[0].reasoning_efforts_known, None);
+    let model = CliModel {
+        id: "deepseek-v4".into(),
+        name: "DeepSeek V4".into(),
+        reasoning_efforts: vec!["high".into()],
+        default_reasoning_effort: None,
+        reasoning_efforts_known: Some(false),
+    };
+    let serialized = serde_json::to_value(model).unwrap();
+    let restored: CliModel = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.reasoning_efforts_known, Some(false));
+}

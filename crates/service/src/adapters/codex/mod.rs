@@ -98,6 +98,7 @@ pub async fn query_models(rpc: &mut crate::models::ModelRpc) -> Result<CliModelC
                 default_reasoning_effort: item["defaultReasoningEffort"]
                     .as_str()
                     .map(str::to_owned),
+                reasoning_efforts_known: None,
             });
         }
         let next = result["nextCursor"].as_str().map(str::to_owned);

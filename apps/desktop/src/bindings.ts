@@ -119,12 +119,17 @@ export type CliStatus = {
   capabilities: CliCapabilities
 }
 
-export type CliModelsRequest = { cli_id: CliId; refresh: boolean }
+export type CliModelsRequest = {
+  cli_id: CliId
+  refresh: boolean
+  model?: string | null
+}
 
 export type DiscoverCliModelsRequest = {
   cli_id: CliId
   executable: string
   refresh: boolean
+  model?: string | null
 }
 
 export type CliLoginRequest = {
@@ -142,6 +147,7 @@ export type CliModel = {
   name: string
   reasoning_efforts: Array<string>
   default_reasoning_effort: string | null
+  reasoning_efforts_known?: boolean | null
 }
 
 export type CliModelCatalog = {

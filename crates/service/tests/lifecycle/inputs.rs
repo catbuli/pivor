@@ -306,6 +306,7 @@ async fn claude_passes_inline_schema_overrides_and_resumes_without_temporary_fil
         .cli_models(&CliModelsRequest {
             cli_id: CliId::Claude,
             refresh: true,
+            model: None,
         })
         .await
         .unwrap();

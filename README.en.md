@@ -41,9 +41,9 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Native account authentication | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
 | Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Browse models in Pivor | ✅ | ✅ | ✅ | ✅ Fixed plan catalog | ❌ | ❌ |
-| Per-task model override | ✅ | ✅ | ✅ | ✅ New sessions | ❌ | ✅ |
-| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅ New sessions | ❌ | ✅ |
+| Browse models in Pivor | ✅ | ✅ | ✅ | ✅ Fixed plan catalog | ✅ | ❌ |
+| Per-task model override | ✅ | ✅ | ✅ | ✅ New sessions | ✅ | ✅ |
+| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅ New sessions | ✅ | ✅ |
 | Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -53,6 +53,8 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 | Automatic review | 🚧 | 🚧 | 🚧 | ❔ | 🚧 | ❔ |
 | Command network controls | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
 | Additional writable directories | ✅ | 🚧 | 🚧 | ❔ | ❔ | ❔ |
+
+DeepSeek Harness keeps providers, credentials, and model definitions in its Web profile as the single source of truth. Pivor only generates a temporary patch for each run and never rewrites Harness's persistent patches or account settings. Under **Model and reasoning effort**, models from all providers are listed as `provider/model`; leave them blank to follow the Web default. Both new sessions and native resumes accept model and reasoning effort overrides. Switching provider or model does not carry over the Web default effort of the previous route, and the reasoning efforts of a route are fetched on demand when it is selected.
 
 ### MCP Client Setup
 

@@ -1,5 +1,10 @@
 use super::ManagedChild;
-use std::{io, process::Output, time::Duration};
+use std::{
+    future::{Future, pending},
+    io,
+    process::Output,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -32,9 +37,26 @@ pub(crate) async fn capture_output(
 }
 
 pub(crate) async fn collect_output(
-    mut process: ManagedChild,
+    process: ManagedChild,
     max_bytes: u64,
     timeout: Option<Duration>,
+) -> io::Result<Output> {
+    collect_output_until(process, max_bytes, async {
+        match timeout {
+            Some(timeout) => {
+                tokio::time::sleep(timeout).await;
+                io::Error::new(io::ErrorKind::TimedOut, CommandTimeout(timeout))
+            }
+            None => pending().await,
+        }
+    })
+    .await
+}
+
+pub(crate) async fn collect_output_until(
+    mut process: ManagedChild,
+    max_bytes: u64,
+    interrupt: impl Future<Output = io::Error>,
 ) -> io::Result<Output> {
     let capture = async {
         let stdout = process
@@ -60,16 +82,10 @@ pub(crate) async fn collect_output(
             stderr,
         })
     };
-    let result = match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, capture)
-            .await
-            .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    CommandTimeout(timeout),
-                ))
-            }),
-        None => capture.await,
+    let result = tokio::select! {
+        biased;
+        error = interrupt => Err(error),
+        result = capture => result,
     };
     if result.is_err() {
         process.terminate_process_tree().await.map_err(|error| {

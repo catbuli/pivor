@@ -113,6 +113,7 @@ fn stream_model_catalog(response: &Value) -> Result<CliModelCatalog, ApiError> {
                 .into(),
             reasoning_efforts,
             default_reasoning_effort: None,
+            reasoning_efforts_known: None,
         });
     }
     if models.is_empty() {

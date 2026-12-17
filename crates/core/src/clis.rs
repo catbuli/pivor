@@ -187,6 +187,9 @@ pub struct CliModelsRequest {
     pub cli_id: CliId,
     #[serde(default)]
     pub refresh: bool,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -195,6 +198,9 @@ pub struct DiscoverCliModelsRequest {
     pub executable: String,
     #[serde(default)]
     pub refresh: bool,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -221,6 +227,9 @@ pub struct CliModel {
     pub name: String,
     pub reasoning_efforts: Vec<String>,
     pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub reasoning_efforts_known: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]

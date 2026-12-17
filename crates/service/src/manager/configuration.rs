@@ -64,12 +64,18 @@ impl TaskManager {
             .as_deref()
             .or(cli.reasoning_effort.as_deref());
         adapters::validate_model_settings(cli.id, model, effort)?;
-        if let Some(effort) = effort {
+        if cli.id == CliId::Deepseek && (model.is_some() || effort.is_some()) {
+            let environment = self.executable_environment(false).await;
+            self.0
+                .models
+                .resolve_deepseek_model(&cli.executable, &environment, model, effort)
+                .await?;
+        } else if let Some(effort) = effort {
             let environment = self.executable_environment(false).await;
             let catalog = self
                 .0
                 .models
-                .query(cli.id, &cli.executable, &environment, false)
+                .query(cli.id, &cli.executable, &environment, false, None)
                 .await?;
             let allowed = model
                 .or(catalog.default_model.as_deref())
@@ -176,6 +182,7 @@ impl TaskManager {
                 &request.executable,
                 &environment,
                 request.refresh,
+                request.model.as_deref(),
             )
             .await
     }
@@ -192,6 +199,7 @@ impl TaskManager {
             cli_id: request.cli_id,
             executable: cli.executable,
             refresh: request.refresh,
+            model: request.model,
         })
         .await
     }
@@ -609,6 +617,13 @@ mod tests {
         validate_agents(std::slice::from_mut(&mut preset), &clis, &[]).unwrap();
         assert_eq!(preset.model.as_deref(), Some("custom-model"));
         assert_eq!(preset.reasoning_effort, None);
+        let mut deepseek = AgentConfig {
+            cli_id: CliId::Deepseek,
+            model: Some("provider/custom".into()),
+            reasoning_effort: Some("low".into()),
+            ..preset.clone()
+        };
+        validate_agents(std::slice::from_mut(&mut deepseek), &clis, &[]).unwrap();
         for (cli_id, model, effort, code) in [
             (
                 CliId::Codex,
@@ -626,13 +641,7 @@ mod tests {
                 CliId::Deepseek,
                 Some("custom".into()),
                 None,
-                "unsupported_model_override",
-            ),
-            (
-                CliId::Deepseek,
-                None,
-                Some("low".into()),
-                "unsupported_capability",
+                "invalid_request",
             ),
             (
                 CliId::Zcode,

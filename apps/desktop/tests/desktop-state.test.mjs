@@ -29,7 +29,7 @@ const {
   worktreeDetail,
 } = await load('../src/lib/task-labels.ts')
 const { eventRefreshDelay } = await load('../src/lib/task-updates.ts')
-const { setLocale, getLocale } = await load('../src/i18n/locale.ts')
+const { setLocale, getLocale, translate } = await load('../src/i18n/locale.ts')
 const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
 const { checkExecutable, scanExecutables } = await load(
   '../src/lib/executable-scan.ts',
@@ -49,6 +49,21 @@ const {
   selectedExecutable,
 } = await load('../src/lib/cli-labels.ts')
 const { cliLoginError } = await load('../src/lib/cli-login-errors.ts')
+const {
+  createModelCatalogCache,
+  effortUnsupported,
+  fetchModelCatalog,
+  fetchModelEfforts,
+  isLegacyBareModel,
+  mergeModelCatalog,
+  modelCatalogKey,
+  modelCatalogTtlMs,
+  modelChangeEffort,
+  reasoningEffortOptions,
+  routedModelLabel,
+  selectCatalogModel,
+  settlePendingEffort,
+} = await load('../src/lib/model-selection.ts')
 const {
   callerParticipant,
   executionStates,
@@ -2085,6 +2100,652 @@ test('MCP diagnostics localize known messages without dropping paths, errors, or
   assert.equal(mcpDetail(shared), shared)
   assert.equal(mcpDetail(web), web)
   for (const [detail] of agentChecks) assert.equal(mcpDetail(detail), detail)
+})
+
+const routedModel = (id, efforts, known) => ({
+  id,
+  name: id.slice(id.indexOf('/') + 1),
+  reasoning_efforts: efforts,
+  default_reasoning_effort: known ? efforts[0] : null,
+  reasoning_efforts_known: known,
+})
+const routedCatalog = (models, fields = {}) => ({
+  cli_id: 'deepseek',
+  models,
+  default_model: models[0]?.id ?? null,
+  reasoning_efforts: [],
+  model_override: true,
+  reasoning_override: true,
+  model_list_supported: true,
+  detail: 'Harness routes',
+  ...fields,
+})
+const queriedCatalog = (models, fields = {}) =>
+  routedCatalog(models, { detail: 'queried route', ...fields })
+
+test('model catalogs expire after five minutes and merged responses follow the latest full catalog', () => {
+  const cache = createModelCatalogCache()
+  const key = modelCatalogKey('deepseek', 'dsh', '/bin/dsh')
+  const other = modelCatalogKey('deepseek', '/opt/dsh', '/bin/dsh')
+  cache.set(
+    key,
+    routedCatalog([
+      routedModel('deepseek-official/deepseek-v4', ['max'], true),
+      routedModel('openai/gpt-5', [], false),
+    ]),
+    1000,
+  )
+  assert.equal(cache.has(key, 1000 + modelCatalogTtlMs - 1), true)
+  assert.equal(cache.has(key, 1000 + modelCatalogTtlMs), false)
+  assert.equal(cache.get(key, 1000 + modelCatalogTtlMs), undefined)
+  assert.notEqual(other, key)
+  assert.equal(cache.has(other, 1000), false)
+
+  const merged = cache.merge(
+    key,
+    queriedCatalog(
+      [
+        routedModel('deepseek-official/deepseek-v4', [], false),
+        routedModel('openai/gpt-5', ['low', 'high'], true),
+      ],
+      {
+        default_model: 'openai/gpt-5',
+        reasoning_efforts: ['low', 'high'],
+      },
+    ),
+    2000,
+  )
+  assert.deepEqual(
+    merged.models.map((model) => [
+      model.id,
+      model.reasoning_efforts,
+      model.default_reasoning_effort,
+      model.reasoning_efforts_known,
+    ]),
+    [
+      ['deepseek-official/deepseek-v4', [], null, false],
+      ['openai/gpt-5', ['low', 'high'], 'low', true],
+    ],
+  )
+  assert.equal(merged.default_model, 'openai/gpt-5')
+  assert.equal(merged.detail, 'queried route')
+  assert.deepEqual(merged.reasoning_efforts, ['low', 'high'])
+  assert.equal(cache.has(key, 1000 + modelCatalogTtlMs - 1), true)
+  assert.equal(cache.has(key, 1000 + modelCatalogTtlMs), false)
+
+  const expiredAt = 1000 + modelCatalogTtlMs
+  const refreshed = cache.merge(
+    key,
+    queriedCatalog([routedModel('openai/gpt-5', [], false)]),
+    expiredAt,
+  )
+  assert.deepEqual(
+    refreshed.models.map((model) => [
+      model.reasoning_efforts,
+      model.reasoning_efforts_known,
+    ]),
+    [[[], false]],
+  )
+  assert.equal(cache.has(key, expiredAt + modelCatalogTtlMs - 1), true)
+  assert.equal(cache.has(key, expiredAt + modelCatalogTtlMs), false)
+
+  const standalone = cache.merge(
+    'fresh',
+    queriedCatalog([routedModel('openai/gpt-5', ['low'], true)]),
+    9000,
+  )
+  assert.equal(standalone.models.length, 1)
+  assert.equal(cache.has('fresh', 9000 + modelCatalogTtlMs - 1), true)
+  assert.equal(cache.has('fresh', 9000 + modelCatalogTtlMs), false)
+})
+
+test('merging follows the latest full catalog and reuses only confirmed efforts of retained routes', () => {
+  const base = routedCatalog(
+    [
+      routedModel('a/one', ['low'], true),
+      routedModel('b/two', ['high'], true),
+      routedModel('c/three', [], false),
+      routedModel('e/five', ['high'], true),
+    ],
+    {
+      default_model: 'a/one',
+      reasoning_efforts: ['low', 'high'],
+      detail: 'base',
+    },
+  )
+  const response = queriedCatalog(
+    [
+      routedModel('a/one', [], false),
+      { ...routedModel('c/three', [], false), name: 'Renamed' },
+      routedModel('d/four', ['max'], true),
+      routedModel('e/five', [], false),
+    ],
+    { default_model: 'd/four', reasoning_efforts: ['max'] },
+  )
+  const merged = mergeModelCatalog(base, response)
+  assert.deepEqual(
+    merged.models.map(({ id }) => id),
+    ['a/one', 'c/three', 'd/four', 'e/five'],
+  )
+  assert.equal(merged.default_model, 'd/four')
+  assert.equal(merged.detail, 'queried route')
+  assert.deepEqual(merged.reasoning_efforts, ['max'])
+  assert.deepEqual(
+    merged.models.map((model) => [
+      model.name,
+      model.reasoning_efforts,
+      model.default_reasoning_effort,
+      model.reasoning_efforts_known,
+    ]),
+    [
+      ['one', [], null, false],
+      ['Renamed', [], null, false],
+      ['four', ['max'], 'max', true],
+      ['five', ['high'], 'high', true],
+    ],
+  )
+  assert.equal(base.models.length, 4)
+  assert.equal(base.models[0].reasoning_efforts_known, true)
+  assert.equal(mergeModelCatalog(undefined, response), response)
+  const settled = queriedCatalog([routedModel('d/four', ['max'], true)])
+  assert.equal(mergeModelCatalog(base, settled), settled)
+})
+
+test('a previous DeepSeek default stays unknown after a default change until queried again', async () => {
+  const cache = createModelCatalogCache()
+  const key = modelCatalogKey('deepseek', 'dsh', '/bin/dsh')
+  const previousDefault = routedModel('a/one', ['max'], true)
+  const unknown = routedModel('a/one', [], false)
+  const nextDefault = routedModel('b/two', ['high'], true)
+  const defaultChanged = queriedCatalog([nextDefault, unknown])
+  cache.set(
+    key,
+    routedCatalog([previousDefault, routedModel('b/two', [], false)]),
+  )
+
+  const merged = cache.merge(key, defaultChanged)
+  const selected = selectCatalogModel(merged, previousDefault.id)
+  assert.equal(selected, unknown)
+  assert.equal(
+    modelChangeEffort('deepseek', selected, 'max', merged),
+    'pending',
+  )
+
+  const confirmed = routedModel(previousDefault.id, ['low'], true)
+  const reloaded = await fetchModelEfforts({
+    key,
+    cache,
+    request: { cli_id: 'deepseek', model: previousDefault.id },
+    current: () => true,
+    query: async (request) => {
+      assert.equal(request.model, unknown.id)
+      return queriedCatalog([nextDefault, confirmed])
+    },
+  })
+  assert.equal(reloaded.default_model, nextDefault.id)
+  assert.equal(
+    selectCatalogModel(cache.get(key), previousDefault.id),
+    confirmed,
+  )
+})
+
+test('DeepSeek exposes no new effort choices when its selected route is unavailable', () => {
+  const catalog = routedCatalog([routedModel('a/one', ['low'], true)], {
+    reasoning_efforts: ['low', 'high'],
+  })
+  const capabilities = { reasoning_efforts: ['medium'] }
+  for (const availableCatalog of [catalog, undefined]) {
+    const model = selectCatalogModel(availableCatalog, 'removed/model')
+    assert.equal(model, undefined)
+    const fields = {
+      cliId: 'deepseek',
+      model,
+      catalog: availableCatalog,
+      capabilities,
+    }
+    assert.deepEqual(reasoningEffortOptions(fields), {
+      state: 'unknown',
+      efforts: [],
+    })
+    assert.deepEqual(reasoningEffortOptions({ ...fields, loading: true }), {
+      state: 'loading',
+      efforts: [],
+    })
+    assert.equal(
+      modelChangeEffort('deepseek', model, 'max', availableCatalog),
+      'keep',
+    )
+  }
+})
+
+test('CLIs with legacy model selection still use CLI-level efforts for unlisted models', () => {
+  const catalog = { reasoning_efforts: ['low', 'high'], models: [] }
+  const capabilities = { reasoning_efforts: ['medium'] }
+  for (const cliId of ['codex', 'antigravity', 'zcode', 'hermes', 'claude']) {
+    const fields = { cliId, model: undefined }
+    assert.deepEqual(
+      reasoningEffortOptions({ ...fields, catalog, capabilities }),
+      {
+        state: 'legacy',
+        efforts: ['low', 'high'],
+      },
+    )
+    assert.deepEqual(reasoningEffortOptions({ ...fields, capabilities }), {
+      state: 'legacy',
+      efforts: ['medium'],
+    })
+    assert.deepEqual(reasoningEffortOptions(fields), {
+      state: 'legacy',
+      efforts: [],
+    })
+    assert.equal(modelChangeEffort(cliId, undefined, 'max', catalog), 'clear')
+    assert.equal(modelChangeEffort(cliId, undefined, 'high', catalog), 'keep')
+    assert.equal(modelChangeEffort(cliId, undefined, 'max'), 'keep')
+  }
+})
+
+test('reasoning effort availability distinguishes known, loading, unknown, unsupported and legacy states', () => {
+  const catalog = { reasoning_efforts: ['low', 'high'], models: [] }
+  const capabilities = { reasoning_efforts: ['medium'] }
+  const options = (model, fields = {}) =>
+    reasoningEffortOptions({ cliId: 'deepseek', model, catalog, ...fields })
+  assert.deepEqual(options(routedModel('a/one', ['low', 'high'], true)), {
+    state: 'known',
+    efforts: ['low', 'high'],
+  })
+  assert.deepEqual(options(routedModel('a/one', [], true)), {
+    state: 'unsupported',
+    efforts: [],
+  })
+  const unknown = routedModel('a/one', [], false)
+  assert.deepEqual(options(unknown, { loading: true }), {
+    state: 'loading',
+    efforts: [],
+  })
+  assert.deepEqual(options(unknown), { state: 'unknown', efforts: [] })
+  assert.deepEqual(options(routedModel('a/one', ['max'], false)), {
+    state: 'unknown',
+    efforts: [],
+  })
+  assert.deepEqual(
+    options(unknown, { catalog: undefined, capabilities, loading: true }),
+    { state: 'loading', efforts: [] },
+  )
+  assert.deepEqual(options(unknown, { catalog: undefined, capabilities }), {
+    state: 'unknown',
+    efforts: [],
+  })
+  const codex = {
+    id: 'gpt-5',
+    name: 'GPT-5',
+    reasoning_efforts: ['low'],
+    default_reasoning_effort: null,
+    reasoning_efforts_known: null,
+  }
+  const legacyOptions = (model) => options(model, { cliId: 'codex' })
+  assert.deepEqual(legacyOptions(codex), { state: 'legacy', efforts: ['low'] })
+  assert.deepEqual(legacyOptions({ ...codex, reasoning_efforts: [] }), {
+    state: 'legacy',
+    efforts: [],
+  })
+  assert.deepEqual(
+    legacyOptions({ ...codex, reasoning_efforts_known: undefined }),
+    {
+      state: 'legacy',
+      efforts: ['low'],
+    },
+  )
+})
+
+test('switching models clears the saved effort only after the new model is confirmed to reject it', () => {
+  const catalog = { reasoning_efforts: ['low', 'high'] }
+  const change = (model, effort) =>
+    modelChangeEffort('deepseek', model, effort, catalog)
+  assert.equal(
+    change(routedModel('a/one', ['low', 'high'], true), 'max'),
+    'clear',
+  )
+  assert.equal(
+    change(routedModel('a/one', ['low', 'max'], true), 'max'),
+    'keep',
+  )
+  assert.equal(change(routedModel('a/one', [], true), 'max'), 'clear')
+  assert.equal(change(routedModel('a/one', [], false), 'max'), 'pending')
+  assert.equal(change(routedModel('a/one', ['low'], false), 'max'), 'pending')
+  assert.equal(change(routedModel('a/one', [], false), null), 'keep')
+  const legacy = (efforts) => ({
+    id: 'gpt-5',
+    name: 'GPT-5',
+    reasoning_efforts: efforts,
+    default_reasoning_effort: null,
+  })
+  assert.equal(
+    modelChangeEffort('codex', legacy(['low']), 'max', catalog),
+    'clear',
+  )
+  assert.equal(
+    modelChangeEffort('codex', legacy(['low', 'max']), 'max', catalog),
+    'keep',
+  )
+  assert.equal(modelChangeEffort('codex', legacy([]), 'max', catalog), 'clear')
+  assert.equal(change(undefined, null), 'keep')
+  assert.equal(change(undefined, ''), 'keep')
+})
+
+test('an old effort blocks applying during per-model lookup and unblocks on confirmation, failure or clear', () => {
+  const unknown = routedModel('b/two', [], false)
+  const pending = { model: unknown.id, effort: 'max' }
+  const unsupported = routedModel(unknown.id, ['low', 'high'], true)
+  const compatible = routedModel(unknown.id, ['low', 'max'], true)
+  assert.equal(settlePendingEffort(pending, unknown, 'max', true), 'pending')
+  assert.equal(settlePendingEffort(pending, unknown, 'max', false), 'keep')
+  assert.equal(settlePendingEffort(pending, unknown, null, true), 'keep')
+  assert.equal(settlePendingEffort(pending, unsupported, 'max', false), 'clear')
+  assert.equal(settlePendingEffort(pending, compatible, 'max', false), 'keep')
+  assert.equal(settlePendingEffort(pending, unsupported, 'low', false), 'keep')
+  assert.equal(settlePendingEffort(pending, unsupported, null, false), 'keep')
+  assert.equal(settlePendingEffort(null, unsupported, 'max', false), 'keep')
+  assert.equal(settlePendingEffort(pending, undefined, 'max', false), 'keep')
+  const other = routedModel('c/three', [], false)
+  assert.equal(settlePendingEffort(pending, other, 'max', true), 'keep')
+  const noEfforts = routedModel(unknown.id, [], true)
+  assert.equal(settlePendingEffort(pending, noEfforts, 'max', false), 'clear')
+})
+
+test('only confirmed model efforts can mark a saved effort unsupported', () => {
+  assert.equal(
+    effortUnsupported(routedModel('a/one', ['low'], true), 'max'),
+    true,
+  )
+  assert.equal(
+    effortUnsupported(routedModel('a/one', ['low'], true), null),
+    false,
+  )
+  assert.equal(
+    effortUnsupported(routedModel('a/one', ['low'], true), undefined),
+    false,
+  )
+  assert.equal(effortUnsupported(routedModel('a/one', [], false), 'max'), false)
+  assert.equal(
+    effortUnsupported(routedModel('a/one', ['max'], null), 'max'),
+    false,
+  )
+  assert.equal(effortUnsupported(undefined, 'max'), false)
+})
+
+test('the effective catalog model follows the override, the CLI fallback and the catalog default', () => {
+  const models = [
+    routedModel('a/one', ['low'], true),
+    routedModel('b/two', ['high'], true),
+  ]
+  const catalog = routedCatalog(models)
+  assert.equal(selectCatalogModel(catalog, ' b/two '), models[1])
+  assert.equal(selectCatalogModel(catalog, null, 'b/two'), models[1])
+  assert.equal(selectCatalogModel(catalog, '', 'a/one'), models[0])
+  assert.equal(selectCatalogModel(catalog, null, null), models[0])
+  assert.equal(selectCatalogModel(catalog, 'deepseek-chat'), undefined)
+  assert.equal(selectCatalogModel(undefined, 'a/one'), undefined)
+  assert.equal(selectCatalogModel(routedCatalog([]), null), undefined)
+})
+
+test('a late response for a previous model never reaches the cache or the published catalog', async () => {
+  const cache = createModelCatalogCache()
+  const key = modelCatalogKey('deepseek', 'dsh', '/bin/dsh')
+  const requests = new Map()
+  const query = (request) =>
+    new Promise((resolve) => requests.set(request.model, resolve))
+  const catalogs = []
+  const context = {
+    key,
+    cache,
+    query,
+    publish: (catalog) => catalogs.push(catalog),
+  }
+  const request = { cli_id: 'deepseek', executable: 'dsh', refresh: false }
+  const loaded = fetchModelCatalog({
+    ...context,
+    request,
+    current: () => true,
+  })
+  requests.get(undefined)(
+    routedCatalog([routedModel('a/one', [], false), routedModel('b/two', [], false)]),
+  )
+  assert.equal(await loaded, cache.get(key))
+  assert.equal(catalogs.length, 1)
+
+  const published = []
+  let generation = 0
+  const loadEfforts = (model) => {
+    const token = ++generation
+    return fetchModelEfforts({
+      ...context,
+      request: { ...request, model },
+      current: () => token === generation,
+      publish: (catalog) => published.push(catalog),
+    })
+  }
+  const first = loadEfforts('a/one')
+  const second = loadEfforts('b/two')
+  assert.deepEqual([...requests.keys()], [undefined, 'a/one', 'b/two'])
+  requests.get('b/two')(
+    queriedCatalog([
+      routedModel('a/one', [], false),
+      routedModel('b/two', ['high'], true),
+    ]),
+  )
+  const latest = await second
+  assert.deepEqual(
+    latest.models.map(({ id, reasoning_efforts_known }) => [
+      id,
+      reasoning_efforts_known,
+    ]),
+    [
+      ['a/one', false],
+      ['b/two', true],
+    ],
+  )
+  requests.get('a/one')(
+    queriedCatalog([
+      routedModel('a/one', ['max'], true),
+      routedModel('b/two', [], false),
+    ]),
+  )
+  assert.equal(await first, undefined)
+  assert.equal(published.length, 1)
+  assert.equal(published[0], latest)
+  assert.equal(cache.get(key), latest)
+  assert.deepEqual(
+    latest.models.map(({ reasoning_efforts }) => reasoning_efforts),
+    [[], ['high']],
+  )
+
+  const third = loadEfforts('a/one')
+  requests.get('a/one')(
+    queriedCatalog([
+      routedModel('b/two', [], false),
+      routedModel('a/one', ['max'], true),
+    ]),
+  )
+  assert.deepEqual(
+    (await third).models.map(({ id, reasoning_efforts }) => [
+      id,
+      reasoning_efforts,
+    ]),
+    [
+      ['b/two', ['high']],
+      ['a/one', ['max']],
+    ],
+  )
+  assert.equal(published.length, 2)
+
+  const stale = fetchModelCatalog({
+    ...context,
+    request,
+    current: () => false,
+  })
+  requests.get(undefined)(routedCatalog([routedModel('c/three', ['low'], true)]))
+  assert.equal(await stale, undefined)
+  assert.equal(cache.get(key), published[1])
+  assert.equal(catalogs.length, 1)
+})
+
+test('a refresh that returns after unmounting never writes the shared cache or publishes', async () => {
+  const cache = createModelCatalogCache()
+  const key = modelCatalogKey('deepseek', 'dsh', '/bin/dsh')
+  const cached = queriedCatalog([routedModel('a/one', ['low'], true)])
+  cache.set(key, cached, 1000)
+  const requests = []
+  const query = (request) =>
+    new Promise((resolve) => requests.push({ request, resolve }))
+  const published = []
+  let generation = 0
+  const refresh = fetchModelCatalog({
+    key,
+    cache,
+    query,
+    request: { cli_id: 'deepseek', executable: 'dsh', refresh: true },
+    current: () => generation === 0,
+    publish: (catalog) => published.push(catalog),
+  })
+  assert.equal(cache.has(key, 2000), true)
+  assert.deepEqual(requests.map(({ request }) => request.refresh), [true])
+  generation += 1
+  requests[0].resolve(queriedCatalog([routedModel('b/two', ['high'], true)]))
+  assert.equal(await refresh, undefined)
+  assert.deepEqual(published, [])
+  assert.equal(cache.get(key, 2000), cached)
+})
+
+test('only the newest request for a key updates the shared cache when responses arrive out of order', async () => {
+  const cache = createModelCatalogCache()
+  const key = modelCatalogKey('deepseek', 'dsh', '/bin/dsh')
+  const requests = []
+  const query = (request) =>
+    new Promise((resolve) => requests.push({ request, resolve }))
+  const published = []
+  const context = {
+    key,
+    cache,
+    query,
+    publish: (catalog) => published.push(catalog),
+  }
+  const request = { cli_id: 'deepseek', executable: 'dsh', refresh: false }
+  const older = queriedCatalog([routedModel('a/one', ['low'], true)])
+  const newer = queriedCatalog([routedModel('b/two', ['high'], true)])
+  const left = fetchModelCatalog({
+    ...context,
+    request,
+    current: () => true,
+  })
+  const right = fetchModelCatalog({
+    ...context,
+    request,
+    current: () => true,
+  })
+  requests[0].resolve(older)
+  assert.equal(await left, undefined)
+  assert.deepEqual(published, [])
+  requests[1].resolve(newer)
+  assert.equal(await right, newer)
+  assert.equal(cache.get(key), newer)
+  assert.deepEqual(published, [newer])
+
+  const other = modelCatalogKey('deepseek', '/opt/dsh', '/bin/dsh')
+  const detached = fetchModelCatalog({
+    ...context,
+    key: other,
+    request,
+    current: () => true,
+  })
+  requests[2].resolve(older)
+  assert.equal(await detached, older)
+  assert.equal(cache.get(other), older)
+
+  const newest = queriedCatalog([routedModel('c/three', ['max'], true)])
+  const late = fetchModelEfforts({
+    ...context,
+    request: { ...request, model: 'b/two' },
+    current: () => true,
+  })
+  const latest = fetchModelCatalog({
+    ...context,
+    request,
+    current: () => true,
+  })
+  requests[4].resolve(newest)
+  assert.equal(await latest, newest)
+  requests[3].resolve(
+    queriedCatalog([
+      routedModel('b/two', ['low'], true),
+      routedModel('c/three', [], false),
+    ]),
+  )
+  assert.equal(await late, undefined)
+  assert.equal(cache.get(key), newest)
+  assert.deepEqual(published, [newer, older, newest])
+})
+
+test('DeepSeek routes keep provider identity and flag legacy bare model IDs', () => {
+  assert.equal(isLegacyBareModel('deepseek', 'deepseek-chat'), true)
+  assert.equal(isLegacyBareModel('deepseek', ' deepseek-chat '), true)
+  assert.equal(isLegacyBareModel('deepseek', 'deepseek-official/deepseek-chat'), false)
+  for (const model of [null, undefined, '', '  '])
+    assert.equal(isLegacyBareModel('deepseek', model), false)
+  assert.equal(isLegacyBareModel('codex', 'gpt-5'), false)
+  assert.equal(
+    routedModelLabel('deepseek-official/deepseek-v4', 'DeepSeek V4'),
+    'DeepSeek V4 · deepseek-official',
+  )
+  assert.equal(
+    routedModelLabel('deepseek-account/deepseek-v4', 'DeepSeek V4'),
+    'DeepSeek V4 · deepseek-account',
+  )
+  assert.equal(routedModelLabel('openai/gpt-5', 'gpt-5'), 'gpt-5 · openai')
+  assert.equal(routedModelLabel('openai/gpt-5', ''), 'gpt-5 · openai')
+  assert.equal(routedModelLabel('openai/gpt-5', 'openai/gpt-5'), 'openai/gpt-5')
+  assert.equal(
+    routedModelLabel('private%2Fedge%252F%25/org/model', 'Org Model'),
+    'Org Model · private/edge%2F%',
+  )
+  assert.equal(routedModelLabel('gpt-5', 'GPT-5'), 'GPT-5')
+  assert.equal(routedModelLabel('gpt-5', ''), 'gpt-5')
+})
+
+test('DeepSeek model settings explain managed credentials and on-demand effort lookups', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('zh-CN')
+  assert.match(translate('cli.harnessProfiles'), /模型与认证配置由 Harness Web 管理/)
+  assert.match(translate('models.deepseekHint'), /按需查询.*推理强度/)
+  assert.match(
+    translate('models.legacyBareModel', { model: 'deepseek-chat' }),
+    /「deepseek-chat」.*旧格式/,
+  )
+  assert.match(translate('models.effortLoadFailed', { error: 'offline' }), /offline.*刷新/)
+  const zhHint = translate('models.deepseekEffortHint')
+  assert.match(zhHint, /同一路由.*Harness Web/)
+  assert.match(zhHint, /切换模型或提供商.*默认值/)
+  assert.match(zhHint, /Agent 预设.*CLI 配置/)
+  assert.doesNotMatch(zhHint, /留空沿用 Harness Web 的设置/)
+  setLocale('en')
+  assert.match(translate('cli.harnessProfiles'), /managed in Harness Web/)
+  assert.match(translate('models.deepseekHint'), /queried on demand/)
+  assert.match(
+    translate('models.legacyBareModel', { model: 'deepseek-chat' }),
+    /"deepseek-chat".*outdated format/,
+  )
+  const enHint = translate('models.deepseekEffortHint')
+  assert.match(enHint, /same route.*Harness Web/)
+  assert.match(enHint, /switching models or providers.*default/)
+  assert.match(enHint, /Agent preset.*CLI/)
+  assert.doesNotMatch(enHint, /leave empty to use the Harness Web settings/)
+  for (const key of [
+    'models.deepseekEffortHint',
+    'models.effortLoading',
+    'models.effortLoadFailed',
+    'models.effortUnsupported',
+  ])
+    assert.ok(translate(key))
 })
 
 test('topology uses the same Lucide Bot for configured and historical Agent presets', () => {
