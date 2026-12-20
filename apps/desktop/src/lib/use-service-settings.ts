@@ -101,7 +101,7 @@ export function useServiceSettings() {
   }
   const save = async () => {
     if (!form || !dirty || conflict || invalidInactivity || savingRef.current)
-      return
+      return false
     savingRef.current = true
     snapshots.invalidate()
     setSaving(true)
@@ -155,8 +155,9 @@ export function useServiceSettings() {
       savingRef.current = false
       setSaving(false)
     }
-    if (saved) await connections.scan(true)
-    else await refresh()
+    if (saved) void connections.scan(true)
+    else void refresh()
+    return saved
   }
 
   const revert = () => {

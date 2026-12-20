@@ -226,8 +226,7 @@ export function CliPage({
                       onCheckedChange={(network_access) =>
                         onCliChange(cli.id, {
                           codex_sandbox: {
-                            writable_roots:
-                              cli.codex_sandbox?.writable_roots ?? [],
+                            ...cli.codex_sandbox,
                             network_access,
                           },
                         })
@@ -261,8 +260,7 @@ export function CliPage({
                       onChange={(event) =>
                         onCliChange(cli.id, {
                           codex_sandbox: {
-                            network_access:
-                              cli.codex_sandbox?.network_access ?? false,
+                            ...cli.codex_sandbox,
                             writable_roots: event.target.value.split('\n'),
                           },
                         })

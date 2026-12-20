@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
 import type { Snapshot } from '@/api'
-import type { CliId, McpClientStatus, Settings } from '@/bindings'
+import type { CliId, McpClientStatus } from '@/bindings'
 import { CliLogo } from '@/components/cli-logo'
 import { StatusDot } from '@/ui/components/status-badge'
 import { Button } from '@/ui/components/button'
@@ -32,7 +32,6 @@ export function AppSidebar({
   updateAvailable,
   route,
   snapshot,
-  form,
   clients,
   detectedIds,
   undetectedIds,
@@ -53,7 +52,6 @@ export function AppSidebar({
   updateAvailable: boolean
   route: Route
   snapshot: Snapshot | null
-  form: Settings | null
   clients: McpClientStatus[]
   detectedIds: CliId[]
   undetectedIds: CliId[]
@@ -220,7 +218,8 @@ export function AppSidebar({
   const serviceTitle = `${serviceLabel} · ${serviceDescription}`
   const renderCli = (id: CliId) => {
     const status = snapshot?.clis.find((item) => item.config.id === id)
-    const config = form?.clis.find((item) => item.id === id) ?? status?.config
+    const config =
+      snapshot?.settings.clis.find((item) => item.id === id) ?? status?.config
     const cli = cliNavigationState(
       config,
       status,

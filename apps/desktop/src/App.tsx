@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from 'react'
 import { LoaderCircle, Plug, RefreshCw } from 'lucide-react'
 import { listen } from '@tauri-apps/api/event'
@@ -15,6 +16,7 @@ import type { CliId, TaskRecord } from './bindings'
 import { AppSidebar } from '@/components/app-sidebar'
 import { CliLogo } from '@/components/cli-logo'
 import { EmptyState } from '@/ui/components/empty-state'
+import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { PageHeader } from '@/components/shared/page-header'
 import { PageShell } from '@/components/shared/page-shell'
 import { StatusBadge } from '@/ui/components/status-badge'
@@ -45,7 +47,12 @@ import { useDesktopShortcuts } from '@/lib/use-desktop-shortcuts'
 import { startTaskUpdates } from '@/lib/task-updates'
 import { inactivityDuration } from '@/lib/task-progress'
 import { observeDesktopNavigation } from '@/lib/desktop-navigation'
-import type { Route, SettingsTab } from '@/navigation'
+import {
+  navigationAction,
+  routeKey,
+  type Route,
+  type SettingsTab,
+} from '@/navigation'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
 import { useAnimatedPresence } from '@/lib/use-animated-presence'
@@ -72,12 +79,9 @@ export function App() {
   const { page } = route
   const cliId = page === 'cli' ? route.cliId : undefined
   const settingsTab = page === 'settings' ? route.tab : undefined
-  const navigateToSettings = useCallback((tab = lastSettingsTab.current) => {
-    lastSettingsTab.current = tab
-    setRoute({ page: 'settings', tab })
-  }, [])
   const pageViewport = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
+    if (settingsTab) lastSettingsTab.current = settingsTab
     pageViewport.current?.scrollTo({ top: 0 })
   }, [page, cliId, settingsTab])
   const [undetectedOpen, setUndetectedOpen] = useState(false)
@@ -126,7 +130,44 @@ export function App() {
     void connections.scan(false, false)
     setActivityRefreshKey((key) => key + 1)
   })
-  const saveBar = useAnimatedPresence<HTMLElement>(dirty)
+  const [pendingNavigation, setPendingNavigation] = useState<
+    (() => void) | null
+  >(null)
+  const blocked = saving || !!pendingNavigation
+  const navigationState = useRef({ route, dirty, blocked })
+  useLayoutEffect(() => {
+    navigationState.current = { route, dirty, blocked }
+  }, [route, dirty, blocked])
+  const navigate = useCallback((next: Route, onEnter?: () => void) => {
+    const action = navigationAction(navigationState.current, next)
+    if (action === 'stay') return
+    invalidateNavigation.current?.()
+    const enter = () => {
+      setOpenTask(null)
+      setRoute(next)
+      onEnter?.()
+    }
+    if (action === 'confirm') setPendingNavigation(() => enter)
+    else enter()
+  }, [])
+  const openSettings = (tab = lastSettingsTab.current) => {
+    navigate({ page: 'settings', tab })
+  }
+  const openActivity = useCallback(
+    (task?: Omit<TaskTarget, 'id'> & { id?: string }) => {
+      navigate({ page: 'activity' }, () => {
+        if (!task) return
+        setOpenTask({
+          sessionId: task.session_id,
+          taskId: task.id,
+          kind: task.kind,
+          alert: task.alert,
+          key: ++openTaskKey.current,
+        })
+      })
+    },
+    [navigate],
+  )
   const taskActivity = useRef<ActivityPageHandle>(null)
   const detectedIds = detectedCliIds(snapshot?.clis, connections.clients)
   const navigationIds = cliIds.filter(
@@ -186,36 +227,28 @@ export function App() {
       (onNavigation) => listen('desktop-navigation', onNavigation),
       api.takeNavigation,
       async (navigation, isCurrent) => {
-        if (navigation.page !== 'activity' || !navigation.session_id)
-          setOpenTask(null)
         if (navigation.page === 'service') {
-          navigateToSettings('service')
+          navigate({ page: 'settings', tab: 'service' })
         } else if (navigation.page === 'dashboard') {
-          setRoute({ page: 'dashboard' })
+          navigate({ page: 'dashboard' })
         } else if (navigation.page === 'clis') {
           const value = await refresh()
           if (!isCurrent()) return
           const id = value
             ? detectedCliIds(value.clis, navigationClients.current)[0]
             : firstDetected.current
-          setRoute(id ? { page: 'cli', cliId: id } : { page: 'dashboard' })
+          navigate(id ? { page: 'cli', cliId: id } : { page: 'dashboard' })
         } else if (navigation.page === 'activity') {
-          setRoute({ page: 'activity' })
           if (navigation.session_id) {
-            setOpenTask({
-              sessionId: navigation.session_id,
-              taskId: navigation.task_id ?? undefined,
-              key: ++openTaskKey.current,
+            openActivity({
+              session_id: navigation.session_id,
+              id: navigation.task_id ?? undefined,
             })
           } else if (navigation.task_id) {
             const task = await api.task(navigation.task_id)
             if (!isCurrent()) return
-            setOpenTask({
-              sessionId: task.session_id,
-              taskId: task.id,
-              key: ++openTaskKey.current,
-            })
-          }
+            openActivity(task)
+          } else openActivity()
         }
         if (navigation.page !== 'clis') void refresh()
         setActivityRefreshKey((key) => key + 1)
@@ -227,7 +260,7 @@ export function App() {
       invalidateNavigation.current = null
       navigationListener.stop()
     }
-  }, [navigateToSettings, notify, refresh])
+  }, [navigate, notify, openActivity, refresh])
 
   const cancel = async (task: TaskRecord) => {
     setCancelling(task.id)
@@ -267,51 +300,35 @@ export function App() {
   const selectedCliState = selectedCli
     ? cliState(selectedCli, selectedCliStatus)
     : null
-  const selectCli = (id: CliId) => {
-    invalidateNavigation.current?.()
-    setRoute({ page: 'cli', cliId: id })
-    if (undetectedIds.includes(id)) setUndetectedOpen(true)
+  const selectCli = (id: CliId, onEnter?: () => void) => {
+    navigate({ page: 'cli', cliId: id }, () => {
+      if (undetectedIds.includes(id)) setUndetectedOpen(true)
+      onEnter?.()
+    })
   }
   const accountAuthForCli = (id: CliId) =>
     cliAccountAuth(
-      (form ?? snapshot?.settings)?.clis.find((cli) => cli.id === id),
+      snapshot?.settings.clis.find((cli) => cli.id === id),
       snapshot?.clis.find(({ config }) => config.id === id),
     )
   const openCliAccount = (id: CliId) => {
-    selectCli(id)
-    requestAnimationFrame(() => {
-      const account = document.getElementById('zcode-account')
-      account?.focus({ preventScroll: true })
-      account?.scrollIntoView({ block: 'start' })
-    })
-  }
-  const openSettings = (tab?: SettingsTab) => {
-    invalidateNavigation.current?.()
-    navigateToSettings(tab)
+    selectCli(id, () =>
+      requestAnimationFrame(() => {
+        const account = document.getElementById('zcode-account')
+        account?.focus({ preventScroll: true })
+        account?.scrollIntoView({ block: 'start' })
+      }),
+    )
   }
   const editWorkspaces = () => {
-    openSettings('tasks')
-    requestAnimationFrame(() => {
-      const field = document.getElementById('workspaces')
-      field?.focus({ preventScroll: true })
-      field?.scrollIntoView({ block: 'center' })
-    })
-  }
-  const openActivity = useCallback((task?: TaskTarget) => {
-    invalidateNavigation.current?.()
-    setRoute({ page: 'activity' })
-    setOpenTask(
-      task
-        ? {
-            sessionId: task.session_id,
-            taskId: task.id,
-            kind: task.kind,
-            alert: task.alert,
-            key: ++openTaskKey.current,
-          }
-        : null,
+    navigate({ page: 'settings', tab: 'tasks' }, () =>
+      requestAnimationFrame(() => {
+        const field = document.getElementById('workspaces')
+        field?.focus({ preventScroll: true })
+        field?.scrollIntoView({ block: 'center' })
+      }),
     )
-  }, [])
+  }
   useEffect(
     () =>
       startTaskUpdates((event) => {
@@ -340,6 +357,7 @@ export function App() {
     connections.scanning ||
     !!connections.installing ||
     !!connections.checking
+  const saveDisabled = disabled || scanDisabled || conflict || invalidInactivity
   const rescan = () => {
     if (scanDisabled) return
     void connections.scan(page === 'activity' || page === 'settings')
@@ -442,7 +460,6 @@ export function App() {
         updateAvailable={hasUpdateNotice(updateState)}
         route={route}
         snapshot={snapshot}
-        form={form}
         clients={connections.scanError ? [] : connections.clients}
         detectedIds={navigationIds}
         undetectedIds={undetectedIds}
@@ -457,12 +474,7 @@ export function App() {
         selectCli={selectCli}
         openSettings={() => openSettings()}
         openServiceSettings={() => openSettings('service')}
-        onOverview={(id) => {
-          invalidateNavigation.current?.()
-          if (page === id) return
-          setOpenTask(null)
-          setRoute({ page: id })
-        }}
+        onOverview={(id) => navigate({ page: id })}
       />
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -517,7 +529,7 @@ export function App() {
           <ActivityPage
             ref={taskActivity}
             {...activeTaskProps}
-            agents={form?.agents ?? snapshot?.settings.agents ?? []}
+            agents={snapshot?.settings.agents ?? []}
             refreshKey={activityRefreshKey}
             offline={!!connectionError}
             cancelling={cancelling}
@@ -547,7 +559,7 @@ export function App() {
               offline={!!connectionError}
               onOpenTask={openActivity}
               onSelectCli={selectCli}
-              onOpenAgents={() => setRoute({ page: 'agents' })}
+              onOpenAgents={() => navigate({ page: 'agents' })}
             />
           </Suspense>
         ) : (
@@ -635,81 +647,139 @@ export function App() {
         <div className="relative shrink-0">
           {startup.dialog}
           <ToastViewport />
-          {saveBar.mounted && (
-            <footer
-              {...saveBar.props}
-              className="flex min-h-14 shrink-0 animate-bar-in flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/95 px-6 py-2 text-xs text-muted-foreground shadow-floating backdrop-blur-md max-compact:px-4"
-            >
-              {conflict ? (
-                <span
-                  className="min-w-0 flex-1 basis-52 text-warning"
-                  role="alert"
-                >
-                  {t('settings.newer')}
-                </span>
-              ) : invalidInactivity ? (
-                <span
-                  className="min-w-0 flex-1 basis-52 text-danger"
-                  role="alert"
-                >
-                  {t('storage.inactivityOrder')}
-                </span>
-              ) : saveError ? (
-                <span
-                  role="alert"
-                  className="min-w-0 max-h-20 flex-1 basis-52 overflow-auto wrap-anywhere text-danger select-text"
-                >
-                  {t('settings.saveFailed', {
-                    error: invalidWorkspace
-                      ? t('workspaces.invalid')
-                      : saveError,
-                  })}
-                  {invalidWorkspace && (
-                    <Button
-                      type="button"
-                      preset="link"
-                      size="xs"
-                      onClick={editWorkspaces}
-                    >
-                      {t('workspaces.edit')}
-                    </Button>
-                  )}
-                </span>
-              ) : (
-                <span role="status">{t('settings.unsaved')}</span>
-              )}
-              <div className="ml-auto flex shrink-0 gap-2">
-                <Button
-                  size="sm"
-                  preset="outline"
-                  type="button"
-                  disabled={saving}
-                  onClick={revert}
-                >
-                  {t('settings.revert')}
-                </Button>
-                <Button
-                  size="sm"
-                  className="min-w-22"
-                  type="button"
-                  disabled={
-                    disabled || scanDisabled || conflict || invalidInactivity
-                  }
-                  onClick={() => void save()}
-                >
-                  {saving && <LoaderCircle className="spin" />}
-                  {saving ? t('settings.saving') : t('settings.save')}
-                </Button>
-              </div>
-            </footer>
-          )}
+          <SettingsSaveBar key={routeKey(route)} dirty={dirty}>
+            {conflict ? (
+              <span
+                className="min-w-0 flex-1 basis-52 text-warning"
+                role="alert"
+              >
+                {t('settings.newer')}
+              </span>
+            ) : invalidInactivity ? (
+              <span
+                className="min-w-0 flex-1 basis-52 text-danger"
+                role="alert"
+              >
+                {t('storage.inactivityOrder')}
+              </span>
+            ) : saveError ? (
+              <span
+                role="alert"
+                className="min-w-0 max-h-20 flex-1 basis-52 overflow-auto wrap-anywhere text-danger select-text"
+              >
+                {t('settings.saveFailed', {
+                  error: invalidWorkspace ? t('workspaces.invalid') : saveError,
+                })}
+                {invalidWorkspace && (
+                  <Button
+                    type="button"
+                    preset="link"
+                    size="xs"
+                    onClick={editWorkspaces}
+                  >
+                    {t('workspaces.edit')}
+                  </Button>
+                )}
+              </span>
+            ) : (
+              <span role="status">{t('settings.unsaved')}</span>
+            )}
+            <div className="ml-auto flex shrink-0 gap-2">
+              <Button
+                size="sm"
+                preset="outline"
+                type="button"
+                disabled={saving}
+                onClick={revert}
+              >
+                {t('settings.revert')}
+              </Button>
+              <Button
+                size="sm"
+                className="min-w-22"
+                type="button"
+                disabled={saveDisabled}
+                onClick={() => void save()}
+              >
+                {saving && <LoaderCircle className="spin" />}
+                {saving ? t('settings.saving') : t('settings.save')}
+              </Button>
+            </div>
+          </SettingsSaveBar>
         </div>
       </main>
+      <ConfirmDialog
+        open={!!pendingNavigation}
+        title={t('settings.unsaved')}
+        description={
+          conflict
+            ? t('settings.newer')
+            : invalidInactivity
+              ? t('storage.inactivityOrder')
+              : connectionError || t('settings.leavePrompt')
+        }
+        confirmLabel={t('settings.saveAndLeave')}
+        confirmPreset="default"
+        cancelLabel={t('common.cancel')}
+        busyLabel={t('settings.saving')}
+        busy={saving}
+        disabled={saveDisabled}
+        onClose={() => setPendingNavigation(null)}
+        onConfirm={async () => {
+          const saved = await save()
+          setPendingNavigation(null)
+          if (saved) pendingNavigation?.()
+        }}
+        secondaryAction={
+          <Button
+            type="button"
+            size="sm"
+            preset="outline"
+            disabled={saving}
+            onClick={() => {
+              revert()
+              setPendingNavigation(null)
+              pendingNavigation?.()
+            }}
+          >
+            {t('settings.discardAndLeave')}
+          </Button>
+        }
+        onCloseAutoFocus={() => {
+          const active =
+            pageViewport.current?.querySelector<HTMLElement>(
+              '[role="tab"][aria-selected="true"]',
+            ) ??
+            document.querySelector<HTMLElement>(
+              '[data-window-sidebar] [aria-current="page"]',
+            )
+          active?.focus({ preventScroll: true })
+        }}
+      />
       <UpdateDialog
         dirty={dirty}
         saving={saving}
         onChangelogCloseAutoFocus={() => settingsButton.current?.focus()}
       />
     </div>
+  )
+}
+
+function SettingsSaveBar({
+  dirty,
+  children,
+}: {
+  dirty: boolean
+  children: ReactNode
+}) {
+  const saveBar = useAnimatedPresence<HTMLElement>(dirty)
+  if (!saveBar.mounted) return null
+  return (
+    <footer
+      {...saveBar.props}
+      className="flex min-h-14 shrink-0 animate-bar-in flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/95 px-6 py-2 text-xs text-muted-foreground shadow-floating backdrop-blur-md max-compact:px-4"
+    >
+      {children}
+    </footer>
   )
 }

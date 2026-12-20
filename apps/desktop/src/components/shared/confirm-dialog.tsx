@@ -9,6 +9,8 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  confirmPreset = 'destructive',
+  secondaryAction,
   cancelLabel,
   busyLabel,
   busy = false,
@@ -22,6 +24,8 @@ export function ConfirmDialog({
   title: string
   description: ReactNode
   confirmLabel: string
+  confirmPreset?: 'default' | 'destructive'
+  secondaryAction?: ReactNode
   cancelLabel?: string
   busyLabel?: string
   busy?: boolean
@@ -64,10 +68,11 @@ export function ConfirmDialog({
                 {cancelLabel ?? t('common.back')}
               </Button>
             </AlertDialog.Cancel>
+            {secondaryAction}
             <Button
               type="button"
               size="sm"
-              preset="destructive"
+              preset={confirmPreset}
               disabled={busy || disabled}
               onClick={onConfirm}
             >

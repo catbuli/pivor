@@ -15,6 +15,7 @@ const { nextRelativeTaskTime } = await load('../src/lib/task-labels.ts')
 const { observeDesktopNavigation } = await load(
   '../src/lib/desktop-navigation.ts',
 )
+const { navigationAction } = await load('../src/navigation.ts')
 await loader.unregister()
 
 function desktop(context) {
@@ -273,6 +274,39 @@ test('startup polling and the shared clock stop while hidden and clean up togeth
   assert.equal(refresh.mock.callCount(), 2)
   assert.equal(live.mock.callCount(), 3)
   assert.equal(history.mock.callCount(), 2)
+})
+
+test('leaving an edited page prompts only when the destination changes', () => {
+  const tasks = { page: 'settings', tab: 'tasks' }
+  const codex = { page: 'cli', cliId: 'codex' }
+  const dashboard = { page: 'dashboard' }
+  const edited = (route) => ({ route, dirty: true, blocked: false })
+  for (const route of [tasks, codex, dashboard, { page: 'agents' }]) {
+    const next = { page: 'activity' }
+    assert.equal(navigationAction(edited(route), { ...route }), 'enter')
+    assert.equal(navigationAction(edited(route), next), 'confirm')
+    assert.equal(
+      navigationAction({ ...edited(route), dirty: false }, next),
+      'enter',
+    )
+  }
+  assert.equal(
+    navigationAction(edited(tasks), { page: 'settings', tab: 'about' }),
+    'confirm',
+  )
+  assert.equal(
+    navigationAction(edited(codex), { page: 'cli', cliId: 'claude' }),
+    'confirm',
+  )
+  assert.equal(navigationAction(edited(dashboard), codex), 'confirm')
+})
+
+test('navigation cannot replace a pending confirmation or interrupt a save', () => {
+  const route = { page: 'agents' }
+  for (const dirty of [true, false]) {
+    const current = { route, dirty, blocked: true }
+    assert.equal(navigationAction(current, { page: 'dashboard' }), 'stay')
+  }
 })
 
 test('late navigation listeners dispose once and stale handlers cannot take navigation', async (context) => {
