@@ -10,11 +10,18 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { collectAssessments, discoverySummary, runWatch } from './run.mjs'
 import { acknowledgeMail, loadState, markdownReport } from './reports.mjs'
-import { observeSource, readBaselines, upstreamEvidence } from './sources.mjs'
+import {
+  loadSources,
+  observeSource,
+  readBaselines,
+  upstreamEvidence,
+} from './sources.mjs'
+
+const projectRoot = resolve(import.meta.dirname, '../..')
 
 const source = {
   id: 'codex',
@@ -307,6 +314,75 @@ test('prefetch filters releases by channel range, flags missing notes and reuses
     diff.files.map((file) => file.patch),
     ['+change'],
   )
+})
+
+test('deepseek evidence matches dsh-v tags across the target, range and baseline', async () => {
+  const deepseek = loadSources(projectRoot).find(
+    (source) => source.id === 'deepseek',
+  )
+  assert.equal(deepseek.tag_prefix, 'dsh-v')
+  const releases = [
+    { tag_name: 'dsh-v0.3.0-rc.4', body: 'target notes' },
+    { tag_name: 'dsh-v0.3.0-rc.3', body: 'prerelease notes' },
+    { tag_name: 'dsh-v0.2.3', body: 'stable notes' },
+    { tag_name: 'dsh-v0.2.2-rc.5', body: 'baseline notes' },
+    { tag_name: 'v1.0.0', body: 'unprefixed notes' },
+  ]
+  const current = { channels: { latest: '0.2.2', next: '0.3.0-rc.4' } }
+  const changes = [{ channel: 'next', from: '0.2.2-rc.5', to: '0.3.0-rc.4' }]
+  const fetcher = async (url) => {
+    assert.match(
+      String(url),
+      /deepseek-ai\/deepseek-harness\/releases\?per_page=50/,
+    )
+    return Response.json(releases)
+  }
+  const evidence = await upstreamEvidence(
+    { source: deepseek, observation: current, changes },
+    fetcher,
+  )
+  assert.deepEqual(
+    evidence.notes.map((item) => item.version),
+    ['0.3.0-rc.4', '0.3.0-rc.3', '0.2.3'],
+  )
+  assert.deepEqual(evidence.missing, [])
+  const { tag_prefix, ...legacy } = deepseek
+  const legacyEvidence = await upstreamEvidence(
+    { source: legacy, observation: current, changes },
+    fetcher,
+  )
+  assert.deepEqual(legacyEvidence.notes, [])
+  assert.deepEqual(legacyEvidence.missing, ['0.3.0-rc.4'])
+})
+
+test('antigravity keeps manifest versions and researches the official changelog', async (t) => {
+  const antigravity = loadSources(projectRoot).find(
+    (source) => source.id === 'antigravity',
+  )
+  const context = fixture(t, [antigravity])
+  const changelog =
+    'https://raw.githubusercontent.com/google-antigravity/antigravity-cli/refs/heads/main/CHANGELOG.md'
+  let assessed
+  await runWatch({
+    ...context,
+    observe: async (source) => {
+      assert.equal(source.type, 'manifest')
+      return {
+        kind: 'published_manifest',
+        url: 'https://example.invalid/manifest.json',
+        version: '1.6.0',
+        download_url: 'https://example.invalid/cli.tgz',
+        checksum: 'checksum',
+      }
+    },
+    execute: async (prompt) => {
+      assessed = JSON.parse(prompt.split('本轮上下文\n\n')[1])
+      return report('no_action')
+    },
+  })
+  assert.equal(assessed.observation.kind, 'published_manifest')
+  assert(assessed.research_urls.includes(changelog))
+  assert(assessed.research_urls.includes('https://antigravity.google/cli/'))
 })
 
 test('only changed versions receive numbered source and evidence, with gaps on lookup failure', async (t) => {

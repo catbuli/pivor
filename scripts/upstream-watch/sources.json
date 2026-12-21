@@ -23,7 +23,8 @@
     "url": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json",
     "research_urls": [
       "https://antigravity.google/docs/",
-      "https://antigravity.google/cli/"
+      "https://antigravity.google/cli/",
+      "https://raw.githubusercontent.com/google-antigravity/antigravity-cli/refs/heads/main/CHANGELOG.md"
     ]
   },
   {
@@ -60,6 +61,7 @@
     "type": "npm",
     "package": "@deepseek-ai/dsh",
     "repository": "deepseek-ai/deepseek-harness",
+    "tag_prefix": "dsh-v",
     "channels": ["latest", "next"],
     "research_urls": [
       "https://github.com/deepseek-ai/deepseek-harness",
