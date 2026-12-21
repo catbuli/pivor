@@ -151,6 +151,9 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
     }
     if kind == "result" {
         let result = &value["result"];
+        let response = result["response"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty());
         output.completed = true;
         output.set_session_id(result["conversation_id"].as_str());
         if result["status"] != "SUCCESS" {
@@ -158,18 +161,29 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &Value) {
                 &result["error"],
                 "Antigravity did not report success. Check the events",
             );
+        } else if output.output_schema
+            && let Some(structured) = result.get("structured_output")
+        {
+            output.replace_final_answer(&structured.to_string());
+            return;
+        } else if (output.output_schema || response.is_none())
+            && result["denied_actions"]
+                .as_array()
+                .is_some_and(|actions| !actions.is_empty())
+        {
+            output.report_failure(
+                &Value::Null,
+                "Permission denied by Antigravity in non-interactive mode. Enable interactive approval for Antigravity to review the operation and retry",
+            );
+            return;
         } else if output.output_schema {
-            if let Some(structured) = result.get("structured_output") {
-                output.replace_final_answer(&structured.to_string());
-            } else {
-                output.report_failure(
-                    &Value::Null,
-                    "Antigravity did not return structured output for the requested schema",
-                );
-            }
+            output.report_failure(
+                &Value::Null,
+                "Antigravity did not return structured output for the requested schema",
+            );
             return;
         }
-        if let Some(text) = result["response"].as_str() {
+        if let Some(text) = response {
             output.replace_final_answer(text);
         }
     }
@@ -221,6 +235,42 @@ fn captures_settings_from_stream_json_init_and_result() {
     output.ingest(CliId::Antigravity, r#"{"event":"result","result":{"status":"SUCCESS","model":"actual","reasoning_effort":"high"}}"#);
     assert_eq!(output.resolved_model.as_deref(), Some("actual"));
     assert_eq!(output.resolved_reasoning_effort.as_deref(), Some("high"));
+}
+
+#[cfg(test)]
+#[test]
+fn reports_denied_actions_when_a_success_result_has_no_response() {
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        CliId::Antigravity,
+        r#"{"event":"result","result":{"status":"SUCCESS","conversation_id":"native","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#,
+    );
+    let failure = output.failure_detail.unwrap();
+    assert_eq!(
+        failure.category,
+        pivor_core::TaskFailureCategory::PermissionDenied
+    );
+    assert!(failure.message.contains("interactive approval"));
+    assert!(output.completed);
+    assert_eq!(output.session_id.as_deref(), Some("native"));
+    assert!(output.answer.is_empty());
+    assert!(output.answer_span.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn blank_success_result_preserves_streamed_text() {
+    let mut output = ParsedOutput::default();
+    output.ingest(
+        CliId::Antigravity,
+        r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Completed the edit."}}"#,
+    );
+    output.ingest(
+        CliId::Antigravity,
+        r#"{"event":"result","result":{"status":"SUCCESS","response":" ","denied_actions":[]}}"#,
+    );
+    assert_eq!(output.answer, "Completed the edit.");
+    assert!(output.failure.is_none());
 }
 
 #[cfg(test)]
