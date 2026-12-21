@@ -10,8 +10,8 @@ use std::{
 
 use pivor_client::ServiceClient;
 use pivor_core::{
-    ApprovalDecision, ApprovalResponse, CliId, PermissionMode, StartTaskRequest,
-    StopServiceRequest, TaskState, WaitTaskRequest,
+    ApprovalDecision, ApprovalResponse, CliId, CliModelsRequest, PermissionMode, ResumeTaskRequest,
+    StartTaskRequest, StopServiceRequest, TaskRecord, TaskState, WaitTaskRequest,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -28,7 +28,8 @@ const MODEL: &str = "b01-model";
 const PROVIDER: &str = "b01-local";
 const REPLY: &str = "B01 mock reply";
 const JUSTIFICATION: &str = "Write the isolated acceptance fixture.";
-const VERSION: &str = "0.2.2-rc.5";
+const EXECUTOR_VERSION: &str = "0.2.2-rc.5";
+const REGISTRY_VERSION: &str = "0.3.0-rc.4";
 
 struct ModelStep {
     block: Value,
@@ -198,14 +199,17 @@ struct Fixture {
     model_patch: PathBuf,
     acp_patch: PathBuf,
     headless_patch: PathBuf,
+    version: String,
 }
 
 impl Fixture {
     async fn new(mock: &Mock) -> Self {
-        Self::in_directory(tempfile::tempdir().unwrap(), mock).await
+        let fixture = Self::in_directory(tempfile::tempdir().unwrap()).await;
+        fixture.configure_model(mock).await;
+        fixture
     }
 
-    async fn in_directory(root: TempDir, mock: &Mock) -> Self {
+    async fn in_directory(root: TempDir) -> Self {
         let path = root.path().canonicalize().unwrap();
         for directory in [
             "workspace",
@@ -217,17 +221,31 @@ impl Fixture {
         ] {
             fs::create_dir_all(path.join(directory)).unwrap();
         }
-        let fixture = Self {
+        let mut fixture = Self {
             root,
             cwd: path.join("workspace"),
             sessions: path.join("sessions"),
             model_patch: path.join("model.yml"),
             acp_patch: path.join("acp.yml"),
             headless_patch: path.join("headless.yml"),
+            version: String::new(),
         };
         let version = fixture.output(fixture.command().arg("--version")).await;
-        assert_eq!(version.trim(), VERSION);
+        assert!(
+            matches!(version.trim(), EXECUTOR_VERSION | REGISTRY_VERSION),
+            "expected dsh {EXECUTOR_VERSION} or {REGISTRY_VERSION}, got {version}"
+        );
+        fixture.version = version.trim().to_owned();
+        fixture
+    }
 
+    async fn configure_model(&self, mock: &Mock) {
+        let path = self.root.path();
+        fs::write(
+            path.join("dsh/cordis.patch.yml"),
+            "- id: session-title-llm\n  disabled: true\n",
+        )
+        .unwrap();
         let web_patch = path.join("dsh/profiles/web/cordis.patch.yml");
         fs::write(
             &web_patch,
@@ -252,12 +270,8 @@ impl Fixture {
             ),
         )
         .unwrap();
-        let web = fixture
-            .output(
-                fixture
-                    .command()
-                    .args(["--profile", "web", "--dump-config"]),
-            )
+        let web = self
+            .output(self.command().args(["--profile", "web", "--dump-config"]))
             .await;
         let model_patch = format!(
             "{}\n{}\n",
@@ -266,7 +280,7 @@ impl Fixture {
         );
         assert!(model_patch.contains(&mock.url));
         assert!(model_patch.contains(MODEL));
-        fs::write(&fixture.model_patch, model_patch).unwrap();
+        fs::write(&self.model_patch, model_patch).unwrap();
 
         let persistence = format!(
             r#"- id: session-persistence-jsonl
@@ -279,12 +293,12 @@ impl Fixture {
 - id: session-title-llm
   disabled: true
 "#,
-            root = json!(fixture.sessions),
+            root = json!(self.sessions),
             storage = json!(path.join("storages"))
         );
-        fs::write(&fixture.headless_patch, &persistence).unwrap();
+        fs::write(&self.headless_patch, &persistence).unwrap();
         fs::write(
-            &fixture.acp_patch,
+            &self.acp_patch,
             format!(
                 r#"{persistence}- id: acp
   config:
@@ -304,7 +318,6 @@ impl Fixture {
             ),
         )
         .unwrap();
-        fixture
     }
 
     fn command(&self) -> Command {
@@ -319,6 +332,7 @@ impl Fixture {
             .env("PATH", env::var_os("PATH").unwrap())
             .env("HOME", root.join("home"))
             .env("DSH_HOME", root.join("dsh"))
+            .env("DSH_AGENTS_HOME", root.join("dsh-agents"))
             .env("TMPDIR", root.join("tmp"))
             .env("XDG_CONFIG_HOME", root.join("home/config"))
             .env("XDG_DATA_HOME", root.join("home/data"))
@@ -744,14 +758,46 @@ fn verify_headless(output: std::process::Output) -> String {
         .to_owned()
 }
 
+async fn wait_for_task(client: &ServiceClient, task: &TaskRecord) -> TaskRecord {
+    client
+        .wait(&WaitTaskRequest {
+            task_id: task.id.clone(),
+            timeout_secs: Some(20),
+        })
+        .await
+        .unwrap()
+}
+
+async fn resume_task(client: &ServiceClient, task: &TaskRecord, prompt: &str) -> TaskRecord {
+    let request: ResumeTaskRequest = serde_json::from_value(json!({
+        "task_id": task.id, "prompt": prompt, "timeout_secs": 30
+    }))
+    .unwrap();
+    let resumed = client.resume(&request).await.unwrap();
+    let finished = wait_for_task(client, &resumed).await;
+    assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
+    assert_eq!(finished.provider_session_id, task.provider_session_id);
+    assert_eq!(finished.output, REPLY);
+    finished
+}
+
 #[tokio::test]
-#[ignore = "requires the installed DSH 0.2.2-rc.5"]
-async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
-    let root = tempfile::tempdir().unwrap();
-    let cwd = root.path().canonicalize().unwrap().join("workspace");
+#[ignore = "requires an installed dsh 0.2.2-rc.5 or 0.3.0-rc.4"]
+async fn production_discovers_models_and_runs_both_channels_with_resume() {
+    let fixture = Fixture::in_directory(tempfile::tempdir().unwrap()).await;
+    let cwd = &fixture.cwd;
     let target = cwd.join("subdir/approved.txt");
     let relative_target = cwd.join("relative.txt");
     let plain_target = cwd.join("plain.txt");
+    let bash_target = cwd.join("denied-bash.txt");
+    let mut bash = widen(
+        bash_input("printf denied > denied-bash.txt"),
+        "workspace-write",
+    );
+    bash["workdir"] = json!(cwd);
+    if fixture.version == REGISTRY_VERSION {
+        bash.as_object_mut().unwrap().remove("description");
+    }
     let mut mock = Mock::start(vec![
         ModelStep::tool("toolu_plain", "write", &write_input(&plain_target))
             .without_tool("working_directory"),
@@ -761,6 +807,7 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
             &widen(write_input("relative.txt"), "workspace-write"),
         )
         .after(&["read-only"]),
+        ModelStep::tool("toolu_denied_bash", "bash", &bash).after(&["rejected escalating"]),
         ModelStep::tool(
             "toolu_approved",
             "write",
@@ -768,9 +815,20 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
         )
         .after(&["rejected escalating"]),
         ModelStep::text().after(&["Created file"]),
+        ModelStep::text().after(&[
+            "B01_PRODUCTION_ACP_FIRST",
+            REPLY,
+            "B01_PRODUCTION_ACP_RESUME",
+        ]),
+        ModelStep::text().after(&["B01_PRODUCTION_HEADLESS_FIRST"]),
+        ModelStep::text().after(&[
+            "B01_PRODUCTION_HEADLESS_FIRST",
+            REPLY,
+            "B01_PRODUCTION_HEADLESS_RESUME",
+        ]),
     ])
     .await;
-    let fixture = Fixture::in_directory(root, &mock).await;
+    fixture.configure_model(&mock).await;
     fs::create_dir(cwd.join("subdir")).unwrap();
     let data = fixture.root.path().join("service");
     let mut service = fixture
@@ -807,19 +865,25 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
         }
     }
     client.save_settings(&settings).await.unwrap();
-    let request: StartTaskRequest = serde_json::from_value(json!({
-        "cli_id": "deepseek", "cwd": fixture.cwd,
-        "prompt": "Exercise the isolated approvals.", "worktree": false, "timeout_secs": 30
-    }))
-    .unwrap();
-    let task = client.start(&request).await.unwrap();
-    let waiting = client
-        .wait(&WaitTaskRequest {
-            task_id: task.id.clone(),
-            timeout_secs: Some(20),
+    let catalog = client
+        .cli_models(&CliModelsRequest {
+            cli_id: CliId::Deepseek,
+            refresh: true,
+            model: None,
         })
         .await
         .unwrap();
+    let route = format!("{PROVIDER}/{MODEL}");
+    assert!(catalog.model_list_supported);
+    assert_eq!(catalog.default_model.as_deref(), Some(route.as_str()));
+    assert!(catalog.models.iter().any(|model| model.id == route));
+    let mut request: StartTaskRequest = serde_json::from_value(json!({
+        "cli_id": "deepseek", "cwd": fixture.cwd,
+        "prompt": "B01_PRODUCTION_ACP_FIRST", "worktree": false, "timeout_secs": 30
+    }))
+    .unwrap();
+    let task = client.start(&request).await.unwrap();
+    let waiting = wait_for_task(&client, &task).await;
     assert_eq!(
         waiting.state,
         TaskState::WaitingInput,
@@ -827,6 +891,41 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
         waiting.error
     );
     assert_eq!(waiting.approvals.len(), 1);
+    let denied = waiting.pending_approval().unwrap();
+    let (title, input) = denied.detail.as_deref().unwrap().split_once('\n').unwrap();
+    assert_eq!(title, "DeepSeek bash");
+    assert_eq!(serde_json::from_str::<Value>(input).unwrap(), bash);
+    client
+        .answer_approval(
+            &task.id,
+            &ApprovalResponse {
+                request_id: denied.request_id.clone(),
+                decision: ApprovalDecision::Deny,
+            },
+        )
+        .await
+        .unwrap();
+    let waiting = timeout(TIMEOUT, async {
+        loop {
+            let waiting = wait_for_task(&client, &task).await;
+            if waiting
+                .pending_approval()
+                .is_none_or(|approval| approval.request_id != denied.request_id)
+            {
+                break waiting;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Pivor did not move on to the next approval");
+    assert_eq!(
+        waiting.state,
+        TaskState::WaitingInput,
+        "{:?}",
+        waiting.error
+    );
+    assert_eq!(waiting.approvals.len(), 2);
     let approval = waiting.pending_approval().unwrap();
     let (_, arguments) = approval
         .detail
@@ -865,13 +964,37 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
         )
         .await;
     for (id, setting) in [
-        ("tool-working-directory", "disabled: true"),
         ("sandbox-policy", "mode: read-only"),
         ("approval", "policy: ask"),
         ("permission", "defaultPreset: read-only"),
     ] {
         let entry = exported_entry(&composed, id);
         assert!(entry.contains(setting), "{entry}");
+    }
+    if fixture.version == EXECUTOR_VERSION {
+        assert!(exported_entry(&composed, "tool-working-directory").contains("disabled: true"));
+        assert!(
+            exported_entry(&composed, "tool-executor-native")
+                .contains("@deepseek-ai/dsh-tool-executor-native")
+        );
+    } else {
+        assert!(
+            !composed
+                .lines()
+                .any(|line| line == "- id: tool-working-directory")
+        );
+        assert!(
+            exported_entry(&composed, "tool-registry-native")
+                .contains("@deepseek-ai/dsh-tool-registry-native")
+        );
+    }
+    assert!(!exported_entry(&composed, "working-directory").contains("disabled: true"));
+    if fixture.version == REGISTRY_VERSION
+        || composed
+            .lines()
+            .any(|line| line == "- id: working-directory-context")
+    {
+        assert!(!exported_entry(&composed, "working-directory-context").contains("disabled: true"));
     }
     assert!(!target.exists() && !plain_target.exists() && !relative_target.exists());
     client
@@ -884,20 +1007,65 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
         )
         .await
         .unwrap();
-    let finished = client
-        .wait(&WaitTaskRequest {
-            task_id: task.id.clone(),
-            timeout_secs: Some(20),
-        })
-        .await
-        .unwrap();
+    let finished = wait_for_task(&client, &task).await;
     assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
     assert_eq!(finished.exit_code, Some(0));
     assert_eq!(finished.output, REPLY);
     assert!(finished.provider_session_id.is_some());
-    assert!(finished.approvals[0].detail.is_none());
+    assert_eq!(finished.approvals[0].decision, Some(ApprovalDecision::Deny));
+    assert_eq!(
+        finished.approvals[1].decision,
+        Some(ApprovalDecision::ApproveOnce)
+    );
+    assert!(
+        finished
+            .approvals
+            .iter()
+            .all(|approval| approval.detail.is_none())
+    );
     assert_eq!(fs::read_to_string(target).unwrap(), "b01 fixture\n");
-    assert!(!plain_target.exists() && !relative_target.exists() && !patch.exists());
+    assert!(
+        !plain_target.exists()
+            && !relative_target.exists()
+            && !bash_target.exists()
+            && !patch.exists()
+    );
+    assert!(
+        resume_task(&client, &finished, "B01_PRODUCTION_ACP_RESUME")
+            .await
+            .interactive_approval
+    );
+    assert!(
+        fixture
+            .root
+            .path()
+            .join("dsh/pivor-acp-v1/sessions")
+            .is_dir()
+    );
+    assert!(!fixture.root.path().join("dsh/sessions").exists());
+
+    let mut settings = client.settings().await.unwrap();
+    settings
+        .clis
+        .iter_mut()
+        .find(|cli| cli.id == CliId::Deepseek)
+        .unwrap()
+        .interactive_approval = false;
+    client.save_settings(&settings).await.unwrap();
+    request.prompt = "B01_PRODUCTION_HEADLESS_FIRST".into();
+    let task = client.start(&request).await.unwrap();
+    let headless = wait_for_task(&client, &task).await;
+    assert_eq!(headless.state, TaskState::Succeeded, "{:?}", headless.error);
+    assert_eq!(headless.output, REPLY);
+    assert!(!headless.interactive_approval);
+    assert!(headless.provider_session_id.is_some());
+    assert_ne!(headless.provider_session_id, finished.provider_session_id);
+    assert!(
+        !resume_task(&client, &headless, "B01_PRODUCTION_HEADLESS_RESUME")
+            .await
+            .interactive_approval
+    );
+    assert!(fixture.root.path().join("dsh/sessions").is_dir());
     mock.verify().await;
     client
         .stop_service(&StopServiceRequest {
@@ -916,7 +1084,7 @@ async fn production_acp_patch_enforces_read_only_and_runs_one_approved_write() {
 }
 
 #[tokio::test]
-#[ignore = "requires the installed DSH 0.2.2-rc.5"]
+#[ignore = "requires an installed dsh 0.2.2-rc.5 or 0.3.0-rc.4"]
 async fn acp_patch_and_one_shot_permissions() {
     let plain_write = write_input("plain-write.txt");
     let plain_edit = json!({"file_path":"edit.txt","old_string":"before","new_string":"after"});
@@ -1101,7 +1269,7 @@ async fn acp_patch_and_one_shot_permissions() {
 }
 
 #[tokio::test]
-#[ignore = "requires the installed DSH 0.2.2-rc.5"]
+#[ignore = "requires an installed dsh 0.2.2-rc.5 or 0.3.0-rc.4"]
 async fn acp_cross_process_resume_keeps_context_and_permissions() {
     let write = write_input("resume-denied.txt");
     let escalation = widen(write.clone(), "workspace-write");
@@ -1141,7 +1309,7 @@ async fn acp_cross_process_resume_keeps_context_and_permissions() {
 }
 
 #[tokio::test]
-#[ignore = "requires the installed DSH 0.2.2-rc.5"]
+#[ignore = "requires an installed dsh 0.2.2-rc.5 or 0.3.0-rc.4"]
 async fn acp_and_headless_share_session_history_and_permission_facts() {
     let default_write = write_input("headless-default.txt");
     let acp_write = write_input("acp-on-headless.txt");
@@ -1257,7 +1425,7 @@ async fn acp_and_headless_share_session_history_and_permission_facts() {
 }
 
 #[tokio::test]
-#[ignore = "requires the installed DSH 0.2.2-rc.5"]
+#[ignore = "requires an installed dsh 0.2.2-rc.5 or 0.3.0-rc.4"]
 async fn acp_cancel_while_approval_is_pending_and_close() {
     let bash = widen(
         bash_input("printf started > cancelled-bash.txt"),
@@ -1298,7 +1466,7 @@ async fn acp_cancel_while_approval_is_pending_and_close() {
 }
 
 #[tokio::test]
-#[ignore = "requires DSH 0.2.2-rc.5 and a working native shell sandbox"]
+#[ignore = "requires dsh 0.2.2-rc.5 or 0.3.0-rc.4 and a working native shell sandbox"]
 async fn acp_cancel_running_bash_reaps_the_subprocess() {
     let bash = widen(
         bash_input("printf '%s' \"$$\" > running.pid; exec /bin/sleep 25"),

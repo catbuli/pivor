@@ -806,8 +806,19 @@ async fn deepseek_scenario(h: &Harness, variables: &str) {
 #[cfg(unix)]
 #[tokio::test]
 async fn deepseek_acp_bash_approval_and_denial() {
+    check_deepseek_bash_approval_and_denial("", true).await;
+    check_deepseek_bash_approval_and_denial("export PIVOR_FIXTURE_DSH_ACP_TOOL_REGISTRY=1", false)
+        .await;
+}
+
+#[cfg(unix)]
+async fn check_deepseek_bash_approval_and_denial(profile: &str, has_description: bool) {
     let h = setup(CliId::Deepseek).await;
-    deepseek_scenario(&h, "export PIVOR_FIXTURE_DSH_ACP_TOOL=bash").await;
+    deepseek_scenario(
+        &h,
+        &format!("export PIVOR_FIXTURE_DSH_ACP_TOOL=bash\n{profile}"),
+    )
+    .await;
     for (decision, output) in [
         (ApprovalDecision::ApproveOnce, "allow"),
         (ApprovalDecision::Deny, "deny"),
@@ -815,7 +826,15 @@ async fn deepseek_acp_bash_approval_and_denial() {
         let waiting = pending(&h, CliId::Deepseek, 10).await;
         let approval = waiting.pending_approval().unwrap();
         assert!(matches!(approval.kind, ApprovalKind::Command));
-        assert!(approval.detail.as_deref().unwrap().contains("workdir"));
+        let (_, arguments) = approval
+            .detail
+            .as_deref()
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap();
+        assert!(arguments["workdir"].is_string());
+        assert_eq!(arguments.get("description").is_some(), has_description);
         h.client
             .answer_approval(
                 &waiting.id,

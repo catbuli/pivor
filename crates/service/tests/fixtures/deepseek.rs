@@ -44,10 +44,10 @@ const ACP_EXPORT: &str = "- id: acp
   name: '@deepseek-ai/dsh-tool-fs'
 - id: shell-env
   name: '@deepseek-ai/dsh-shell-env'
-- id: tool-executor-native
-  name: '@deepseek-ai/dsh-tool-executor-native'
-- id: tool-working-directory
-  name: '@deepseek-ai/dsh-tool-working-directory'
+- id: working-directory
+  name: '@deepseek-ai/dsh-working-directory'
+- id: working-directory-context
+  name: '@deepseek-ai/dsh-working-directory-context'
 - id: bash-sandbox
   name: '@deepseek-ai/dsh-bash-sandbox'
 - id: tool-bash
@@ -92,6 +92,16 @@ const ACP_EXPORT: &str = "- id: acp
   name: '@deepseek-ai/dsh-session-title-llm'
 ";
 
+const ACP_EXECUTOR_EXPORT: &str = "- id: tool-executor-native
+  name: '@deepseek-ai/dsh-tool-executor-native'
+- id: tool-working-directory
+  name: '@deepseek-ai/dsh-tool-working-directory'
+";
+
+const ACP_REGISTRY_EXPORT: &str = "- id: tool-registry-native
+  name: '@deepseek-ai/dsh-tool-registry-native'
+";
+
 const MODEL_GROUPS: &[(&str, &[&str])] = &[
     ("deepseek-official", &["deepseek-flash"]),
     ("deepseek-account", &["deepseek-flash"]),
@@ -114,7 +124,12 @@ pub(super) fn dump_config(profile: &str) {
         if let Some(home) = discovery_home("acp-home") {
             prepare_profile(&home, profile);
         }
-        print!("{MODEL_EXPORT}{ACP_EXPORT}");
+        let native = if uses_tool_registry() {
+            ACP_REGISTRY_EXPORT
+        } else {
+            ACP_EXECUTOR_EXPORT
+        };
+        print!("{MODEL_EXPORT}{ACP_EXPORT}{native}");
         return;
     }
     match fs::read_to_string(format!("fixture-harness-{profile}.yml")) {
@@ -333,6 +348,10 @@ fn switch(name: &str) -> String {
     value.trim().to_owned()
 }
 
+fn uses_tool_registry() -> bool {
+    switch("PIVOR_FIXTURE_DSH_ACP_TOOL_REGISTRY") == "1"
+}
+
 fn single(value: &str, allowed: &[&str], name: &str) -> String {
     assert!(
         value.is_empty() || allowed.contains(&value),
@@ -391,6 +410,9 @@ fn tool_call(session: &str, call: &str, title: &str, cwd: &Path, permission: &st
             "justification": "Run the fixture command"
         }),
     };
+    if title == "bash" && uses_tool_registry() {
+        input.as_object_mut().unwrap().remove("description");
+    }
     if permission == "full-access" {
         input["sandbox_permissions"] = json!("danger-full-access");
     }
@@ -514,7 +536,19 @@ pub(super) fn run_acp(path: &str) {
             }),
         )
     } else {
-        assert_eq!(entry(&patch, "tool-working-directory")["disabled"], true);
+        if uses_tool_registry() {
+            assert!(
+                !patch
+                    .iter()
+                    .any(|entry| entry["id"] == "tool-working-directory")
+            );
+        } else {
+            assert_eq!(entry(&patch, "tool-working-directory")["disabled"], true);
+        }
+        assert!(!patch.iter().any(|entry| matches!(
+            entry["id"].as_str(),
+            Some("working-directory" | "working-directory-context")
+        )));
         assert_eq!(
             entry(&patch, "sandbox-policy")["config"]["mode"],
             "read-only"

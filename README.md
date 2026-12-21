@@ -144,8 +144,8 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 | 功能 | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | 执行命令 | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
-| 适配 CLI 版本 | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.4` | `0.2.2-rc.5` | `v0.23.6` |
-| CLI 实机验收 | 已验收 | 已验收 | 待验收 | 已验收 | 已验收 | 部分验证 |
+| 适配 CLI 版本 | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.4` | `0.3.0-rc.4` | `v0.23.6` |
+| CLI 实机验收 | 已验收 | 已验收 | 待验收 | 已验收 | 关键流程已验收 | 部分验证 |
 | 原生账号认证 | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
 | 只读 / 规划模式 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | 允许修改 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -178,11 +178,12 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 <summary><strong>各平台适配说明（DeepSeek Harness / ZCode / Claude Code / Hermes）</strong></summary>
 
 #### DeepSeek Harness (`dsh`)
+- **验收范围**：在 macOS arm64 使用真实 `dsh 0.3.0-rc.4` 与隔离的本地假模型，验证了模型发现、headless 和 ACP 新建及续接、单次批准与拒绝。官方账号认证的实机记录来自 `0.2.2-rc.5`。新版运行中 Bash 的取消受宿主沙箱限制，尚未验证。
 - **单一配置来源**：提供商、凭据与模型定义统一以 Harness 的 `web` profile 为准。Pivor 每次仅为本次执行生成临时补丁，不改写 Harness 的持久 patch 或账号设置。
 - **动态模型目录与覆盖**：通过隔离 `DSH_HOME` 的 ACP 会话动态发现全部提供商模型，以 `provider/model` 形式列出（内存缓存 5 分钟，不持久化），选中时按需查询目标路由的推理强度。新会话与原生续接均可覆盖模型与推理强度；切换提供商或模型时不继承原路由的 Web 默认档位，留空沿用 Web 默认选择。
 - **双通道与人工审批**：
   - **关闭审批（默认）**：使用 `headless` 通道，按任务权限以 `read-only` 或 `workspace-write` 加 `--approval-policy never` 运行。
-  - **开启审批**：切换至标准 ACP 通道，基础沙箱固定为 `read-only + ask`，禁用 `tool-working-directory` 并要求提权操作提供绝对路径（`file_path` / `workdir`）。只读任务拒绝所有提权；允许修改的任务在 `write`、`edit`、`bash`（Windows 为 `pwsh`，尚未实机验收）请求工作区写入权限时，于原会话或桌面端逐次批准或拒绝。每次授权仅生效一次，不支持完全访问或自动批准。
+  - **开启审批**：切换至标准 ACP 通道，基础沙箱固定为 `read-only + ask`。Pivor 仅在 ACP profile 中存在旧版 `tool-working-directory` 时禁用该工具，保留 `working-directory` 和 `working-directory-context`。提权操作必须提供绝对路径（`file_path` / `workdir`）。只读任务拒绝所有提权；允许修改的任务在 `write`、`edit`、`bash`（Windows 为 `pwsh`，尚未实机验收）请求工作区写入权限时，于原会话或桌面端逐次批准或拒绝。新版 `bash` 可省略 `description`，提供时必须为非空字符串，`pwsh` 仍要求提供。每次授权仅生效一次，不支持完全访问或自动批准。
   - **会话隔离与保护**：两条通道使用相互独立的原生会话存储，首期不支持跨通道直接续接（切换开关后请恢复原开关续接，或新建会话 / 使用 `task_handoff`）。若已批准工具在异常中断或取消超时后无法确认停止，任务标记为 `Interrupted`（`deepseek_stop_unconfirmed`）并保留目录写保护直至清理记录。
   - **其他约束**：上下文整理任务始终使用只读 `headless` 通道；`output_schema` 在两条通道下均不支持。官方沙箱仅约束文件操作，不限制命令网络访问；原生 `headless` 支持 `--add-dir`（额外可写目录），Pivor 尚未开放；原生 Auto review 为默认关闭的实验插件，获准操作以完全访问权限执行且无文件沙箱保护，Pivor 尚未接入。
 

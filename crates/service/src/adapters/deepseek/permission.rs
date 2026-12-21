@@ -209,7 +209,9 @@ impl PendingTool {
             }
             tool @ ("bash" | "pwsh")
                 if required(&input["command"]).is_ok()
-                    && required(&input["description"]).is_ok()
+                    && input
+                        .get("description")
+                        .map_or(tool == "bash", |description| required(description).is_ok())
                     && input.get("timeoutMs").is_none_or(|value| {
                         value.as_f64().is_some_and(|timeout| timeout > 0.0)
                     })

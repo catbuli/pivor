@@ -697,7 +697,7 @@ fn installs_the_skill_next_to_the_web_profile_patch() {
     assert!(!contents.contains("{{SKILL_VERSION}}"));
 }
 
-fn acp_execution_configuration() -> Vec<u8> {
+fn acp_execution_configuration(native_plugin: &str) -> Vec<u8> {
     let mut acp = format!(
         "{}{ACP_ENTRIES}",
         String::from_utf8(model_configuration("other")).unwrap()
@@ -732,8 +732,8 @@ fn acp_execution_configuration() -> Vec<u8> {
         ("fs-sandbox", "fs-sandbox"),
         ("tool-fs", "tool-fs"),
         ("shell-env", "shell-env"),
-        ("tool-executor-native", "tool-executor-native"),
-        ("tool-working-directory", "tool-working-directory"),
+        ("working-directory", "working-directory"),
+        ("working-directory-context", "working-directory-context"),
         ("bash-sandbox", "bash-sandbox"),
         ("tool-bash", "tool-bash"),
         ("pwsh-sandbox", "pwsh-sandbox"),
@@ -748,16 +748,30 @@ fn acp_execution_configuration() -> Vec<u8> {
             acp.push_str("  disabled: !!js process.platform !== 'win32'\n");
         }
     }
+    if native_plugin == "tool-executor-native" {
+        acp.push_str(
+            "- id: tool-working-directory\n  name: '@deepseek-ai/dsh-tool-working-directory'\n",
+        );
+    }
+    acp.push_str(&format!(
+        "- id: {native_plugin}\n  name: '@deepseek-ai/dsh-{native_plugin}'\n"
+    ));
     acp.into_bytes()
 }
 
 #[test]
 fn acp_execution_preserves_native_config_and_isolates_storage() {
     let web = model_configuration("web/provider");
-    let acp = acp_execution_configuration();
+    for native_plugin in ["tool-executor-native", "tool-registry-native"] {
+        assert_acp_execution_patch(&web, native_plugin);
+    }
+}
+
+fn assert_acp_execution_patch(web: &[u8], native_plugin: &str) {
+    let acp = acp_execution_configuration(native_plugin);
     let generate = || {
         runtime_config(
-            &web,
+            web,
             &acp,
             RuntimeProfile::AcpExecution,
             Some("other/override"),
@@ -781,7 +795,24 @@ fn acp_execution_preserves_native_config_and_isolates_storage() {
     let entries: Vec<Value> = serde_yaml_ng::from_str(&patch).unwrap();
     let entry = |id| entries.iter().find(|entry| entry["id"] == id).unwrap();
     let config = |id| &entry(id)["config"];
-    assert_eq!(entry("tool-working-directory")["disabled"], true);
+    if native_plugin == "tool-executor-native" {
+        assert_eq!(entry("tool-working-directory")["disabled"], true);
+    } else {
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry["id"] == "tool-working-directory")
+        );
+    }
+    assert!(!entries.iter().any(|entry| matches!(
+        entry["id"].as_str(),
+        Some(
+            "working-directory"
+                | "working-directory-context"
+                | "tool-executor-native"
+                | "tool-registry-native"
+        )
+    )));
     assert_eq!(config("sandbox-policy")["mode"], "read-only");
     assert_eq!(config("sandbox-policy")["requireSandbox"], true);
     assert_eq!(
@@ -807,7 +838,7 @@ fn acp_execution_preserves_native_config_and_isolates_storage() {
 #[test]
 fn acp_execution_fails_closed_when_required_plugins_or_presets_change() {
     let web = model_configuration("web");
-    let acp = String::from_utf8(acp_execution_configuration()).unwrap();
+    let acp = String::from_utf8(acp_execution_configuration("tool-registry-native")).unwrap();
     let shell = if cfg!(windows) { "pwsh" } else { "bash" };
     for (changed, expected) in [
         (
@@ -854,6 +885,56 @@ fn acp_execution_fails_closed_when_required_plugins_or_presets_change() {
         .unwrap_err();
         assert_eq!(error.code, "deepseek_config_error");
         assert!(error.message.contains(expected), "{}", error.message);
+    }
+}
+
+#[test]
+fn acp_execution_requires_one_enabled_native_plugin_with_a_matching_id_and_name() {
+    let web = model_configuration("web");
+    for (native, other) in [
+        ("tool-executor-native", "tool-registry-native"),
+        ("tool-registry-native", "tool-executor-native"),
+    ] {
+        let acp = String::from_utf8(acp_execution_configuration(native)).unwrap();
+        let entry = |id, name| format!("- id: {id}\n  name: '@deepseek-ai/dsh-{name}'\n");
+        let original = entry(native, native);
+        let base = acp.strip_suffix(&original).unwrap();
+        let other_entry = entry(other, other);
+        for (case, profile) in [
+            ("missing", base.to_owned()),
+            ("duplicate", format!("{acp}{original}")),
+            ("both", format!("{acp}{other_entry}")),
+            (
+                "both with one disabled",
+                format!("{acp}{other_entry}  disabled: true\n"),
+            ),
+            ("mismatched name", format!("{base}{}", entry(native, other))),
+            (
+                "unknown name",
+                format!("{base}{}", entry(native, "unrelated")),
+            ),
+            (
+                "unknown id",
+                format!("{base}{}", entry("unrelated", native)),
+            ),
+            (
+                "duplicate package",
+                format!("{acp}{}", entry("unrelated", native)),
+            ),
+            ("disabled", format!("{acp}  disabled: true\n")),
+            ("dynamic disabled", format!("{acp}  disabled: !!js false\n")),
+        ] {
+            let error = runtime_config(
+                &web,
+                profile.as_bytes(),
+                RuntimeProfile::AcpExecution,
+                None,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "deepseek_config_error", "{native}: {case}");
+            assert!(error.message.contains(native), "{native}: {case}: {error}");
+        }
     }
 }
 
@@ -1139,6 +1220,69 @@ fn acp_links_permission_to_native_input_and_clears_finished_tools() {
 }
 
 #[test]
+fn acp_bash_allows_missing_description_without_relaxing_other_arguments() {
+    let directory = tempfile::tempdir().unwrap();
+    let cwd = directory.path().canonicalize().unwrap();
+    let (mut cli, mut output) = acp_prompting(&cwd, PermissionMode::AllowEdits);
+    let input = json!({
+        "command": "pwd", "workdir": cwd, "run_in_background": false, "timeoutMs": 1000,
+        "sandbox_permissions": "workspace-write", "justification": "Check the workspace"
+    });
+    acp_receive(
+        &mut cli,
+        &mut output,
+        tool_update("bash", "bash", input.clone()),
+    )
+    .unwrap();
+    let Action::Request(approval) =
+        acp_receive(&mut cli, &mut output, permission_request("bash", 10)).unwrap()
+    else {
+        panic!("expected review for bash without a description")
+    };
+    assert_eq!(json!(approval.kind), json!(ApprovalKind::Command));
+    let (_, arguments) = approval.detail.split_once('\n').unwrap();
+    assert_eq!(serde_json::from_str::<Json>(arguments).unwrap(), input);
+
+    for (index, (tool, change)) in [
+        ("pwsh", json!({})),
+        ("bash", json!({"description": null})),
+        ("bash", json!({"description": 1})),
+        ("bash", json!({"description": ""})),
+        ("bash", json!({"description": "  "})),
+        ("bash", json!({"command": null})),
+        ("bash", json!({"command": "  "})),
+        ("bash", json!({"workdir": null})),
+        ("bash", json!({"workdir": "relative"})),
+        ("bash", json!({"workdir": cwd.join("../outside")})),
+        ("bash", json!({"justification": null})),
+        ("bash", json!({"justification": "  "})),
+        ("bash", json!({"sandbox_permissions": "danger-full-access"})),
+        ("bash", json!({"sandbox_permissions": "read-only"})),
+        ("bash", json!({"run_in_background": true})),
+        ("bash", json!({"timeoutMs": 0})),
+        ("bash", json!({"extra": true})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut changed = input.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let id = format!("shell-{index}");
+        acp_receive(&mut cli, &mut output, tool_update(&id, tool, changed)).unwrap();
+        assert!(
+            matches!(
+                acp_receive(&mut cli, &mut output, permission_request(&id, 11 + index as u64)).unwrap(),
+                Action::Send(frame) if frame["result"]["outcome"]["optionId"] == "opaque-deny"
+            ),
+            "{tool}: {change}"
+        );
+    }
+}
+
+#[test]
 fn acp_rejects_unsafe_or_ambiguous_approvals() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap();
@@ -1406,7 +1550,11 @@ async fn acp_manager_waits_for_tool_results_and_closes_on_cancellation() {
     let cwd = directory.path().canonicalize().unwrap();
     fs::create_dir(cwd.join("logs")).unwrap();
     fs::write(cwd.join("web.yml"), model_configuration("web")).unwrap();
-    fs::write(cwd.join("acp.yml"), acp_execution_configuration()).unwrap();
+    fs::write(
+        cwd.join("acp.yml"),
+        acp_execution_configuration("tool-executor-native"),
+    )
+    .unwrap();
     let executable = cwd.join("dsh-fixture");
     fs::write(&executable, r#"#!/bin/sh
 set -eu

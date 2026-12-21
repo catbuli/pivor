@@ -350,13 +350,45 @@ fn append_acp_execution_entries(
         }
         Ok((mapping, entry))
     };
-    let working_directory = Document::from_str("{id: tool-working-directory, disabled: true}")
-        .map_err(crate::internal)?;
-    patch.push(
-        working_directory
-            .as_mapping()
-            .ok_or_else(|| invalid_export("acp"))?,
-    );
+    let native_plugins = [
+        (
+            "tool-executor-native",
+            "@deepseek-ai/dsh-tool-executor-native",
+        ),
+        (
+            "tool-registry-native",
+            "@deepseek-ai/dsh-tool-registry-native",
+        ),
+    ];
+    let mut native_entries = values.iter().filter(|entry| {
+        native_plugins
+            .iter()
+            .any(|(id, name)| entry["id"] == *id || entry["name"] == *name)
+    });
+    let native_entry = native_entries
+        .next()
+        .filter(|_| native_entries.next().is_none());
+    let (id, name) = native_plugins
+        .into_iter()
+        .find(|(id, _)| native_entry.is_some_and(|entry| entry["id"] == *id))
+        .ok_or_else(|| {
+            runtime_error(
+                "Harness ACP must export exactly one tool-executor-native or tool-registry-native entry with its matching plugin name",
+            )
+        })?;
+    checked_entry(id, name)?;
+    if values
+        .iter()
+        .any(|entry| entry["id"] == "tool-working-directory")
+    {
+        let working_directory = Document::from_str("{id: tool-working-directory, disabled: true}")
+            .map_err(crate::internal)?;
+        patch.push(
+            working_directory
+                .as_mapping()
+                .ok_or_else(|| invalid_export("acp"))?,
+        );
+    }
     for (id, name) in [
         ("acp-app-startup", "acp-app"),
         ("sandbox", "sandbox-local"),
@@ -364,7 +396,6 @@ fn append_acp_execution_entries(
         ("fs-sandbox", "fs-sandbox"),
         ("tool-fs", "tool-fs"),
         ("shell-env", "shell-env"),
-        ("tool-executor-native", "tool-executor-native"),
         (&sandbox_shell, &sandbox_shell),
         (&tool_shell, &tool_shell),
     ] {
