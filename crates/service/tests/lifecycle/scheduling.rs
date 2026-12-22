@@ -4,7 +4,7 @@ use super::*;
 async fn concurrency_limit_updates_without_stopping_running_tasks() {
     let harness = Harness::new().await;
     let mut settings = harness.client.settings().await.unwrap();
-    for invalid in [0, 9] {
+    for invalid in [0, MAX_CONCURRENT_TASKS + 1] {
         settings.max_concurrent_tasks = invalid;
         assert_eq!(
             harness
@@ -55,6 +55,52 @@ async fn concurrency_limit_updates_without_stopping_running_tasks() {
     harness.client.cancel(&third.id).await.unwrap();
     harness.finished(&second.id).await;
     harness.finished(&third.id).await;
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn active_task_capacity_and_concurrency_apply_independently() {
+    let harness = Harness::new().await;
+    let client = &harness.client;
+    let mut settings = client.settings().await.unwrap();
+    settings.max_concurrent_tasks = 16;
+    for invalid in [15, MAX_ACTIVE_TASKS + 1] {
+        settings.max_active_tasks = invalid;
+        assert_eq!(
+            client.save_settings(&settings).await.unwrap_err().code,
+            "invalid_settings"
+        );
+    }
+    settings.max_active_tasks = 33;
+    settings = client.save_settings(&settings).await.unwrap();
+
+    let mut request = harness.request("dependency-gate");
+    request.timeout_secs = Some(60);
+    for _ in 0..16 {
+        let task = client.start(&request).await.unwrap();
+        wait_until_running(client, &task.id).await;
+    }
+    for _ in 16..33 {
+        let task = client.start(&request).await.unwrap();
+        assert_eq!(task.state, TaskState::Queued);
+        assert_eq!(task.queue_wait_reason, Some(QueueWaitReason::Capacity));
+    }
+    let error = client.start(&request).await.unwrap_err();
+    assert_eq!(error.code, "queue_full");
+    assert!(error.message.contains("33"));
+
+    settings.max_active_tasks = 32;
+    settings = client.save_settings(&settings).await.unwrap();
+    assert_eq!(client.health().await.unwrap().active_tasks, 33);
+    assert_eq!(client.start(&request).await.unwrap_err().code, "queue_full");
+
+    settings.max_active_tasks = MAX_ACTIVE_TASKS;
+    client.save_settings(&settings).await.unwrap();
+    assert_eq!(
+        client.start(&request).await.unwrap().state,
+        TaskState::Queued
+    );
+    assert_eq!(client.health().await.unwrap().active_tasks, 34);
     harness.close().await;
 }
 

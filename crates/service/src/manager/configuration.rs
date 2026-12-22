@@ -252,14 +252,25 @@ fn validate_settings(
             "The inactivity warning must be earlier than the inactivity timeout",
         ));
     }
-    if !(1..=MAX_CONCURRENT_TASKS).contains(&settings.max_concurrent_tasks)
-        || settings
-            .history_retention_days
-            .is_some_and(|days| !(1..=3650).contains(&days))
+    if !(1..=MAX_CONCURRENT_TASKS).contains(&settings.max_concurrent_tasks) {
+        return Err(ApiError::new(
+            "invalid_settings",
+            format!("Concurrent tasks must be set to 1 to {MAX_CONCURRENT_TASKS}"),
+        ));
+    }
+    if !(MAX_CONCURRENT_TASKS..=MAX_ACTIVE_TASKS).contains(&settings.max_active_tasks) {
+        return Err(ApiError::new(
+            "invalid_settings",
+            format!("Active tasks must be set to {MAX_CONCURRENT_TASKS} to {MAX_ACTIVE_TASKS}"),
+        ));
+    }
+    if settings
+        .history_retention_days
+        .is_some_and(|days| !(1..=3650).contains(&days))
     {
         return Err(ApiError::new(
             "invalid_settings",
-            "Concurrent tasks must be set to 1 to 8 and history retention to 1 to 3650 days",
+            "History retention must be set to 1 to 3650 days or disabled",
         ));
     }
     if settings.clis.len() != CliId::ALL.len()

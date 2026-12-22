@@ -1,3 +1,7 @@
+export const MAX_CONCURRENT_TASKS = 16
+
+export const MAX_ACTIVE_TASKS = 256
+
 export type CliId =
   'codex' | 'antigravity' | 'zcode' | 'deepseek' | 'hermes' | 'claude'
 
@@ -83,6 +87,7 @@ export type Settings = {
   agents: Array<AgentConfig>
   context_summary: ContextSummaryConfig
   max_concurrent_tasks: number
+  max_active_tasks: number
   task_inactivity_timeout_secs: number | null
   task_inactivity_warning_secs: number | null
   allow_concurrent_directory_writes: boolean

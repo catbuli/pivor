@@ -184,16 +184,19 @@ async fn concurrent_groups_stay_blocked_and_obey_lowered_capacity() {
 }
 
 #[tokio::test]
-async fn accepts_the_business_task_at_31_active_tasks() {
+async fn accepts_the_business_task_in_the_last_active_slot() {
     let harness = Harness::with_prerequisite(Some("dependency-gate")).await;
     let client = &harness.client;
     single_slot(client).await;
+    let mut settings = client.settings().await.unwrap();
+    settings.max_active_tasks = 33;
+    client.save_settings(&settings).await.unwrap();
     let source = handoff::start(&harness, "source").await;
     let request = harness.request("sleep");
-    for _ in 0..31 {
+    for _ in 0..32 {
         client.start(&request).await.unwrap();
     }
-    assert_eq!(client.health().await.unwrap().active_tasks, 31);
+    assert_eq!(client.health().await.unwrap().active_tasks, 32);
     let target = client.handoff(&handoff::review(&source)).await.unwrap();
     assert_eq!(target.state, TaskState::Queued);
     let handoff = target.handoff.unwrap();

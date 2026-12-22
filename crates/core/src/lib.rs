@@ -22,7 +22,8 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 200;
-pub const MAX_CONCURRENT_TASKS: u32 = 8;
+pub const MAX_CONCURRENT_TASKS: u32 = 16;
+pub const MAX_ACTIVE_TASKS: u32 = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error, JsonSchema, TS)]
 #[error("{message}")]
@@ -42,6 +43,8 @@ impl ApiError {
 
 pub fn typescript_bindings() -> String {
     [
+        format!("const MAX_CONCURRENT_TASKS = {MAX_CONCURRENT_TASKS}"),
+        format!("const MAX_ACTIVE_TASKS = {MAX_ACTIVE_TASKS}"),
         CliId::decl(),
         AgentId::decl(),
         PermissionMode::decl(),

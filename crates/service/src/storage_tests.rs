@@ -1528,6 +1528,7 @@ async fn legacy_settings_use_default_scheduling_and_retention() {
     for field in [
         "agents",
         "max_concurrent_tasks",
+        "max_active_tasks",
         "allow_concurrent_directory_writes",
         "history_retention_days",
     ] {
@@ -1537,6 +1538,7 @@ async fn legacy_settings_use_default_scheduling_and_retention() {
     let store = Store::open(&path).await.unwrap();
     let settings = store.settings().await.unwrap();
     assert_eq!(settings.max_concurrent_tasks, 4);
+    assert_eq!(settings.max_active_tasks, 32);
     assert!(!settings.allow_concurrent_directory_writes);
     assert_eq!(settings.history_retention_days, None);
 }

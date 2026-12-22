@@ -17,8 +17,6 @@ use std::{
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-const MAX_ACTIVE_TASKS: u32 = 32;
-
 pub(super) struct SubmissionPlan {
     pub target: PreparedTask,
     pub prerequisite: Option<PreparedTask>,
@@ -356,17 +354,18 @@ impl TaskManager {
         settings: &Settings,
     ) -> Result<(TaskRecord, bool), ApiError> {
         let active_count = self.active_count().await;
-        if active_count >= MAX_ACTIVE_TASKS {
+        let active_limit = settings.max_active_tasks;
+        if active_count >= active_limit {
             return Err(ApiError::new(
                 "queue_full",
-                "The limit of 32 queued and running tasks has been reached",
+                format!("The limit of {active_limit} active tasks has been reached"),
             ));
         }
         let has_summary = plan
             .prerequisite
             .as_ref()
             .is_some_and(|task| task.summary_execution.is_some());
-        if active_count + 1 == MAX_ACTIVE_TASKS
+        if active_count + 1 == active_limit
             || (has_summary && self.active_summary_count().await >= summary::MAX_ACTIVE_SUMMARIES)
         {
             plan.drop_prerequisite(ContextSummaryReason::CapacityUnavailable);

@@ -7,6 +7,10 @@ fn default_concurrency() -> u32 {
     4
 }
 
+fn default_active_task_limit() -> u32 {
+    32
+}
+
 fn default_task_inactivity_timeout_secs() -> Option<u32> {
     Some(1800)
 }
@@ -107,6 +111,8 @@ pub struct Settings {
     pub context_summary: ContextSummaryConfig,
     #[serde(default = "default_concurrency")]
     pub max_concurrent_tasks: u32,
+    #[serde(default = "default_active_task_limit")]
+    pub max_active_tasks: u32,
     #[serde(default = "default_task_inactivity_timeout_secs")]
     pub task_inactivity_timeout_secs: Option<u32>,
     #[serde(default = "default_task_inactivity_warning_secs")]
@@ -149,6 +155,7 @@ impl Default for Settings {
             context_summary: ContextSummaryConfig::default(),
             restrict_workspaces: false,
             max_concurrent_tasks: default_concurrency(),
+            max_active_tasks: default_active_task_limit(),
             task_inactivity_timeout_secs: default_task_inactivity_timeout_secs(),
             task_inactivity_warning_secs: default_task_inactivity_warning_secs(),
             allow_concurrent_directory_writes: false,

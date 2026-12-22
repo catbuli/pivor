@@ -14,7 +14,12 @@ import {
   HardDrive,
 } from 'lucide-react'
 import { api, errorMessage } from '@/api'
-import type { HistoryCleanupPreview, Settings } from '@/bindings'
+import {
+  MAX_ACTIVE_TASKS,
+  MAX_CONCURRENT_TASKS,
+  type HistoryCleanupPreview,
+  type Settings,
+} from '@/bindings'
 import { inactivityDuration } from '@/lib/task-progress'
 import { useTaskQuery } from '@/lib/use-task-query'
 import { useToast } from '@/lib/use-toast'
@@ -25,6 +30,7 @@ import { FieldSet } from '@/ui/components/field'
 import { NativeSelect, NativeSelectOption } from '@/ui/components/native-select'
 import { Switch } from '@/ui/components/switch'
 
+const activeTaskOptions = [MAX_CONCURRENT_TASKS, 32, 64, 128, MAX_ACTIVE_TASKS]
 const retentionOptions = [7, 30, 90, 180, 365]
 const inactivityOptions = [
   {
@@ -71,6 +77,10 @@ export function TaskSettings({
     useState<HistoryCleanupPreview | null>(null)
   const [busy, setBusy] = useState<'preview' | 'cleanup' | null>(null)
   const notify = useToast()
+  const activeTaskLimit = settings.max_active_tasks
+  const activeTaskChoices = activeTaskOptions.includes(activeTaskLimit)
+    ? activeTaskOptions
+    : [...activeTaskOptions, activeTaskLimit].sort((a, b) => a - b)
   const retentionDays = settings.history_retention_days
   const options =
     retentionDays && !retentionOptions.includes(retentionDays)
@@ -182,18 +192,44 @@ export function TaskSettings({
                   onChange({ max_concurrent_tasks: Number(event.target.value) })
                 }
               >
-                {Array.from({ length: 8 }, (_, index) => index + 1).map(
-                  (count) => (
-                    <NativeSelectOption key={count} value={count}>
-                      {t(
-                        count === 1
-                          ? 'storage.sequential'
-                          : 'storage.concurrencyCount',
-                        { count },
-                      )}
-                    </NativeSelectOption>
-                  ),
-                )}
+                {Array.from(
+                  { length: MAX_CONCURRENT_TASKS },
+                  (_, index) => index + 1,
+                ).map((count) => (
+                  <NativeSelectOption key={count} value={count}>
+                    {t(
+                      count === 1
+                        ? 'storage.sequential'
+                        : 'storage.concurrencyCount',
+                      { count },
+                    )}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </SettingRow>
+          <SettingRow
+            title={t('storage.activeTaskLimit')}
+            htmlFor="max-active-tasks"
+            description={t('storage.activeTaskLimitDescription')}
+            hint={t('storage.activeTaskLimitHint')}
+          >
+            {(descriptionId) => (
+              <NativeSelect
+                id="max-active-tasks"
+                value={activeTaskLimit}
+                size="sm"
+                aria-describedby={descriptionId}
+                disabled={disabled}
+                onChange={(event) =>
+                  onChange({ max_active_tasks: Number(event.target.value) })
+                }
+              >
+                {activeTaskChoices.map((count) => (
+                  <NativeSelectOption key={count} value={count}>
+                    {t('storage.concurrencyCount', { count })}
+                  </NativeSelectOption>
+                ))}
               </NativeSelect>
             )}
           </SettingRow>
