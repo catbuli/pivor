@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::Value;
-use std::path::PathBuf;
 
 #[derive(Default)]
 struct Session {
@@ -166,7 +165,12 @@ pub(super) fn run(args: &[String]) {
             "--cwd"
         ]
     );
-    assert_eq!(PathBuf::from(&args[6]), cwd);
+    let workspace = Path::new(&args[6]);
+    assert!(workspace.is_absolute());
+    assert_eq!(
+        workspace.canonicalize().unwrap(),
+        cwd.canonicalize().unwrap()
+    );
     let mut session = Session::default();
     let mut stopped = false;
     let mut lines = io::stdin()
@@ -184,7 +188,7 @@ pub(super) fn run(args: &[String]) {
                 session.selection = json!({
                     "providerId":"fixture","modelId":"fixture-zcode","options":{"reasoningLevel":"high"},
                 });
-                assert_eq!(p["workspace"]["workspacePath"], json!(cwd));
+                assert_eq!(p["workspace"]["workspacePath"], json!(workspace));
                 assert_eq!(p["additionalDirectories"], json!([]));
                 if frame["method"] == "session/resume" {
                     assert!(session.id.starts_with("sess_"));

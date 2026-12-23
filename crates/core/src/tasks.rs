@@ -620,6 +620,45 @@ impl TaskRecord {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TaskIdRequest {
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TaskStatusRequest {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_sequence: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TaskResultRequest {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null")]
+    pub offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TaskQuery {
+    #[serde(default)]
+    pub after_sequence: Option<u32>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub offset: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WaitTaskRequest {
+    pub task_id: String,
+    pub timeout_secs: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,43 +874,4 @@ mod tests {
             "完成"
         );
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
-pub struct TaskIdRequest {
-    pub task_id: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
-pub struct TaskStatusRequest {
-    pub task_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after_sequence: Option<u32>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
-pub struct TaskResultRequest {
-    pub task_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(type = "number | null")]
-    pub offset: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, TS)]
-pub struct TaskQuery {
-    #[serde(default)]
-    pub after_sequence: Option<u32>,
-    #[serde(default)]
-    #[ts(type = "number | null")]
-    pub offset: Option<u64>,
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
-pub struct WaitTaskRequest {
-    pub task_id: String,
-    pub timeout_secs: Option<u32>,
 }

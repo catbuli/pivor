@@ -9,7 +9,7 @@
 <p>
   <a href="https://github.com/catbuli/pivor/releases"><img src="https://img.shields.io/github/v/release/catbuli/pivor?display_name=tag&style=flat-square&color=10b981&label=Release" alt="Release" /></a>
   <a href="https://github.com/catbuli/pivor/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/catbuli/pivor/check.yml?style=flat-square&label=CI" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-1d2025?style=flat-square" alt="License: Apache 2.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1d2025?style=flat-square" alt="License: MIT" /></a>
   <a href="https://github.com/catbuli/pivor/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20Apple%20Silicon-1d2025?style=flat-square&logo=apple&logoColor=white" alt="Platform" /></a>
 </p>
 
@@ -143,26 +143,23 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 
 | 功能 | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| 执行命令 | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
-| 适配 CLI 版本 | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.4` | `0.3.0-rc.4` | `v0.23.6` |
+| 适配 CLI 版本 | `0.180.0-alpha.5` | `1.6.2` | `2.1.311` | `0.18.4` | `0.3.0-rc.4` | `v0.23.6` |
 | CLI 实机验收 | 已验收 | 已验收 | 待验收 | 已验收 | 关键流程已验收 | 部分验证 |
 | 原生账号认证 | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
 | 只读 / 规划模式 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | 允许修改 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Pivor 内模型目录 | ✅ | ✅ | ✅ | ✅¹ | ✅ | ❌ |
-| 任务级模型覆盖 | ✅ | ✅ | ✅ | ✅² | ✅ | ✅ |
-| 任务级推理强度 | ✅ | ✅ | ✅ | ✅² | ✅ | ✅ |
+| Pivor 内模型目录 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| 任务级模型覆盖 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 任务级推理强度 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 原生会话续接 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 工作区文件引用 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 写任务 Git Worktree 隔离 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 输出 Schema 约束 | ✅ | ✅³ | ✅ | ❌ | ❌ | ❔ |
+| 输出 Schema 约束 | ✅ | ✅ | ✅ | ❌ | ❌ | ❔ |
 | 可确认运行中任务已取消 | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| 人工审批 | ✅ | ✅ | 🚧 | 🚧 | ✅ | 🚧 |
-| 自动审查 | 🚧 | 🚧 | 🚧 | ❌ | 🚧 | ❔ |
-| 命令网络控制 | ✅ | 🚧 | 🚧 | ❌ | ❌ | ❔ |
-| 额外可写目录 | ✅ | 🚧 | 🚧 | ❌ | 🚧 | ❔ |
-
-<sub>¹ 仅内置固定编程套餐目录（GLM-5.4 / GLM-5.3 / GLM-5.3-Flash）。 · ² 仅对新会话生效，续接沿用原会话设置。 · ³ 仅普通模式支持，开启人工审批后的 ACP 模式不支持。</sub>
+| 人工审批 | ✅ | ✅ | 🚧 | ✅ | ✅ | 🚧 |
+| 自动审查 | ✅ | ✅ | 🚧 | ❌ | ✅ | ❔ |
+| 命令网络控制 | ✅ | ✅ | 🚧 | ❌ | ❌ | ❔ |
+| 额外可写目录 | ✅ | ✅ | 🚧 | ❌ | ✅ | ❔ |
 
 ### MCP 客户端接入
 
@@ -175,25 +172,14 @@ Pivor 通过 MCP 接收任务，再启动本机 CLI 执行。
 | macOS 桌面端版本 | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.2.1` | — | — |
 
 <details>
-<summary><strong>各平台适配说明（DeepSeek Harness / ZCode / Claude Code / Hermes）</strong></summary>
+<summary><strong>各平台使用说明</strong></summary>
 
-#### DeepSeek Harness (`dsh`)
-- **验收范围**：在 macOS arm64 使用真实 `dsh 0.3.0-rc.4` 与隔离的本地假模型，验证了模型发现、headless 和 ACP 新建及续接、单次批准与拒绝。官方账号认证的实机记录来自 `0.2.2-rc.5`。新版运行中 Bash 的取消受宿主沙箱限制，尚未验证。
-- **单一配置来源**：提供商、凭据与模型定义统一以 Harness 的 `web` profile 为准。Pivor 每次仅为本次执行生成临时补丁，不改写 Harness 的持久 patch 或账号设置。
-- **动态模型目录与覆盖**：通过隔离 `DSH_HOME` 的 ACP 会话动态发现全部提供商模型，以 `provider/model` 形式列出（内存缓存 5 分钟，不持久化），选中时按需查询目标路由的推理强度。新会话与原生续接均可覆盖模型与推理强度；切换提供商或模型时不继承原路由的 Web 默认档位，留空沿用 Web 默认选择。
-- **双通道与人工审批**：
-  - **关闭审批（默认）**：使用 `headless` 通道，按任务权限以 `read-only` 或 `workspace-write` 加 `--approval-policy never` 运行。
-  - **开启审批**：切换至标准 ACP 通道，基础沙箱固定为 `read-only + ask`。Pivor 仅在 ACP profile 中存在旧版 `tool-working-directory` 时禁用该工具，保留 `working-directory` 和 `working-directory-context`。提权操作必须提供绝对路径（`file_path` / `workdir`）。只读任务拒绝所有提权；允许修改的任务在 `write`、`edit`、`bash`（Windows 为 `pwsh`，尚未实机验收）请求工作区写入权限时，于原会话或桌面端逐次批准或拒绝。新版 `bash` 可省略 `description`，提供时必须为非空字符串，`pwsh` 仍要求提供。每次授权仅生效一次，不支持完全访问或自动批准。
-  - **会话隔离与保护**：两条通道使用相互独立的原生会话存储，首期不支持跨通道直接续接（切换开关后请恢复原开关续接，或新建会话 / 使用 `task_handoff`）。若已批准工具在异常中断或取消超时后无法确认停止，任务标记为 `Interrupted`（`deepseek_stop_unconfirmed`）并保留目录写保护直至清理记录。
-  - **其他约束**：上下文整理任务始终使用只读 `headless` 通道；`output_schema` 在两条通道下均不支持。官方沙箱仅约束文件操作，不限制命令网络访问；原生 `headless` 支持 `--add-dir`（额外可写目录），Pivor 尚未开放；原生 Auto review 为默认关闭的实验插件，获准操作以完全访问权限执行且无文件沙箱保护，Pivor 尚未接入。
-
-#### ZCode (`zcode`)
-- **认证**：官方独立 `zcode` CLI 在终端完成认证。使用 `ZCode.app` 内置入口时，可在 **本机 CLI → ZCode → ZCode 内置入口授权** 优先复用本机已有授权，或在浏览器选择 BigModel（国内版）/ Z.AI（国际版）。退出会清除 ZCode 桌面应用与独立 CLI 共享的本机编程套餐授权和密钥。
-- **模型与推理强度**：新会话可在 **模型与推理强度** 中选择 `GLM-5.4`、`GLM-5.3`、`GLM-5.3-Flash` 与 `low`、`high`、`max`（使用已登录个人编程套餐，留空沿用 CLI 设置）；续接时沿用原生会话的模型和档位。
-
-#### Claude Code (`claude`) & Hermes (`hermes`)
-- **Claude Code**：命令行与桌面 Code 模式共用 `~/.claude.json` 中的 MCP 配置。
-- **Hermes**：默认关闭，启用后使用允许修改模式；由于常驻网关特性，取消运行中任务后若网关状态未确认，请先在 Hermes 内确认任务已停止再续接。
+- **Codex 和 Antigravity** 的自动审查可能批准沙箱外操作。
+- **Antigravity** 的自动审查取决于账号权限。开启人工审批后，域名放行和输出 Schema 均不可用。
+- **DeepSeek Harness** 的自动审查需要 0.3.0-rc.4 或更高版本，获准工具拥有完全访问权限。额外可写目录仅在默认模式下生效。续接时，人工审批开关须与原会话一致。
+- **ZCode** 的人工审批需要启用已配置 API Key 的模型。仅使用个人编程套餐时，请关闭人工审批。Pivor 仅列出套餐模型，续接沿用原模型和推理强度。退出授权会清除桌面端和命令行共用的套餐凭据。
+- **Claude Code** 的命令行和桌面 Code 模式共用 MCP 配置，接入一次即可。
+- **Hermes** 默认关闭，启用后允许修改。取消任务后若状态不明，请先在 Hermes 中确认任务已停止，再续接。
 
 </details>
 
@@ -294,4 +280,4 @@ pnpm install:macos            # 打包并安装到 /Applications/Pivor.app，同
 - [安全政策与漏洞上报](SECURITY.md)
 - [第三方组件与品牌标识声明](THIRD_PARTY_NOTICES.md)
 
-Pivor 由 [CatBuli](https://github.com/catbuli) 创建，原创代码采用 [Apache License 2.0](LICENSE) 开源协议，署名信息见 [NOTICE](NOTICE)。各执行端品牌名称及标识归各自权利人所有。
+Pivor 由 [CatBuli](https://github.com/catbuli) 创建，原创代码采用 [MIT 许可证](LICENSE)。各执行端品牌名称及标识归各自权利人所有。

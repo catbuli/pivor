@@ -8,7 +8,6 @@
     "externalBin": ["binaries/pivor"],
     "resources": {
       "../../../LICENSE": "LICENSE",
-      "../../../NOTICE": "NOTICE",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
     },
     "icon": [

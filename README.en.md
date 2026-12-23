@@ -9,7 +9,7 @@
 <p>
   <a href="https://github.com/catbuli/pivor/releases"><img src="https://img.shields.io/github/v/release/catbuli/pivor?display_name=tag&style=flat-square&color=10b981&label=Release" alt="Release" /></a>
   <a href="https://github.com/catbuli/pivor/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/catbuli/pivor/check.yml?style=flat-square&label=CI" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-1d2025?style=flat-square" alt="License: Apache 2.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1d2025?style=flat-square" alt="License: MIT" /></a>
   <a href="https://github.com/catbuli/pivor/releases"><img src="https://img.shields.io/badge/Platform-macOS%2013%2B%20Apple%20Silicon-1d2025?style=flat-square&logo=apple&logoColor=white" alt="Platform" /></a>
 </p>
 
@@ -143,26 +143,23 @@ Pivor receives tasks through MCP and starts a local CLI to execute them.
 
 | Feature | Codex | Antigravity | Claude Code | ZCode | DeepSeek Harness | Hermes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Executable | `codex` | `agy` | `claude` | `zcode` | `dsh` | `hermes` |
-| Adapter CLI version | `0.177.4` | `1.5.30` | `2.1.311` | `0.18.4` | `0.3.0-rc.4` | `v0.23.6` |
+| Adapter CLI version | `0.180.0-alpha.5` | `1.6.2` | `2.1.311` | `0.18.4` | `0.3.0-rc.4` | `v0.23.6` |
 | CLI runtime verification | Verified | Verified | Pending | Verified | Core flows verified | Partial |
 | Native account authentication | ✅ | ✅ | ❔ | ✅ | ✅ | ❔ |
 | Read-only / plan mode | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
 | Allow edits | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Browse models in Pivor | ✅ | ✅ | ✅ | ✅¹ | ✅ | ❌ |
-| Per-task model override | ✅ | ✅ | ✅ | ✅² | ✅ | ✅ |
-| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅² | ✅ | ✅ |
+| Browse models in Pivor | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Per-task model override | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Per-task reasoning effort | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Native session resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Workspace file references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Git worktree isolation for write tasks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Output schema constraints | ✅ | ✅³ | ✅ | ❌ | ❌ | ❔ |
+| Output schema constraints | ✅ | ✅ | ✅ | ❌ | ❌ | ❔ |
 | Confirm cancellation of a running task | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| Human approval | ✅ | ✅ | 🚧 | 🚧 | ✅ | 🚧 |
-| Automatic review | 🚧 | 🚧 | 🚧 | ❌ | 🚧 | ❔ |
-| Command network controls | ✅ | 🚧 | 🚧 | ❌ | ❌ | ❔ |
-| Additional writable directories | ✅ | 🚧 | 🚧 | ❌ | 🚧 | ❔ |
-
-<sub>¹ Built-in fixed Coding Plan catalog only (GLM-5.4 / GLM-5.3 / GLM-5.3-Flash). · ² Applies to new sessions only; resumed sessions keep native settings. · ³ Standard mode only; unsupported in ACP approval mode.</sub>
+| Human approval | ✅ | ✅ | 🚧 | ✅ | ✅ | 🚧 |
+| Automatic review | ✅ | ✅ | 🚧 | ❌ | ✅ | ❔ |
+| Command network controls | ✅ | ✅ | 🚧 | ❌ | ❌ | ❔ |
+| Additional writable directories | ✅ | ✅ | 🚧 | ❌ | ✅ | ❔ |
 
 ### MCP Client Setup
 
@@ -175,25 +172,14 @@ Connect Pivor from any of these clients to dispatch tasks to any available CLI a
 | macOS desktop version | ChatGPT `26.1204.51411` | Antigravity `2.39.0` | — | ZCode `4.2.1` | — | — |
 
 <details>
-<summary><strong>Platform-Specific Notes (DeepSeek Harness / ZCode / Claude Code / Hermes)</strong></summary>
+<summary><strong>Platform-specific notes</strong></summary>
 
-#### DeepSeek Harness (`dsh`)
-- **Verification scope**: On macOS arm64, `dsh 0.3.0-rc.4` and an isolated local mock model verified model discovery, new and resumed headless and ACP sessions, and one-time approvals and denials. The native account authentication verification used `0.2.2-rc.5`. Host sandbox restrictions prevented verification of cancellation while Bash was running on the newer release.
-- **Single source of truth**: Providers, credentials, and model definitions live in Harness's `web` profile. Pivor generates a temporary patch per run and never modifies Harness's persistent patches or account settings.
-- **Dynamic model catalog & overrides**: Models across all providers are discovered via an isolated `DSH_HOME` ACP session and listed as `provider/model` (cached in memory for 5 minutes, not persisted). Reasoning effort levels are fetched on demand when a route is selected. Both new sessions and native resumes support overrides; switching provider or model drops the previous route's Web default effort. Leave blank to follow the Web default.
-- **Dual execution channels & approval**:
-  - **Approval off (default)**: Runs on the `headless` channel using `read-only` or `workspace-write` with `--approval-policy never`.
-  - **Approval on**: Switches to the standard ACP channel with a fixed `read-only + ask` baseline sandbox. Pivor disables the legacy `tool-working-directory` tool only when it appears in the ACP profile and keeps `working-directory` and `working-directory-context` in place. Escalated operations require absolute paths (`file_path` / `workdir`). Read-only tasks deny all escalations. When `write`, `edit`, or `bash` (`pwsh` on Windows, unverified on live Windows hosts) requests `workspace-write` access in an edit-capable task, approve or deny it once in your conversation or the desktop app. The newer `bash` accepts an omitted `description` and requires a nonempty string when one is supplied. `pwsh` still requires it. Full-access and automatic approval are never granted.
-  - **Session isolation & protection**: The two channels keep separate native session stores and do not support cross-channel resume (restore the original approval switch to resume, or start a new session / `task_handoff`). If an approved tool cannot be confirmed stopped after an unexpected disconnect or cancel timeout, the task settles as `Interrupted` (`deepseek_stop_unconfirmed`) and retains directory write protection until its record is cleared.
-  - **Other limits**: Context summary tasks always run on the read-only `headless` channel; `output_schema` is unsupported on both channels. The upstream sandbox restricts file operations only and does not restrict command network access. Upstream `headless` supports `--add-dir` (additional writable directories), which Pivor does not yet expose. Upstream Auto review is an experimental plugin disabled by default that runs approved actions with full access and no file sandbox; Pivor does not yet integrate it.
-
-#### ZCode (`zcode`)
-- **Authentication**: Authenticate the standalone `zcode` CLI in your terminal. When using the CLI bundled with `ZCode.app`, open **Local CLIs → ZCode → ZCode bundled CLI authorization** to reuse saved authorization or sign in via browser with BigModel (China) or Z.AI (Global). Signing out clears local Coding Plan authorization and keys shared by the ZCode desktop app and standalone CLI.
-- **Models & reasoning effort**: For new sessions, choose `GLM-5.4`, `GLM-5.3`, or `GLM-5.3-Flash` with `low`, `high`, or `max` under **Model and reasoning effort** (uses your signed-in personal Coding Plan; leave blank to follow CLI defaults). Resumed sessions keep their native model and effort.
-
-#### Claude Code (`claude`) & Hermes (`hermes`)
-- **Claude Code**: Both the CLI and desktop Code mode share MCP configuration in `~/.claude.json`.
-- **Hermes**: Disabled by default and runs with edits allowed when enabled. Because of its persistent gateway, if cancellation cannot be confirmed, verify in Hermes that the task has stopped before resuming.
+- **Codex and Antigravity** can approve actions outside the sandbox when automatic review is on.
+- **Antigravity** account policies determine whether automatic review is available. Manual approval disables domain rules and output schemas.
+- **DeepSeek Harness** requires 0.3.0-rc.4 or later for automatic review. Approved tools run with full access. Extra writable directories apply only in default mode. To resume a session, match its original manual approval setting.
+- **ZCode** requires an enabled model with a working API key for manual approval. If you only use a personal Coding Plan, keep manual approval off. Pivor lists only Coding Plan models. Resumed sessions keep their original model and reasoning effort. Signing out clears the plan credentials shared by the desktop app and CLI.
+- **Claude Code** shares MCP settings between the CLI and desktop Code mode. Connect once for both.
+- **Hermes** is off by default and allows edits when enabled. If cancellation is unconfirmed, check that the task has stopped in Hermes before resuming.
 
 </details>
 
@@ -294,4 +280,4 @@ pnpm install:macos            # Build, install to /Applications/Pivor.app, and s
 - [Security Policy](SECURITY.md)
 - [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
-[CatBuli](https://github.com/catbuli) created Pivor. Its original code is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. Third-party product names and brand marks belong to their respective owners.
+[CatBuli](https://github.com/catbuli) created Pivor. Its original code is licensed under the [MIT License](LICENSE). Third-party product names and brand marks belong to their respective owners.

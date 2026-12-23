@@ -6,7 +6,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0-beta.3"
 description = "Local MCP server and desktop configuration app for dispatching tasks to coding Agent CLIs"
-license = "Apache-2.0"
+license = "MIT"
 edition = "2024"
 rust-version = "1.92"
 homepage = "https://github.com/catbuli/pivor"

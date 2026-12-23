@@ -34,7 +34,7 @@ const links = [
   },
   {
     title: 'about.license',
-    description: 'Apache License 2.0',
+    description: 'MIT License',
     url: `${repositoryUrl}/blob/HEAD/LICENSE`,
     icon: Scale,
   },

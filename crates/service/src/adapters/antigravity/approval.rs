@@ -457,6 +457,8 @@ mod tests {
         let base = temp.path().canonicalize().unwrap();
         let cwd = base.join("workspace");
         let root = base.join("extra");
+        let root_path = root.to_str().unwrap();
+        let separator = std::path::MAIN_SEPARATOR;
         std::fs::create_dir(&cwd).unwrap();
         std::fs::create_dir_all(root.join("nested")).unwrap();
         let adapter = review_session(&cwd, &root, PermissionMode::AllowEdits);
@@ -469,7 +471,9 @@ mod tests {
         );
         for invalid in [
             root.clone(),
-            root.join("nested/../file.txt"),
+            PathBuf::from(format!(
+                "{root_path}{separator}nested{separator}..{separator}file.txt"
+            )),
             base.join("extra-neighbor/file.txt"),
             PathBuf::from("../extra/file.txt"),
         ] {
@@ -491,7 +495,7 @@ mod tests {
         for invalid in [
             base.clone(),
             root.join("nested"),
-            root.join("../extra"),
+            PathBuf::from(format!("{root_path}{separator}..{separator}extra")),
             PathBuf::from("."),
         ] {
             assert!(

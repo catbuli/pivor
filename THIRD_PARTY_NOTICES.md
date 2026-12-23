@@ -40,4 +40,4 @@ The desktop interface uses the original SVG and PNG assets from the CC Switch ic
 
 Other assets in `apps/desktop/public/brands` come from Magpie's icon collection, which includes assets from Lobe Icons. Those SVGs declare a 128 × 128 px default canvas for standalone previews and retain the upstream artwork and viewBox. [Magpie source snapshot](https://github.com/yetone/magpie/tree/c8b28a00d701b4882dbdc7efcfb280a645530fb3/internal/gui/assets/icons) · [Magpie license](https://github.com/yetone/magpie/blob/c8b28a00d701b4882dbdc7efcfb280a645530fb3/LICENSE) · [Lobe Icons license](https://github.com/lobehub/lobe-icons/blob/master/LICENSE)
 
-The brand marks and trademarks remain the property of their respective owners and are excluded from Pivor's Apache License 2.0.
+The brand marks and trademarks remain the property of their respective owners and are excluded from Pivor's MIT license.

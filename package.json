@@ -2,7 +2,7 @@
   "name": "pivor",
   "private": true,
   "description": "Local MCP server and desktop configuration app for dispatching tasks to coding Agent CLIs",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "homepage": "https://github.com/catbuli/pivor",
   "repository": {
     "type": "git",
