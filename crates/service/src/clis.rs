@@ -1,5 +1,5 @@
 use crate::{
-    adapters::{self, PreparedCommand},
+    adapters::{self, CommandResume, PreparedCommand},
     executables::{ExecutableEnvironment, StartupCheck},
 };
 use pivor_core::*;
@@ -26,6 +26,7 @@ pub async fn inspect_cli_availability(
         .and_then(|result| result.as_ref().ok())
         .and_then(StartupCheck::timeout_secs);
     let interactive_approval = adapters::supports_approval(config.id);
+    let auto_review = config.id.supports_auto_review();
     let cancellation = adapters::supports_cancellation(config.id);
     let model_override = adapters::supports_model_override(config.id);
     let reasoning_override = adapters::supports_reasoning_override(config.id);
@@ -59,6 +60,7 @@ pub async fn inspect_cli_availability(
             cancellation,
             resume: true,
             interactive_approval,
+            auto_review,
             model_override,
             reasoning_override,
             reasoning_efforts: Vec::new(),
@@ -108,7 +110,7 @@ pub(crate) async fn prepare_cli_command(
     config: &CliConfig,
     request: &StartTaskRequest,
     execution_cwd: &Path,
-    session_id: Option<&str>,
+    resume: Option<CommandResume<'_>>,
     environment: &ExecutableEnvironment,
     data_dir: &Path,
 ) -> Result<PreparedCommand, ApiError> {
@@ -122,7 +124,7 @@ pub(crate) async fn prepare_cli_command(
     adapters::prepare_command(
         config,
         &execution_request,
-        session_id,
+        resume,
         &path,
         execution_cwd,
         environment,

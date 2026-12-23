@@ -228,6 +228,136 @@ fn trim_override(value: Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub(super) fn validate_cli_permissions(cli: &CliConfig) -> Result<(), ApiError> {
+    if cli.interactive_approval && cli.auto_review {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "Interactive approval and automatic review cannot both be enabled",
+        ));
+    }
+    if cli.interactive_approval && !adapters::supports_approval(cli.id) {
+        return Err(ApiError::new(
+            "unsupported_capability",
+            "This CLI does not support interactive approval",
+        ));
+    }
+    if cli.auto_review && !cli.id.supports_auto_review() {
+        return Err(ApiError::new(
+            "unsupported_capability",
+            "Automatic review is only supported for Codex, Antigravity, and DeepSeek Harness",
+        ));
+    }
+    if cli.id != CliId::Codex && cli.codex_sandbox != CodexSandboxConfig::default() {
+        return Err(ApiError::new(
+            "unsupported_permission",
+            "Sandbox network access and additional writable directories are only supported for Codex",
+        ));
+    }
+    if cli.id != CliId::Antigravity
+        && cli.antigravity_sandbox != AntigravitySandboxConfig::default()
+    {
+        return Err(ApiError::new(
+            "unsupported_permission",
+            "Antigravity sandbox settings are only supported for Antigravity",
+        ));
+    }
+    if cli.id != CliId::Deepseek && cli.deepseek_sandbox != DeepseekSandboxConfig::default() {
+        return Err(ApiError::new(
+            "unsupported_permission",
+            "DeepSeek sandbox settings are only supported for DeepSeek Harness",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn restrict_to_read_only(config: &mut CliConfig) {
+    config.permission = PermissionMode::ReadOnly;
+    config.auto_review = false;
+    config.codex_sandbox = CodexSandboxConfig::default();
+    config.antigravity_sandbox = AntigravitySandboxConfig::default();
+    config.deepseek_sandbox = DeepseekSandboxConfig::default();
+}
+
+fn normalize_writable_roots(roots: &mut Vec<String>, active: bool) -> Result<(), ApiError> {
+    if roots.len() > 32 {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "Configure at most 32 additional writable directories",
+        ));
+    }
+    for root in roots.iter_mut() {
+        let trimmed = root.trim();
+        if trimmed.len() > 4096
+            || trimmed.chars().any(char::is_control)
+            || !Path::new(trimmed).is_absolute()
+        {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Additional writable directories must be absolute paths without control characters",
+            ));
+        }
+        if !active {
+            *root = trimmed.to_owned();
+            continue;
+        }
+        let path = std::fs::canonicalize(trimmed).map_err(|_| {
+            ApiError::new(
+                "invalid_settings",
+                "Additional writable directories must already exist",
+            )
+        })?;
+        if !path.is_dir() {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Additional writable paths must be directories",
+            ));
+        }
+        *root = path.to_string_lossy().into_owned();
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(())
+}
+
+fn normalize_allowed_domains(domains: &mut Vec<String>) -> Result<(), ApiError> {
+    for domain in domains.iter_mut() {
+        domain.make_ascii_lowercase();
+        let mut labels = domain.rsplit('.');
+        let suffix = labels.next().unwrap_or_default();
+        let valid_label = |label: &str| {
+            let bytes = label.as_bytes();
+            bytes.len() <= 63
+                && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+                && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+                && bytes
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        };
+        if domain.len() > 253
+            || !valid_label(suffix)
+            || suffix.bytes().all(|byte| byte.is_ascii_digit())
+            || suffix
+                .strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || !labels.all(valid_label)
+        {
+            return Err(ApiError::new(
+                "invalid_settings",
+                "Antigravity allowed domains must be ASCII DNS hostnames",
+            ));
+        }
+    }
+    domains.sort();
+    domains.dedup();
+    if domains.len() > 32 {
+        return Err(ApiError::new(
+            "invalid_settings",
+            "Configure at most 32 Antigravity allowed domains",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_settings(
     settings: &mut Settings,
     previous_agents: &[AgentConfig],
@@ -284,12 +414,7 @@ fn validate_settings(
         ));
     }
     for cli in &mut settings.clis {
-        if cli.interactive_approval && !adapters::supports_approval(cli.id) {
-            return Err(ApiError::new(
-                "unsupported_capability",
-                "This CLI does not support interactive approval",
-            ));
-        }
+        validate_cli_permissions(cli)?;
         if !valid_executable(&cli.executable) {
             return Err(ApiError::new(
                 "invalid_settings",
@@ -297,51 +422,18 @@ fn validate_settings(
             ));
         }
         validate_overrides(cli.id, &mut cli.model, &mut cli.reasoning_effort)?;
-        if cli.id != CliId::Codex && cli.codex_sandbox != CodexSandboxConfig::default() {
-            return Err(ApiError::new(
-                "unsupported_permission",
-                "Sandbox network access and additional writable directories are only supported for Codex",
-            ));
-        }
         let writable_roots_active = cli.enabled && cli.permission == PermissionMode::AllowEdits;
-        let roots = &mut cli.codex_sandbox.writable_roots;
-        if roots.len() > 32 {
-            return Err(ApiError::new(
-                "invalid_settings",
-                "Configure at most 32 additional writable directories",
-            ));
-        }
-        for root in roots.iter_mut() {
-            let trimmed = root.trim();
-            if trimmed.len() > 4096
-                || trimmed.chars().any(char::is_control)
-                || !Path::new(trimmed).is_absolute()
-            {
-                return Err(ApiError::new(
-                    "invalid_settings",
-                    "Additional writable directories must be absolute paths without control characters",
-                ));
-            }
-            if !writable_roots_active {
-                *root = trimmed.to_owned();
-                continue;
-            }
-            let path = std::fs::canonicalize(trimmed).map_err(|_| {
-                ApiError::new(
-                    "invalid_settings",
-                    "Additional writable directories must already exist",
-                )
-            })?;
-            if !path.is_dir() {
-                return Err(ApiError::new(
-                    "invalid_settings",
-                    "Additional writable paths must be directories",
-                ));
-            }
-            *root = path.to_string_lossy().into_owned();
-        }
-        roots.sort();
-        roots.dedup();
+        normalize_writable_roots(&mut cli.codex_sandbox.writable_roots, writable_roots_active)?;
+        normalize_writable_roots(
+            &mut cli.antigravity_sandbox.writable_roots,
+            writable_roots_active,
+        )?;
+        let deepseek_roots_active = cli.enabled && adapters::deepseek::uses_writable_roots(cli);
+        normalize_writable_roots(
+            &mut cli.deepseek_sandbox.writable_roots,
+            deepseek_roots_active,
+        )?;
+        normalize_allowed_domains(&mut cli.antigravity_sandbox.allowed_domains)?;
     }
     if let Some(restriction) = settings
         .clis

@@ -69,6 +69,10 @@ impl CliId {
             None => cli_name.to_owned(),
         }
     }
+
+    pub fn supports_auto_review(self) -> bool {
+        matches!(self, Self::Codex | Self::Antigravity | Self::Deepseek)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS, Default)]
@@ -91,13 +95,32 @@ pub struct CliConfig {
     #[serde(default)]
     pub interactive_approval: bool,
     #[serde(default)]
+    pub auto_review: bool,
+    #[serde(default)]
     pub codex_sandbox: CodexSandboxConfig,
+    #[serde(default)]
+    pub antigravity_sandbox: AntigravitySandboxConfig,
+    #[serde(default)]
+    pub deepseek_sandbox: DeepseekSandboxConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(default)]
 pub struct CodexSandboxConfig {
     pub network_access: bool,
+    pub writable_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(default)]
+pub struct AntigravitySandboxConfig {
+    pub allowed_domains: Vec<String>,
+    pub writable_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(default)]
+pub struct DeepseekSandboxConfig {
     pub writable_roots: Vec<String>,
 }
 
@@ -148,7 +171,10 @@ impl Default for Settings {
                         PermissionMode::ReadOnly
                     },
                     interactive_approval: false,
+                    auto_review: false,
                     codex_sandbox: CodexSandboxConfig::default(),
+                    antigravity_sandbox: AntigravitySandboxConfig::default(),
+                    deepseek_sandbox: DeepseekSandboxConfig::default(),
                 })
                 .collect(),
             agents: Vec::new(),
@@ -184,6 +210,8 @@ pub struct CliCapabilities {
     pub cancellation: bool,
     pub resume: bool,
     pub interactive_approval: bool,
+    #[serde(default)]
+    pub auto_review: bool,
     pub model_override: bool,
     pub reasoning_override: bool,
     pub reasoning_efforts: Vec<String>,

@@ -364,6 +364,7 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
     );
     let mut limited = saved.clone();
     limited.max_concurrent_tasks = 1;
+    limited.clis[0].auto_review = true;
     limited = harness.client.save_settings(&limited).await.unwrap();
     let blocker = harness
         .client
@@ -376,6 +377,8 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         .await
         .unwrap();
     assert_eq!(queued.state, TaskState::Queued);
+    assert!(queued.permission_context.as_ref().unwrap().auto_review);
+    limited.clis[0].auto_review = false;
     limited.clis[0].codex_sandbox = CodexSandboxConfig::default();
     assert_eq!(
         queued
@@ -412,6 +415,7 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
         .resume(&harness.continuation(&queued.id, "recall"))
         .await
         .unwrap();
+    assert!(!resumed.permission_context.as_ref().unwrap().auto_review);
     assert_eq!(harness.finished(&resumed.id).await.output, "frozen-sandbox");
     assert!(
         read_arguments()
@@ -424,22 +428,271 @@ async fn codex_sandbox_settings_are_validated_persisted_and_applied_to_new_and_r
             .any(|value| value == "sandbox_workspace_write.writable_roots=[]")
     );
     saved.revision = limited.revision;
+    saved.clis[0].auto_review = true;
     harness.client.save_settings(&saved).await.unwrap();
     harness.client.shutdown().await.unwrap();
     harness.server.await.unwrap().unwrap();
     let data = harness.dir.path().join("data");
     let server = tokio::spawn(pivor_service::serve(data.clone()));
     let client = connect(&data).await;
-    assert_eq!(
-        client.settings().await.unwrap().clis[0].codex_sandbox,
-        saved.clis[0].codex_sandbox
-    );
+    let restored = client.settings().await.unwrap();
+    assert!(restored.clis[0].auto_review);
+    assert_eq!(restored.clis[0].codex_sandbox, saved.clis[0].codex_sandbox);
     let harness = Harness {
         client,
         server,
         ..harness
     };
     harness.close().await;
+}
+
+#[tokio::test]
+async fn sandbox_and_automatic_review_settings_reject_incompatible_clis_and_approval() {
+    let h = Harness::new().await;
+    let original = h.client.settings().await.unwrap();
+    for status in h.client.clis().await.unwrap() {
+        let id = status.config.id;
+        let supports_review = matches!(id, CliId::Codex | CliId::Antigravity | CliId::Deepseek);
+        assert_eq!(status.capabilities.auto_review, supports_review);
+        assert!(!status.config.auto_review);
+        let mut settings = original.clone();
+        let cli = settings.clis.iter_mut().find(|cli| cli.id == id).unwrap();
+        cli.auto_review = true;
+        if supports_review {
+            cli.interactive_approval = true;
+        }
+        let error = h.client.save_settings(&settings).await.unwrap_err();
+        if supports_review {
+            assert_eq!(error.code, "invalid_settings");
+            assert!(error.message.contains("both"));
+        } else {
+            assert_eq!(error.code, "unsupported_capability");
+        }
+        if id != CliId::Antigravity {
+            let mut settings = original.clone();
+            let cli = settings.clis.iter_mut().find(|cli| cli.id == id).unwrap();
+            cli.antigravity_sandbox.allowed_domains = vec!["example.com".into()];
+            assert_eq!(
+                h.client.save_settings(&settings).await.unwrap_err().code,
+                "unsupported_permission"
+            );
+        }
+    }
+    assert_eq!(
+        h.client.settings().await.unwrap().revision,
+        original.revision
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn antigravity_sandbox_validates_and_normalizes_domains_and_directories() {
+    let h = Harness::new().await;
+    let mut settings = h.client.settings().await.unwrap();
+    let index = settings
+        .clis
+        .iter()
+        .position(|cli| cli.id == CliId::Antigravity)
+        .unwrap();
+    settings.clis[index].permission = PermissionMode::AllowEdits;
+    let too_long = format!("{}.example", "x".repeat(64));
+    for host in [
+        "",
+        "*.example.com",
+        "https://example.com",
+        "example.com:80",
+        "example.com/path",
+        "read_url(example.com)",
+        " example.com",
+        "exa mple.com",
+        "example.com\n",
+        "example.com.",
+        "a..example.com",
+        "a-.example.com",
+        "-a.example.com",
+        "a_b.example.com",
+        "例子.example",
+        "127.0.0.1",
+        "127.0.0.0x1",
+        &too_long,
+    ] {
+        settings.clis[index].antigravity_sandbox.allowed_domains = vec![host.into()];
+        let error = h.client.save_settings(&settings).await.unwrap_err();
+        assert_eq!(error.code, "invalid_settings", "{host:?}");
+        assert_eq!(
+            error.message,
+            "Antigravity allowed domains must be ASCII DNS hostnames"
+        );
+    }
+    settings.clis[index].antigravity_sandbox.allowed_domains =
+        (0..33).map(|i| format!("host-{i}.example.com")).collect();
+    assert_eq!(
+        h.client.save_settings(&settings).await.unwrap_err().code,
+        "invalid_settings"
+    );
+
+    let root = h.dir.path().join("sandbox-extra-root");
+    let file = h.dir.path().join("sandbox-file");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(&file, "").unwrap();
+    let sandbox = &mut settings.clis[index].antigravity_sandbox;
+    sandbox.allowed_domains = vec![
+        "EXAMPLE.COM".into(),
+        "localhost".into(),
+        "example.com".into(),
+    ];
+    for path in [
+        PathBuf::from("relative"),
+        h.dir.path().join("missing"),
+        file,
+    ] {
+        settings.clis[index].antigravity_sandbox.writable_roots =
+            vec![path.to_string_lossy().into_owned()];
+        assert_eq!(
+            h.client.save_settings(&settings).await.unwrap_err().code,
+            "invalid_settings"
+        );
+    }
+    settings.clis[index].antigravity_sandbox.writable_roots =
+        vec![root.to_string_lossy().into_owned(); 33];
+    assert_eq!(
+        h.client.save_settings(&settings).await.unwrap_err().code,
+        "invalid_settings"
+    );
+    settings.clis[index].antigravity_sandbox.writable_roots = [root.clone(), root.join(".")]
+        .map(|path| path.to_string_lossy().into_owned())
+        .into();
+    let saved = h.client.save_settings(&settings).await.unwrap();
+    let sandbox = &saved.clis[index].antigravity_sandbox;
+    assert_eq!(sandbox.allowed_domains, ["example.com", "localhost"]);
+    assert_eq!(
+        sandbox.writable_roots,
+        [std::fs::canonicalize(root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()]
+    );
+    assert_eq!(
+        h.client.settings().await.unwrap().clis[index].antigravity_sandbox,
+        *sandbox
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn antigravity_turns_snapshot_effective_review_and_sandbox_without_storing_grants() {
+    use super::handoff::{handoff, review};
+
+    let h = Harness::new().await;
+    let mut settings = h.client.settings().await.unwrap();
+    let index = settings
+        .clis
+        .iter()
+        .position(|cli| cli.id == CliId::Antigravity)
+        .unwrap();
+    let root = h.dir.path().join("private-antigravity-root");
+    std::fs::create_dir(&root).unwrap();
+    let domain = "private-antigravity.example";
+    let cli = &mut settings.clis[index];
+    cli.permission = PermissionMode::AllowEdits;
+    cli.auto_review = true;
+    cli.antigravity_sandbox = AntigravitySandboxConfig {
+        allowed_domains: vec![domain.into()],
+        writable_roots: vec![root.to_string_lossy().into_owned()],
+    };
+    let mut settings = h.client.save_settings(&settings).await.unwrap();
+    let started = h
+        .client
+        .start(&StartTaskRequest {
+            cli_id: Some(CliId::Antigravity),
+            ..h.request("write fixture")
+        })
+        .await
+        .unwrap();
+    let first = h.finished(&started.id).await;
+    assert_eq!(first.state, TaskState::Succeeded, "{:?}", first.error);
+    assert!(!first.interactive_approval);
+    let context = first.permission_context.as_ref().unwrap();
+    assert_eq!(context.settings_revision, settings.revision);
+    assert!(context.auto_review);
+    assert_eq!(
+        context.antigravity_sandbox,
+        Some(AntigravitySandboxSummary {
+            allowed_domain_count: 1,
+            writable_root_count: 1,
+        })
+    );
+    let history = serde_json::to_string(&h.client.task(&first.id).await.unwrap()).unwrap();
+    assert!(!history.contains(domain));
+    assert!(!history.contains("private-antigravity-root"));
+
+    let mut request = h.continuation(&first.id, "read-only continuation");
+    request.permission = Some(PermissionMode::ReadOnly);
+    let second = h.client.resume(&request).await.unwrap();
+    let second = h.finished(&second.id).await;
+    assert_eq!(second.state, TaskState::Succeeded, "{:?}", second.error);
+    let read_only_context = second.permission_context.as_ref().unwrap();
+    assert_eq!(read_only_context.settings_revision, settings.revision);
+    assert!(!read_only_context.auto_review);
+    assert!(
+        read_only_context
+            .antigravity_sandbox
+            .as_ref()
+            .is_none_or(|summary| {
+                summary.allowed_domain_count == 0 && summary.writable_root_count == 0
+            })
+    );
+
+    settings.clis[index].auto_review = false;
+    settings.clis[index]
+        .antigravity_sandbox
+        .allowed_domains
+        .push("another.example".into());
+    let settings = h.client.save_settings(&settings).await.unwrap();
+    let third = h
+        .client
+        .resume(&h.continuation(&second.id, "use current settings"))
+        .await
+        .unwrap();
+    let third = h.finished(&third.id).await;
+    assert_eq!(third.state, TaskState::Succeeded, "{:?}", third.error);
+    let current_context = third.permission_context.as_ref().unwrap();
+    assert_eq!(current_context.settings_revision, settings.revision);
+    assert_eq!(third.permission, Some(PermissionMode::AllowEdits));
+    assert!(!current_context.auto_review);
+    assert_eq!(
+        current_context.antigravity_sandbox,
+        Some(AntigravitySandboxSummary {
+            allowed_domain_count: 2,
+            writable_root_count: 1,
+        })
+    );
+    assert_eq!(
+        h.client
+            .task(&first.id)
+            .await
+            .unwrap()
+            .permission_context
+            .as_ref(),
+        Some(context)
+    );
+
+    let mut request = review(&third);
+    request.cli_id = Some(CliId::Antigravity);
+    let read_only = handoff(&h, &request).await;
+    assert_eq!(read_only.permission, Some(PermissionMode::ReadOnly));
+    assert_eq!(
+        read_only.permission_context.unwrap().antigravity_sandbox,
+        read_only_context.antigravity_sandbox
+    );
+    request.permission = Some(PermissionMode::AllowEdits);
+    let write = handoff(&h, &request).await;
+    assert_eq!(write.permission, Some(PermissionMode::AllowEdits));
+    assert_eq!(
+        write.permission_context.unwrap().antigravity_sandbox,
+        current_context.antigravity_sandbox
+    );
+    h.close().await;
 }
 
 #[tokio::test]

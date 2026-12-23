@@ -54,6 +54,13 @@ export type CodexSandboxSummary = {
   writable_root_count: number
 }
 
+export type AntigravitySandboxSummary = {
+  allowed_domain_count: number
+  writable_root_count: number
+}
+
+export type DeepseekSandboxSummary = { writable_root_count: number }
+
 export type PermissionContext = {
   configured: PermissionMode
   requested: PermissionMode | null
@@ -63,12 +70,22 @@ export type PermissionContext = {
   native_mode: string | null
   previous_permission?: PermissionMode
   codex_sandbox?: CodexSandboxSummary
+  auto_review: boolean
+  antigravity_sandbox?: AntigravitySandboxSummary
+  deepseek_sandbox?: DeepseekSandboxSummary
 }
 
 export type CodexSandboxConfig = {
   network_access: boolean
   writable_roots: Array<string>
 }
+
+export type AntigravitySandboxConfig = {
+  allowed_domains: Array<string>
+  writable_roots: Array<string>
+}
+
+export type DeepseekSandboxConfig = { writable_roots: Array<string> }
 
 export type CliConfig = {
   id: CliId
@@ -78,7 +95,10 @@ export type CliConfig = {
   reasoning_effort: string | null
   permission: PermissionMode
   interactive_approval: boolean
+  auto_review: boolean
   codex_sandbox: CodexSandboxConfig
+  antigravity_sandbox: AntigravitySandboxConfig
+  deepseek_sandbox: DeepseekSandboxConfig
 }
 
 export type Settings = {
@@ -107,6 +127,7 @@ export type CliCapabilities = {
   cancellation: boolean
   resume: boolean
   interactive_approval: boolean
+  auto_review: boolean
   model_override: boolean
   reasoning_override: boolean
   reasoning_efforts: Array<string>

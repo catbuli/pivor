@@ -1,4 +1,5 @@
 use super::{PreparedTask, SubmissionPlan};
+use crate::{adapters, manager::configuration::restrict_to_read_only};
 use pivor_core::*;
 
 pub(super) fn with_prerequisite(mut plan: SubmissionPlan, prompt: Option<&str>) -> SubmissionPlan {
@@ -31,13 +32,23 @@ pub(super) fn with_prerequisite(mut plan: SubmissionPlan, prompt: Option<&str>) 
     record.prompt = prompt.to_owned();
     record.files = None;
     let mut config = target.config.clone();
+    restrict_to_read_only(&mut config);
     config.interactive_approval = false;
+    record.permission = Some(config.permission);
+    if let Some(context) = &mut record.permission_context {
+        context.native_mode = adapters::native_mode(&config);
+        context.codex_sandbox = adapters::sandbox_summary(&config);
+        context.auto_review = config.auto_review;
+        context.antigravity_sandbox = adapters::antigravity_sandbox_summary(&config);
+        context.deepseek_sandbox = adapters::deepseek::sandbox_summary(&config);
+    }
     let mut request = target.request.clone();
     request.prompt = prompt.to_owned();
     request.files = None;
     request.caller = None;
     request.output_schema = None;
     request.idempotency_key = None;
+    request.permission = Some(config.permission);
     target.on_prerequisite = Some(Box::new(|record, _, completion| {
         if let Some(handoff) = &mut record.handoff {
             if completion.as_ref().is_some_and(|result| {

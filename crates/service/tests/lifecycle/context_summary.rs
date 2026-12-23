@@ -136,12 +136,15 @@ async fn disabled_and_legacy_settings_stay_compatible_and_slot_is_not_an_agent()
 async fn deepseek_context_summary_uses_read_only_headless_with_slot_overrides() {
     let h = Harness::new().await;
     let mut settings = h.client.settings().await.unwrap();
-    settings
+    let cli = settings
         .clis
         .iter_mut()
         .find(|cli| cli.id == CliId::Deepseek)
-        .unwrap()
-        .permission = PermissionMode::AllowEdits;
+        .unwrap();
+    cli.permission = PermissionMode::AllowEdits;
+    cli.auto_review = true;
+    cli.deepseek_sandbox.writable_roots =
+        vec![h.dir.path().join("draft").to_string_lossy().into_owned()];
     settings.context_summary = ContextSummaryConfig {
         enabled: true,
         cli_id: Some(CliId::Deepseek),
@@ -157,6 +160,16 @@ async fn deepseek_context_summary_uses_read_only_headless_with_slot_overrides() 
     assert_eq!(summary.cli_id, CliId::Deepseek);
     assert_eq!(summary.state, TaskState::Succeeded, "{summary:?}");
     assert_eq!(summary.permission, Some(PermissionMode::ReadOnly));
+    let context = summary.permission_context.as_ref().unwrap();
+    assert!(!context.auto_review);
+    assert_eq!(
+        context
+            .deepseek_sandbox
+            .as_ref()
+            .unwrap()
+            .writable_root_count,
+        0
+    );
     assert_eq!(
         summary.resolved_model.as_deref(),
         Some("custom/deepseek-flash")
@@ -174,6 +187,16 @@ async fn chain_uses_one_native_summary_then_rate_limit_falls_back_and_resumes_do
     let h = Harness::new().await;
     initialize_git_repository(&h.workspace);
     configure(&h, CliId::Codex, 1).await;
+    let mut settings = h.client.settings().await.unwrap();
+    let extra_root = h.dir.path().join("summary-extra-root");
+    std::fs::create_dir(&extra_root).unwrap();
+    settings.clis[0].permission = PermissionMode::AllowEdits;
+    settings.clis[0].auto_review = true;
+    settings.clis[0].codex_sandbox = CodexSandboxConfig {
+        network_access: true,
+        writable_roots: vec![extra_root.to_string_lossy().into_owned()],
+    };
+    h.client.save_settings(&settings).await.unwrap();
     let a1 = start(&h, "initial requirement").await;
     let a2 = resume(&h, &a1, "summary-source:success").await;
     let a3 = resume(&h, &a2, "Latest authorized user instruction").await;
@@ -189,6 +212,15 @@ async fn chain_uses_one_native_summary_then_rate_limit_falls_back_and_resumes_do
     assert_eq!(s1.summary_origin.as_ref().unwrap().source_task_id, a3.id);
     assert_eq!(s1.summary_origin.unwrap().target_task_id, b1.id);
     assert_eq!(s1.permission, Some(PermissionMode::ReadOnly));
+    let context = s1.permission_context.as_ref().unwrap();
+    assert!(!context.auto_review);
+    assert_eq!(
+        context.codex_sandbox,
+        Some(CodexSandboxSummary {
+            network_access: false,
+            writable_root_count: 0,
+        })
+    );
     assert_eq!(s1.validation, Some(OutputValidation::Valid));
     assert!(s1.files.is_none() && s1.parent_task_id.is_none() && s1.handoff.is_none());
     assert!(s1.worktree_path.is_none() && !s1.interactive_approval);

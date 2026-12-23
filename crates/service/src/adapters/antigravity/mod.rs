@@ -11,7 +11,7 @@ use pivor_core::{
     ApiError, CliConfig, CliId, CliModel, CliModelCatalog, PermissionMode, StartTaskRequest,
     TaskRecord, TaskState,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
@@ -93,10 +93,30 @@ pub async fn check_output_schema(
     Ok(())
 }
 
-pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
-    match permission {
+pub(super) fn native_mode(config: &CliConfig) -> &'static str {
+    match config.permission {
         PermissionMode::ReadOnly => "plan",
+        PermissionMode::AllowEdits if super::auto_review_enabled(config) => "auto",
         PermissionMode::AllowEdits => "accept-edits",
+    }
+}
+
+pub(super) fn sandbox_options(config: &CliConfig) -> (&[String], &[String]) {
+    match config.permission {
+        PermissionMode::ReadOnly => (&[], &[]),
+        PermissionMode::AllowEdits if config.interactive_approval => {
+            (&[], &config.antigravity_sandbox.writable_roots)
+        }
+        PermissionMode::AllowEdits => (
+            &config.antigravity_sandbox.allowed_domains,
+            &config.antigravity_sandbox.writable_roots,
+        ),
+    }
+}
+
+fn add_writable_roots(command: &mut Command, roots: &[String]) {
+    for root in roots {
+        command.args(["--add-dir", root]);
     }
 }
 
@@ -109,7 +129,18 @@ pub fn configure_command(
 ) -> Result<(), ApiError> {
     command
         .args(["--output-format", "stream-json", "--sandbox", "--mode"])
-        .arg(native_mode(config.permission));
+        .arg(native_mode(config));
+    let (allowed_domains, writable_roots) = sandbox_options(config);
+    add_writable_roots(command, writable_roots);
+    if !allowed_domains.is_empty() {
+        let allow = allowed_domains
+            .iter()
+            .map(|domain| format!("read_url({domain})"))
+            .collect::<Vec<_>>();
+        command
+            .arg("--settings")
+            .arg(json!({"permissions": {"allow": allow}}).to_string());
+    }
     if let Some(model) = config.model.as_deref().filter(|value| !value.is_empty()) {
         command.args(["--model", model]);
     }

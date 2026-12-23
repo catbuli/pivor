@@ -3,6 +3,7 @@ use crate::{
     adapters,
     executables::ExecutableEnvironment,
     manager::{
+        configuration::restrict_to_read_only,
         execution::{ExecutionCompletion, ExecutionRequest},
         inputs, validation,
     },
@@ -141,9 +142,8 @@ pub(in crate::manager) async fn prepare_summary(
     if !config.enabled {
         return Err(Unavailable);
     }
-    config.permission = PermissionMode::ReadOnly;
+    restrict_to_read_only(&mut config);
     config.interactive_approval = false;
-    config.codex_sandbox = CodexSandboxConfig::default();
     config.model = slot.model.clone().or(config.model);
     config.reasoning_effort = slot.reasoning_effort.clone().or(config.reasoning_effort);
     adapters::validate_model_settings(

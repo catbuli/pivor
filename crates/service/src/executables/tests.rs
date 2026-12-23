@@ -631,7 +631,10 @@ printf 'environment-ok\n'
             reasoning_effort: None,
             permission: PermissionMode::AllowEdits,
             interactive_approval: false,
+            auto_review: false,
             codex_sandbox: Default::default(),
+            antigravity_sandbox: Default::default(),
+            deepseek_sandbox: Default::default(),
         };
         let request = StartTaskRequest {
             cli_id: Some(id),
@@ -937,7 +940,10 @@ async fn launches_cli_and_its_runtime_with_the_same_search_environment() {
         reasoning_effort: None,
         permission: PermissionMode::ReadOnly,
         interactive_approval: false,
+        auto_review: false,
         codex_sandbox: Default::default(),
+        antigravity_sandbox: Default::default(),
+        deepseek_sandbox: Default::default(),
     };
     let request = StartTaskRequest {
         cli_id: Some(CliId::Codex),

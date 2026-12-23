@@ -189,17 +189,26 @@ pub fn configure_command(
     session_id: Option<&str>,
     output_schema: Option<&Path>,
 ) -> Result<(), ApiError> {
-    command
-        .args([
-            "exec",
-            "--json",
-            "--color",
-            "never",
-            "--skip-git-repo-check",
+    command.args([
+        "exec",
+        "--json",
+        "--color",
+        "never",
+        "--skip-git-repo-check",
+    ]);
+    if super::auto_review_enabled(config) {
+        command.arg("--approve-for-me");
+    } else {
+        command.args([
             "-s",
-        ])
-        .arg(native_mode(config.permission))
-        .args(["-c", "approval_policy=\"never\""]);
+            native_mode(config.permission),
+            "-c",
+            "approval_policy=\"never\"",
+        ]);
+        if session_id.is_some() {
+            command.args(["-c", "approvals_reviewer=\"user\""]);
+        }
+    }
     let (network_access, writable_roots) = sandbox_options(config);
     command.args([
         "-c".to_owned(),

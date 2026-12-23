@@ -248,6 +248,32 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn deepseek_session_needs_auto_restore(
+        &self,
+        session_id: String,
+    ) -> Result<bool, ApiError> {
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT COALESCE(json_extract(data, '$.permission_context.auto_review'), 0)
+                     FROM tasks WHERE json_extract(data, '$.cli_id') = 'deepseek'
+                     AND json_extract(data, '$.provider_session_id') = ?1
+                     AND COALESCE(json_extract(data, '$.kind'), 'standard') = 'standard'
+                     AND ((json_extract(data, '$.permission_context.auto_review') = 1
+                           AND json_type(data, '$.resolved_model') = 'text'
+                           AND COALESCE(json_extract(data, '$.failure.code'), '') <> 'deepseek_auto_review_unavailable')
+                          OR json_extract(data, '$.state') = 'succeeded')
+                     ORDER BY sequence DESC LIMIT 1",
+                    [session_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map(|used_auto| used_auto.unwrap_or(false))
+                .map_err(failure)
+        })
+        .await
+    }
+
     pub async fn task(&self, id: String) -> Result<TaskRecord, ApiError> {
         self.run(move |connection| {
             let data: Option<String> = connection

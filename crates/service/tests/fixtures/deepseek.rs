@@ -102,6 +102,29 @@ const ACP_REGISTRY_EXPORT: &str = "- id: tool-registry-native
   name: '@deepseek-ai/dsh-tool-registry-native'
 ";
 
+const HEADLESS_EXPORT: &str = "- id: headless-startup
+  name: '@deepseek-ai/dsh-headless/startup'
+- id: headless-runner
+  name: '@deepseek-ai/dsh-headless'
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  inject: [headlessStartup]
+  config:
+    additionalWritableRoots: !!js ctx.headlessStartup.additionalWritableRoots
+- id: approval
+  name: '@deepseek-ai/dsh-user-approval'
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+";
+
 const MODEL_GROUPS: &[(&str, &[&str])] = &[
     ("deepseek-official", &["deepseek-flash"]),
     ("deepseek-account", &["deepseek-flash"]),
@@ -134,6 +157,13 @@ pub(super) fn dump_config(profile: &str) {
     }
     match fs::read_to_string(format!("fixture-harness-{profile}.yml")) {
         Ok(contents) => print!("{contents}"),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && profile == "headless"
+                && Path::new("fixture-harness-native-permissions").is_file() =>
+        {
+            print!("{MODEL_EXPORT}{HEADLESS_EXPORT}");
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => print!("{MODEL_EXPORT}"),
         Err(error) => panic!("{error}"),
     }

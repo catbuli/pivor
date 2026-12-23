@@ -476,6 +476,139 @@ async fn deepseek_enforces_permissions_model_and_terminal_outcomes() {
 }
 
 #[tokio::test]
+async fn deepseek_restores_native_auto_only_until_a_constrained_resume_succeeds() {
+    let h = Harness::new().await;
+    std::fs::write(h.workspace.join("fixture-harness-native-permissions"), b"").unwrap();
+    let mut settings = h.client.settings().await.unwrap();
+    let index = settings
+        .clis
+        .iter()
+        .position(|cli| cli.id == CliId::Deepseek)
+        .unwrap();
+    let root = h.dir.path().join("extra with spaces");
+    let root_text = root.to_string_lossy().into_owned();
+    let cli = &mut settings.clis[index];
+    cli.permission = PermissionMode::AllowEdits;
+    cli.auto_review = true;
+    cli.deepseek_sandbox.writable_roots = vec![root_text.clone()];
+    let mut settings = h.client.save_settings(&settings).await.unwrap();
+    assert_eq!(
+        settings.clis[index].deepseek_sandbox.writable_roots,
+        [root_text]
+    );
+
+    let mut request = h.request("auto with directory draft");
+    request.cli_id = Some(CliId::Deepseek);
+    let first = h.client.start(&request).await.unwrap();
+    let first = h.finished(&first.id).await;
+    assert_eq!(first.state, TaskState::Succeeded, "{first:?}");
+    let check_turn = |turn: &TaskRecord, mode, auto, plugin, root: Option<&str>| {
+        let context = turn.permission_context.as_ref().unwrap();
+        assert_eq!(context.native_mode.as_deref(), Some(mode));
+        assert_eq!(context.auto_review, auto);
+        assert_eq!(
+            context
+                .deepseek_sandbox
+                .as_ref()
+                .unwrap()
+                .writable_root_count,
+            u32::from(root.is_some())
+        );
+        let args = fixture_arguments(&h.workspace);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--permission-mode", mode])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--approval-policy", "never"])
+        );
+        assert_eq!(
+            args.windows(2)
+                .find(|pair| pair[0] == "--add-dir")
+                .map(|pair| pair[1].as_str()),
+            root
+        );
+        let patch: Vec<Value> = serde_yaml_ng::from_slice(
+            &std::fs::read(h.workspace.join("fixture-harness-runtime.yml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            patch
+                .iter()
+                .any(|entry| entry["insert"][0]["id"] == "auto-review"),
+            plugin
+        );
+    };
+    check_turn(&first, "auto", true, true, None);
+
+    settings.clis[index].auto_review = false;
+    assert_eq!(
+        h.client.save_settings(&settings).await.unwrap_err().code,
+        "invalid_settings"
+    );
+    std::fs::create_dir(&root).unwrap();
+    let mut settings = h.client.save_settings(&settings).await.unwrap();
+    let root = root.canonicalize().unwrap();
+    assert_eq!(
+        settings.clis[index].deepseek_sandbox.writable_roots,
+        [root.to_str().unwrap()]
+    );
+
+    let failed = h
+        .client
+        .resume(&h.continuation(&first.id, "startup-error"))
+        .await
+        .unwrap();
+    let failed = h.finished(&failed.id).await;
+    assert_eq!(failed.state, TaskState::Failed);
+    check_turn(&failed, "workspace-write", false, true, root.to_str());
+
+    let mut resume = h.continuation(&failed.id, "read-only downgrade");
+    resume.permission = Some(PermissionMode::ReadOnly);
+    let downgraded = h.client.resume(&resume).await.unwrap();
+    let downgraded = h.finished(&downgraded.id).await;
+    assert_eq!(downgraded.state, TaskState::Succeeded, "{downgraded:?}");
+    assert_eq!(downgraded.provider_session_id, first.provider_session_id);
+    check_turn(&downgraded, "read-only", false, true, None);
+
+    settings.clis[index].deepseek_sandbox.writable_roots.clear();
+    let mut settings = h.client.save_settings(&settings).await.unwrap();
+    let next = h
+        .client
+        .resume(&h.continuation(&downgraded.id, "workspace defaults"))
+        .await
+        .unwrap();
+    let next = h.finished(&next.id).await;
+    assert_eq!(next.state, TaskState::Succeeded, "{next:?}");
+    check_turn(&next, "workspace-write", false, false, None);
+
+    std::fs::remove_file(h.workspace.join("fixture-harness-native-permissions")).unwrap();
+    settings.clis[index].auto_review = true;
+    let mut settings = h.client.save_settings(&settings).await.unwrap();
+    let rejected = h
+        .client
+        .resume(&h.continuation(&next.id, "unavailable native permissions"))
+        .await
+        .unwrap();
+    let rejected = h.finished(&rejected.id).await;
+    assert_eq!(rejected.state, TaskState::Failed);
+    assert!(rejected.resolved_model.is_none());
+
+    settings.clis[index].auto_review = false;
+    h.client.save_settings(&settings).await.unwrap();
+    let default = h
+        .client
+        .resume(&h.continuation(&rejected.id, "resume without native auto"))
+        .await
+        .unwrap();
+    let default = h.finished(&default.id).await;
+    assert_eq!(default.state, TaskState::Succeeded, "{default:?}");
+    check_turn(&default, "workspace-write", false, false, None);
+    h.close().await;
+}
+
+#[tokio::test]
 async fn cancelling_during_deepseek_configuration_export_stops_the_subprocess() {
     let harness = Harness::new().await;
     std::fs::write(harness.workspace.join("fixture-block-config-export"), b"").unwrap();

@@ -5,7 +5,7 @@ mod pipes;
 use super::{Active, TaskManager, inputs, validation};
 use crate::{
     adapters::{
-        self, ParsedOutput, PreparedCommand, ResolvedSettings, RolloutLookup,
+        self, CommandResume, ParsedOutput, PreparedCommand, ResolvedSettings, RolloutLookup,
         interaction::Interaction,
     },
     clis,
@@ -265,6 +265,22 @@ impl TaskManager {
             inputs::handoff_budget(&request, instructions.as_deref())?,
         )?;
         inputs::attach_references(&mut request, instructions.as_deref(), reference.as_deref())?;
+        let resume = if let Some(session_id) = session_id.as_deref() {
+            let deepseek_restore_auto = config.id == CliId::Deepseek
+                && !config.interactive_approval
+                && !config.auto_review
+                && self
+                    .0
+                    .store
+                    .deepseek_session_needs_auto_restore(session_id.into())
+                    .await?;
+            Some(CommandResume {
+                id: session_id,
+                deepseek_restore_auto,
+            })
+        } else {
+            None
+        };
         let PreparedCommand {
             mut command,
             temporary_file,
@@ -277,7 +293,7 @@ impl TaskManager {
                 config,
                 &request,
                 execution_cwd,
-                session_id.as_deref(),
+                resume,
                 environment,
                 &self.0.data_dir,
             ) => result?,

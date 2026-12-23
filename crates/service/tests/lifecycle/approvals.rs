@@ -373,6 +373,64 @@ async fn antigravity_interactive_mode_rejects_output_schema_before_dispatch() {
 }
 
 #[tokio::test]
+async fn antigravity_interactive_approval_keeps_domain_drafts_and_snapshots_only_roots() {
+    let h = setup(CliId::Antigravity).await;
+    let mut settings = h.client.settings().await.unwrap();
+    let index = settings
+        .clis
+        .iter()
+        .position(|cli| cli.id == CliId::Antigravity)
+        .unwrap();
+    let roots = ["extra-approval-cache", "extra-approval-output"].map(|name| {
+        let directory = h.dir.path().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    });
+    settings.clis[index].antigravity_sandbox = AntigravitySandboxConfig {
+        allowed_domains: vec!["DRAFT.EXAMPLE".into()],
+        writable_roots: roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect(),
+    };
+    let saved = h.client.save_settings(&settings).await.unwrap();
+    let task = pending(&h, CliId::Antigravity, 10).await;
+    let expected = roots.map(|root| root.canonicalize().unwrap().to_string_lossy().into_owned());
+    assert_eq!(
+        fixture_arguments(&h.workspace),
+        [
+            "acp",
+            "--stdio",
+            "--sandbox",
+            "--add-dir",
+            &expected[0],
+            "--add-dir",
+            &expected[1],
+        ]
+    );
+    let context = task.permission_context.as_ref().unwrap();
+    assert!(!context.auto_review);
+    assert_eq!(
+        context.antigravity_sandbox,
+        Some(AntigravitySandboxSummary {
+            allowed_domain_count: 0,
+            writable_root_count: 2,
+        })
+    );
+    assert_eq!(
+        saved.clis[index].antigravity_sandbox.allowed_domains,
+        ["draft.example"]
+    );
+    assert_eq!(
+        h.client.settings().await.unwrap().clis[index].antigravity_sandbox,
+        saved.clis[index].antigravity_sandbox
+    );
+    h.client.cancel(&task.id).await.unwrap();
+    h.finished(&task.id).await;
+    h.close().await;
+}
+
+#[tokio::test]
 async fn approval_is_opt_in_and_unsupported_clis_cannot_enable_it() {
     let h = Harness::new().await;
     for status in h.client.clis().await.unwrap() {

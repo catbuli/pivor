@@ -7,8 +7,10 @@ use std::{
 };
 use tokio::process::Command;
 
-pub(in crate::adapters) fn interactive_command(command: &mut Command) {
+pub(in crate::adapters) fn interactive_command(command: &mut Command, config: &CliConfig) {
     command.args(["acp", "--stdio", "--sandbox"]);
+    let (_, writable_roots) = super::sandbox_options(config);
+    super::add_writable_roots(command, writable_roots);
 }
 
 pub(in crate::adapters) fn approval_mode(permission: PermissionMode) -> &'static str {
@@ -20,6 +22,7 @@ pub(in crate::adapters) fn approval_mode(permission: PermissionMode) -> &'static
 
 pub(crate) struct Antigravity {
     cwd: PathBuf,
+    writable_roots: Vec<PathBuf>,
     session: Option<String>,
     mode: &'static str,
     expected: u64,
@@ -54,6 +57,7 @@ impl Antigravity {
         session: Option<&str>,
     ) -> (Self, Value) {
         let mode = approval_mode(config.permission);
+        let (_, writable_roots) = super::sandbox_options(config);
         let mut requests = VecDeque::new();
         requests.push_back(("session/set_mode", json!({"modeId":mode})));
         if let Some(model) = &config.model {
@@ -75,6 +79,7 @@ impl Antigravity {
         (
             Self {
                 cwd: cwd.into(),
+                writable_roots: writable_roots.iter().map(PathBuf::from).collect(),
                 session: session.map(str::to_owned),
                 mode,
                 expected: 1,
@@ -272,6 +277,33 @@ impl Antigravity {
         }
     }
 
+    fn matches_writable_root(&self, matches: impl Fn(&Path) -> bool) -> bool {
+        self.writable_roots.iter().any(|root| {
+            matches(root)
+                && root
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.is_dir())
+                && root
+                    .canonicalize()
+                    .is_ok_and(|canonical| canonical == *root)
+        })
+    }
+
+    fn permits_file_path(&self, path: &Value) -> bool {
+        local_path(&self.cwd, path)
+            || (path
+                .as_str()
+                .is_some_and(|path| Path::new(path).is_absolute())
+                && self.matches_writable_root(|root| {
+                    !same_directory(root, path) && local_path(root, path)
+                }))
+    }
+
+    fn permits_command_directory(&self, cwd: &Value) -> bool {
+        same_directory(&self.cwd, cwd)
+            || self.matches_writable_root(|root| same_directory(root, cwd))
+    }
+
     fn review(&self, tool: &Value) -> Option<(ApprovalKind, String)> {
         if self.mode != "default" {
             return None;
@@ -292,7 +324,7 @@ impl Antigravity {
                             | "BypassSandbox"
                     )
                 }) || (!args["BypassSandbox"].is_null() && args["BypassSandbox"] != false)
-                    || (!args["Cwd"].is_null() && !same_directory(&self.cwd, &args["Cwd"]))
+                    || (!args["Cwd"].is_null() && !self.permits_command_directory(&args["Cwd"]))
                 {
                     return None;
                 }
@@ -304,7 +336,7 @@ impl Antigravity {
             ) => {
                 let diffs = tool["content"].as_array()?;
                 let path = args.get("Path").or_else(|| args.get("TargetFile"))?;
-                if !local_path(&self.cwd, path)
+                if !self.permits_file_path(path)
                     || diffs.is_empty()
                     || !diffs.iter().all(|d| {
                         d["type"] == "diff" && d["path"] == *path && d["newText"].is_string()
@@ -342,6 +374,174 @@ fn tool_kind(tool: &Value) -> Option<ExecutionStepKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn review_session(cwd: &Path, root: &Path, permission: PermissionMode) -> Antigravity {
+        let mut config = Settings::default()
+            .clis
+            .into_iter()
+            .find(|cli| cli.id == CliId::Antigravity)
+            .unwrap();
+        config.permission = permission;
+        config.interactive_approval = true;
+        config.antigravity_sandbox.writable_roots = vec![root.to_str().unwrap().into()];
+        let request = serde_json::from_value(json!({
+            "cli_id":"antigravity","cwd":cwd,"prompt":"run"
+        }))
+        .unwrap();
+        let (mut adapter, _) = Antigravity::start(&config, &request, cwd, Some("session"));
+        adapter.prompting = true;
+        adapter
+    }
+
+    fn edit_tool(path: &Path) -> Value {
+        json!({
+            "toolCallId":"file",
+            "kind":"edit",
+            "name":"write_file",
+            "rawInput":{"Path":path},
+            "content":[{"type":"diff","path":path,"newText":"new content"}],
+            "locations":[{"path":path}]
+        })
+    }
+
+    fn command_tool(cwd: &Path, bypass: bool) -> Value {
+        json!({
+            "kind":"execute",
+            "name":"run_command",
+            "rawInput":{"CommandLine":"pwd","Cwd":cwd,"BypassSandbox":bypass}
+        })
+    }
+
+    #[test]
+    fn acp_requests_one_time_user_approval_for_edits_in_an_added_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let cwd = base.join("workspace");
+        let root = base.join("extra");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        let target = root.join("edited.txt");
+        let frame = json!({
+            "id":17,
+            "method":"session/request_permission",
+            "params":{
+                "sessionId":"session",
+                "toolCall":edit_tool(&target),
+                "options":[
+                    {"kind":"allow_once","optionId":"once"},
+                    {"kind":"allow_always","optionId":"always"},
+                    {"kind":"reject_once","optionId":"reject"}
+                ]
+            }
+        });
+        let mut output = ParsedOutput::default();
+        let mut writable = review_session(&cwd, &root, PermissionMode::AllowEdits);
+        let Action::Request(request) = writable.receive(&frame, &mut output).unwrap() else {
+            panic!("Expected an approval request");
+        };
+        assert!(matches!(request.kind, ApprovalKind::FileChange));
+        assert_eq!(request.allow["result"]["outcome"]["optionId"], "once");
+        assert_eq!(request.deny["result"]["outcome"]["optionId"], "reject");
+
+        let mut read_only = review_session(&cwd, &root, PermissionMode::ReadOnly);
+        let Action::Send(response) = read_only.receive(&frame, &mut output).unwrap() else {
+            panic!("Expected the read-only request to be rejected");
+        };
+        assert_eq!(response["result"]["outcome"]["optionId"], "reject");
+        assert!(read_only.review(&command_tool(&root, false)).is_none());
+    }
+
+    #[test]
+    fn acp_preserves_file_and_command_boundaries_with_an_added_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let cwd = base.join("workspace");
+        let root = base.join("extra");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        let adapter = review_session(&cwd, &root, PermissionMode::AllowEdits);
+
+        assert!(adapter.review(&edit_tool(Path::new("file.txt"))).is_some());
+        assert!(
+            adapter
+                .review(&edit_tool(&root.join("nested/file.txt")))
+                .is_some()
+        );
+        for invalid in [
+            root.clone(),
+            root.join("nested/../file.txt"),
+            base.join("extra-neighbor/file.txt"),
+            PathBuf::from("../extra/file.txt"),
+        ] {
+            assert!(
+                adapter.review(&edit_tool(&invalid)).is_none(),
+                "{invalid:?}"
+            );
+        }
+        for field in ["content", "locations"] {
+            let mut edit = edit_tool(&root.join("file.txt"));
+            edit[field][0]["path"] = json!(root.join("other.txt"));
+            assert!(adapter.review(&edit).is_none());
+        }
+
+        for allowed in [&cwd, &root] {
+            assert!(adapter.review(&command_tool(allowed, false)).is_some());
+            assert!(adapter.review(&command_tool(allowed, true)).is_none());
+        }
+        for invalid in [
+            base.clone(),
+            root.join("nested"),
+            root.join("../extra"),
+            PathBuf::from("."),
+        ] {
+            assert!(
+                adapter.review(&command_tool(&invalid, false)).is_none(),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acp_rejects_symlinks_in_an_added_root_and_replacements_of_it() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let cwd = base.join("workspace");
+        let parent = base.join("extra");
+        let root = parent.join("nested");
+        let outside = base.join("outside");
+        fs::create_dir(&cwd).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file.txt"), "outside").unwrap();
+        let adapter = review_session(&cwd, &root, PermissionMode::AllowEdits);
+
+        symlink(&outside, root.join("link")).unwrap();
+        symlink(outside.join("file.txt"), cwd.join("file.txt")).unwrap();
+        assert!(
+            adapter
+                .review(&edit_tool(&root.join("link/file.txt")))
+                .is_none()
+        );
+        assert!(adapter.review(&edit_tool(Path::new("file.txt"))).is_none());
+        assert!(adapter.review(&edit_tool(&root.join("file.txt"))).is_some());
+
+        let moved_root = base.join("moved-root");
+        fs::rename(&root, &moved_root).unwrap();
+        symlink(&outside, &root).unwrap();
+        assert!(adapter.review(&edit_tool(&root.join("file.txt"))).is_none());
+        assert!(adapter.review(&command_tool(&root, false)).is_none());
+
+        fs::remove_file(&root).unwrap();
+        fs::rename(&moved_root, &root).unwrap();
+        let moved_parent = base.join("moved-parent");
+        fs::rename(&parent, &moved_parent).unwrap();
+        symlink(&moved_parent, &parent).unwrap();
+        assert!(adapter.review(&edit_tool(&root.join("file.txt"))).is_none());
+        assert!(adapter.review(&command_tool(&root, false)).is_none());
+    }
 
     #[test]
     fn acp_preserves_known_tool_kinds_and_native_exit_codes() {

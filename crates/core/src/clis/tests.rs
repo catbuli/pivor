@@ -37,18 +37,38 @@ fn settings_require_explicit_agents_and_reject_unknown_agent_fields() {
 }
 
 #[test]
-fn legacy_settings_keep_sandbox_network_and_extra_writes_disabled() {
+fn legacy_settings_default_to_no_automatic_review_or_sandbox_grants() {
     let mut value = serde_json::to_value(Settings::default()).unwrap();
     for cli in value["clis"].as_array_mut().unwrap() {
-        cli.as_object_mut().unwrap().remove("codex_sandbox");
+        let cli = cli.as_object_mut().unwrap();
+        cli.remove("auto_review");
+        cli.remove("codex_sandbox");
+        cli.remove("antigravity_sandbox");
+        cli.remove("deepseek_sandbox");
     }
     let settings: Settings = serde_json::from_value(value).unwrap();
-    assert!(
-        settings
-            .clis
-            .iter()
-            .all(|cli| cli.codex_sandbox == CodexSandboxConfig::default())
-    );
+    for cli in settings.clis {
+        assert!(!cli.auto_review);
+        assert_eq!(cli.codex_sandbox, CodexSandboxConfig::default());
+        assert_eq!(cli.antigravity_sandbox, AntigravitySandboxConfig::default());
+        assert_eq!(cli.deepseek_sandbox, DeepseekSandboxConfig::default());
+    }
+}
+
+#[test]
+fn legacy_capabilities_default_to_no_automatic_review() {
+    let legacy = serde_json::json!({
+        "structured_output": true,
+        "cancellation": true,
+        "resume": true,
+        "interactive_approval": true,
+        "model_override": true,
+        "reasoning_override": false,
+        "reasoning_efforts": []
+    });
+    let capabilities: CliCapabilities = serde_json::from_value(legacy).unwrap();
+    assert!(capabilities.interactive_approval);
+    assert!(!capabilities.auto_review);
 }
 
 #[test]

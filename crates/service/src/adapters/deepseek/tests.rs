@@ -68,7 +68,7 @@ fn stream_effort_updates_without_replacing_a_confirmed_route() {
     let (patch, settings) = runtime_config(
         export.as_bytes(),
         export.as_bytes(),
-        RuntimeProfile::Headless,
+        headless_profile(false),
         None,
         None,
     )
@@ -126,6 +126,84 @@ fn model_configuration(provider: &str) -> Vec<u8> {
     entries.push(json!({"id":"pivor-mcp","name":"@deepseek-ai/dsh-mcp-client","config":{"serverName":"pivor"}}));
     entries.push(json!({"id":"ui-theme","config":{"theme":"dark"}}));
     serde_yaml_ng::to_string(&entries).unwrap().into_bytes()
+}
+
+fn headless_profile(resuming: bool) -> RuntimeProfile<'static> {
+    RuntimeProfile::Headless {
+        resuming,
+        load_auto: false,
+        add_dirs: false,
+    }
+}
+
+#[test]
+fn auto_review_uses_native_headless_plugin_and_preserves_web_selection() {
+    let web = model_configuration("custom");
+    let mut target = String::from_utf8(model_configuration("deepseek")).unwrap();
+    target.push_str(
+        "- {id: headless-startup, name: '@deepseek-ai/dsh-headless/startup'}
+- {id: headless-runner, name: '@deepseek-ai/dsh-headless'}
+- {id: approval, name: '@deepseek-ai/dsh-user-approval'}
+- id: permission
+  name: '@deepseek-ai/dsh-permission-presets'
+  config:
+    presets:
+      read-only: {sandbox: read-only}
+      workspace-write: {sandbox: workspace-write}
+",
+    );
+    let profile = RuntimeProfile::Headless {
+        resuming: false,
+        load_auto: true,
+        add_dirs: false,
+    };
+    let (patch, settings) = runtime_config(&web, target.as_bytes(), profile, None, None).unwrap();
+    let patch: Vec<Value> = serde_yaml_ng::from_slice(&patch).unwrap();
+    assert_eq!(settings.model.as_deref(), Some("custom/same-name"));
+    assert_eq!(settings.reasoning_effort.as_deref(), Some("max"));
+    assert_eq!(
+        patch.last().unwrap()["insert"][0]["name"],
+        AUTO_REVIEW_PLUGIN
+    );
+    assert!(patch.iter().all(|entry| entry["id"] != "permission"));
+
+    for disabled in ["false", "true", "!!js someCondition()"] {
+        let target = format!(
+            "{target}- {{id: auto-review, name: '{AUTO_REVIEW_PLUGIN}', disabled: {disabled}}}\n"
+        );
+        let result = runtime_config(&web, target.as_bytes(), profile, None, None);
+        if disabled == "false" {
+            let patch: Vec<Value> = serde_yaml_ng::from_slice(&result.unwrap().0).unwrap();
+            assert!(patch.iter().all(|entry| entry.get("insert").is_none()));
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .message
+                    .contains("disabled or incompatible")
+            );
+        }
+    }
+    let target = target.replace(
+        "{sandbox: workspace-write}",
+        "{sandbox: danger-full-access}",
+    );
+    assert!(runtime_config(&web, target.as_bytes(), profile, None, None).is_err());
+}
+
+#[test]
+fn missing_native_auto_review_is_reported_as_unavailable() {
+    for message in [
+        "permission: unknown preset \"auto\" (known: read-only, workspace-write, danger-full-access)",
+        "permission: cannot restore preset \"auto\" without its active integration",
+    ] {
+        let mut output = ParsedOutput::default();
+        ingest_output(&mut output, "error", &json!({"message": message}));
+        assert_eq!(
+            output.failure_detail.unwrap().code.as_deref(),
+            Some("deepseek_auto_review_unavailable")
+        );
+    }
 }
 
 #[test]
@@ -195,9 +273,12 @@ async fn runtime_warnings_are_logged_while_native_configuration_diagnostics_stil
         &cli,
         &environment,
         dir.path(),
-        config.model.as_deref(),
+        &config,
         request.reasoning_effort.as_deref(),
-        true,
+        Some(CommandResume {
+            id: "session-1",
+            deepseek_restore_auto: false,
+        }),
     )
     .await
     .unwrap();
@@ -246,7 +327,7 @@ fn follows_the_selected_provider_with_its_complete_native_configuration() {
         let (patch, settings) = runtime_config(
             &web,
             serde_yaml_ng::to_string(&headless).unwrap().as_bytes(),
-            RuntimeProfile::Headless,
+            headless_profile(false),
             None,
             None,
         )
@@ -301,7 +382,7 @@ fn headless_overrides_keep_web_effort_only_for_the_same_route() {
         let (patch, settings) = runtime_config(
             web.as_bytes(),
             web.as_bytes(),
-            RuntimeProfile::Headless,
+            headless_profile(false),
             model_override,
             effort_override,
         )
@@ -326,7 +407,7 @@ fn headless_overrides_keep_web_effort_only_for_the_same_route() {
     let error = runtime_config(
         web.as_bytes(),
         web.as_bytes(),
-        RuntimeProfile::Headless,
+        headless_profile(false),
         Some("same-name"),
         None,
     )
@@ -341,7 +422,7 @@ fn headless_omits_unconfigured_effort_so_native_resume_can_inherit_it() {
     let (patch, settings) = runtime_config(
         &web,
         &web,
-        RuntimeProfile::HeadlessResume,
+        headless_profile(true),
         Some("custom/same-name"),
         None,
     )
@@ -506,7 +587,7 @@ fn preserves_native_expressions_and_rejects_incomplete_or_incompatible_exports()
         runtime_config(
             web.as_bytes(),
             target.as_bytes(),
-            RuntimeProfile::Headless,
+            headless_profile(false),
             model_override,
             None,
         )

@@ -35,6 +35,7 @@ struct ModelStep {
     block: Value,
     expected_history: Vec<&'static str>,
     omitted_tool: Option<&'static str>,
+    review_target: Option<PathBuf>,
 }
 
 impl ModelStep {
@@ -43,6 +44,7 @@ impl ModelStep {
             block: json!({"type":"text","text":REPLY}),
             expected_history: vec![],
             omitted_tool: None,
+            review_target: None,
         }
     }
 
@@ -51,6 +53,15 @@ impl ModelStep {
             block: json!({"type":"tool_use","id":id,"name":name,"input":input}),
             expected_history: vec![],
             omitted_tool: None,
+            review_target: None,
+        }
+    }
+
+    fn review(target: &Path, decision: Value) -> Self {
+        Self {
+            block: json!({"type":"text","text":decision.to_string()}),
+            review_target: Some(target.to_owned()),
+            ..Self::text()
         }
     }
 
@@ -119,6 +130,21 @@ async fn serve_model_step(stream: TcpStream, index: usize, step: ModelStep) {
     let request: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(request["model"], MODEL);
     assert_eq!(request["stream"], true);
+    if let Some(target) = step.review_target {
+        assert!(
+            request["system"]
+                .to_string()
+                .contains("final authorization reviewer"),
+            "model request {index} was not a native review"
+        );
+        let pending = request["messages"].as_array().unwrap().last().unwrap();
+        let call: Value =
+            serde_json::from_str(pending["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(call["kind"], "tool-call");
+        assert_eq!(call["name"], "write");
+        let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments, write_input(target));
+    }
     if let Some(omitted) = step.omitted_tool {
         assert!(
             request["tools"]
@@ -781,6 +807,67 @@ async fn resume_task(client: &ServiceClient, task: &TaskRecord, prompt: &str) ->
     finished
 }
 
+async fn start_service(
+    fixture: &Fixture,
+    interactive_approval: bool,
+    auto_review: bool,
+) -> (ServiceClient, Child) {
+    let data = fixture.root.path().join("service");
+    let mut service = fixture
+        .isolated_command(env!("CARGO_BIN_EXE_pivor"))
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("serve")
+        .env("PIVOR_CLIENT_HOME", fixture.root.path().join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let client = timeout(TIMEOUT, async {
+        loop {
+            assert!(
+                service.try_wait().unwrap().is_none(),
+                "Pivor exited before startup"
+            );
+            if let Ok(client) = ServiceClient::discover(&data).await {
+                break client;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Pivor startup timed out");
+    let mut settings = client.settings().await.unwrap();
+    for cli in &mut settings.clis {
+        cli.enabled = cli.id == CliId::Deepseek;
+        if cli.enabled {
+            cli.executable = "dsh".into();
+            cli.interactive_approval = interactive_approval;
+            cli.auto_review = auto_review;
+            cli.permission = PermissionMode::AllowEdits;
+        }
+    }
+    client.save_settings(&settings).await.unwrap();
+    (client, service)
+}
+
+async fn stop_service(client: &ServiceClient, mut service: Child) {
+    client
+        .stop_service(&StopServiceRequest {
+            instance_id: client.service_status().await.unwrap().health.instance_id,
+            active_task_ids: vec![],
+        })
+        .await
+        .unwrap();
+    assert!(
+        timeout(TIMEOUT, service.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires an installed dsh 0.2.2-rc.5 or 0.3.0-rc.4"]
 async fn production_discovers_models_and_runs_both_channels_with_resume() {
@@ -831,40 +918,7 @@ async fn production_discovers_models_and_runs_both_channels_with_resume() {
     fixture.configure_model(&mock).await;
     fs::create_dir(cwd.join("subdir")).unwrap();
     let data = fixture.root.path().join("service");
-    let mut service = fixture
-        .isolated_command(env!("CARGO_BIN_EXE_pivor"))
-        .arg("--data-dir")
-        .arg(&data)
-        .arg("serve")
-        .env("PIVOR_CLIENT_HOME", fixture.root.path().join("home"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let client = timeout(TIMEOUT, async {
-        loop {
-            assert!(
-                service.try_wait().unwrap().is_none(),
-                "Pivor exited before startup"
-            );
-            if let Ok(client) = ServiceClient::discover(&data).await {
-                break client;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("Pivor startup timed out");
-    let mut settings = client.settings().await.unwrap();
-    for cli in &mut settings.clis {
-        cli.enabled = cli.id == CliId::Deepseek;
-        if cli.enabled {
-            cli.executable = "dsh".into();
-            cli.interactive_approval = true;
-            cli.permission = PermissionMode::AllowEdits;
-        }
-    }
-    client.save_settings(&settings).await.unwrap();
+    let (client, service) = start_service(&fixture, true, false).await;
     let catalog = client
         .cli_models(&CliModelsRequest {
             cli_id: CliId::Deepseek,
@@ -1067,20 +1121,77 @@ async fn production_discovers_models_and_runs_both_channels_with_resume() {
     );
     assert!(fixture.root.path().join("dsh/sessions").is_dir());
     mock.verify().await;
-    client
-        .stop_service(&StopServiceRequest {
-            instance_id: client.service_status().await.unwrap().health.instance_id,
-            active_task_ids: vec![],
-        })
-        .await
-        .unwrap();
-    assert!(
-        timeout(TIMEOUT, service.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
+    stop_service(&client, service).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an installed dsh 0.3.0-rc.4"]
+async fn production_auto_review_and_writable_roots_on_resume() {
+    let host_tmp = Path::new("/tmp").canonicalize().unwrap();
+    let mut temp_dir = env::temp_dir().canonicalize().unwrap();
+    if temp_dir.starts_with(&host_tmp) {
+        temp_dir = PathBuf::from("/var/tmp");
+    }
+    let fixture = Fixture::in_directory(tempfile::tempdir_in(temp_dir).unwrap()).await;
+    if fixture.version != REGISTRY_VERSION {
+        eprintln!("skipping native auto review on dsh {}", fixture.version);
+        return;
+    }
+    let outside = fixture.cwd.parent().unwrap().join("outside");
+    assert!(!outside.starts_with(host_tmp));
+    let allowed = outside.join("auto-allowed.txt");
+    let denied = outside.join("auto-denied.txt");
+    let revoked = outside.join("root-revoked.txt");
+    let mut mock = Mock::start(vec![
+        ModelStep::tool("toolu_auto_allow", "write", &write_input(&allowed)),
+        ModelStep::review(&allowed, json!({"risk":"low","decision":"allow"})),
+        ModelStep::tool("toolu_auto_deny", "write", &write_input(&denied)).after(&["Created file"]),
+        ModelStep::review(&denied, json!({"risk":"medium","decision":"deny"})),
+        ModelStep::text().after(&["Auto review rejected tool"]),
+        ModelStep::tool("toolu_root_granted", "write", &write_input(&denied))
+            .after(&["B01_AUTO_REVIEW", "B01_ROOT_GRANTED"]),
+        ModelStep::text().after(&["Created file", "auto-denied.txt"]),
+        ModelStep::tool("toolu_root_revoked", "write", &write_input(&revoked))
+            .after(&["B01_ROOT_GRANTED", "B01_ROOT_REVOKED"]),
+        ModelStep::text().after(&["file access denied under workspace-write mode"]),
+    ])
+    .await;
+    fixture.configure_model(&mock).await;
+    let (client, service) = start_service(&fixture, false, true).await;
+    let request: StartTaskRequest = serde_json::from_value(json!({
+        "cli_id": "deepseek", "cwd": fixture.cwd,
+        "prompt": "B01_AUTO_REVIEW", "worktree": false, "timeout_secs": 30
+    }))
+    .unwrap();
+    let task = client.start(&request).await.unwrap();
+    let mut finished = wait_for_task(&client, &task).await;
+    assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
+    assert_eq!(finished.output, REPLY);
+    assert!(finished.provider_session_id.is_some());
+    assert_eq!(fs::read_to_string(allowed).unwrap(), "b01 fixture\n");
+    assert!(!denied.exists());
+
+    for (prompt, grant_root) in [("B01_ROOT_GRANTED", true), ("B01_ROOT_REVOKED", false)] {
+        let mut settings = client.settings().await.unwrap();
+        let cli = settings
+            .clis
+            .iter_mut()
+            .find(|cli| cli.id == CliId::Deepseek)
+            .unwrap();
+        cli.auto_review = false;
+        cli.deepseek_sandbox.writable_roots = if grant_root {
+            vec![outside.to_str().unwrap().into()]
+        } else {
+            vec![]
+        };
+        client.save_settings(&settings).await.unwrap();
+        finished = resume_task(&client, &finished, prompt).await;
+        assert_eq!(finished.session_id, task.session_id);
+        assert_eq!(fs::read_to_string(&denied).unwrap(), "b01 fixture\n");
+        assert!(!revoked.exists());
+    }
+    mock.verify().await;
+    stop_service(&client, service).await;
 }
 
 #[tokio::test]

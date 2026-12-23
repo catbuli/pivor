@@ -409,6 +409,17 @@ pub struct CodexSandboxSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct AntigravitySandboxSummary {
+    pub allowed_domain_count: u32,
+    pub writable_root_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct DeepseekSandboxSummary {
+    pub writable_root_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct PermissionContext {
     pub configured: PermissionMode,
     pub requested: Option<PermissionMode>,
@@ -424,6 +435,14 @@ pub struct PermissionContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub codex_sandbox: Option<CodexSandboxSummary>,
+    #[serde(default)]
+    pub auto_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub antigravity_sandbox: Option<AntigravitySandboxSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deepseek_sandbox: Option<DeepseekSandboxSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -655,6 +674,29 @@ mod tests {
         assert!(task.summary_origin.is_none());
         assert!(task.resolved_model.is_none());
         assert!(task.resolved_reasoning_effort.is_none());
+    }
+
+    #[test]
+    fn legacy_permission_context_preserves_codex_sandbox_summary() {
+        let legacy = json!({
+            "configured": "allow_edits",
+            "requested": null,
+            "source": "settings",
+            "settings_revision": 1,
+            "native_mode": "workspace-write",
+            "codex_sandbox": {"network_access": true, "writable_root_count": 2}
+        });
+        let context: PermissionContext = serde_json::from_value(legacy).unwrap();
+        assert!(!context.auto_review);
+        assert!(context.antigravity_sandbox.is_none());
+        assert!(context.deepseek_sandbox.is_none());
+        assert_eq!(
+            context.codex_sandbox,
+            Some(CodexSandboxSummary {
+                network_access: true,
+                writable_root_count: 2,
+            })
+        );
     }
 
     #[test]

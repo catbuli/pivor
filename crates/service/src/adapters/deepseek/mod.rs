@@ -4,13 +4,16 @@ pub(crate) mod model;
 mod permission;
 
 use super::{
-    EvidencePolicy, ParsedOutput, PreparedCommand, ResolvedSettings, TurnEvidence,
+    CommandResume, EvidencePolicy, ParsedOutput, PreparedCommand, ResolvedSettings, TurnEvidence,
     invalid_mcp_config, mcp_conflict,
 };
-use crate::executables::ExecutableEnvironment;
+use crate::executables::{ExecutableEnvironment, StartupCheck};
 use crate::files::RuntimeFileKind;
 use model::{ModelRoute, effective_selection};
-use pivor_core::{ApiError, CliConfig, PermissionMode, StartTaskRequest, TaskRecord, TaskState};
+use pivor_core::{
+    ApiError, CliConfig, CliId, DeepseekSandboxSummary, PermissionMode, StartTaskRequest,
+    TaskRecord, TaskState,
+};
 use serde_json::json;
 use serde_yaml_ng::Value;
 use std::{
@@ -26,6 +29,8 @@ const LEGACY_SERVER_PLUGIN: &str = "@deepseek-ai/dsh-mcp-manager/server";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const SKILL_TEMPLATE: &str = include_str!("SKILL.md");
 const LOCAL_CREDENTIALS_PLUGIN: &str = "@deepseek-ai/dsh-credentials-local";
+const AUTO_REVIEW_PLUGIN: &str = "@deepseek-ai/dsh-experimental-auto-review";
+const AUTO_REVIEW_MIN_VERSION: &str = "0.3.0-rc.4";
 pub(crate) const UNCONFIRMED_STOP_CODE: &str = "deepseek_stop_unconfirmed";
 pub(crate) const UNCONFIRMED_STOP: super::UnconfirmedExecution = super::UnconfirmedExecution {
     disconnect_message: "Harness did not confirm that an approved operation stopped. It may still be running",
@@ -66,16 +71,21 @@ const MODEL_ENTRIES: [&str; 7] = [
 
 #[derive(Clone, Copy)]
 enum RuntimeProfile<'a> {
-    Headless,
-    HeadlessResume,
-    AcpDiscovery { isolation_dir: &'a Path },
+    Headless {
+        resuming: bool,
+        load_auto: bool,
+        add_dirs: bool,
+    },
+    AcpDiscovery {
+        isolation_dir: &'a Path,
+    },
     AcpExecution,
 }
 
 impl RuntimeProfile<'_> {
     fn name(self) -> &'static str {
         match self {
-            Self::Headless | Self::HeadlessResume => "headless",
+            Self::Headless { .. } => "headless",
             Self::AcpDiscovery { .. } | Self::AcpExecution => "acp",
         }
     }
@@ -88,7 +98,12 @@ async fn write_runtime_config(
     environment: &ExecutableEnvironment,
     cwd: &Path,
 ) -> Result<(tempfile::TempPath, ResolvedSettings), ApiError> {
-    write_runtime_config_with_overrides(data_dir, executable, environment, cwd, None, None, false)
+    let config = pivor_core::Settings::default()
+        .clis
+        .into_iter()
+        .find(|config| config.id == CliId::Deepseek)
+        .unwrap();
+    write_runtime_config_with_overrides(data_dir, executable, environment, cwd, &config, None, None)
         .await
 }
 
@@ -97,22 +112,34 @@ pub(crate) async fn write_runtime_config_with_overrides(
     executable: &Path,
     environment: &ExecutableEnvironment,
     cwd: &Path,
-    model_override: Option<&str>,
+    config: &CliConfig,
     effort_override: Option<&str>,
-    resuming: bool,
+    resume: Option<CommandResume<'_>>,
 ) -> Result<(tempfile::TempPath, ResolvedSettings), ApiError> {
-    let profile = if resuming {
-        RuntimeProfile::HeadlessResume
-    } else {
-        RuntimeProfile::Headless
-    };
+    let load_auto = super::auto_review_enabled(config)
+        || resume.is_some_and(|session| session.deepseek_restore_auto);
+    if load_auto {
+        let version = environment.check_startup(CliId::Deepseek, executable).await;
+        let minimum: semver::Version = AUTO_REVIEW_MIN_VERSION.parse().unwrap();
+        if !matches!(version, Ok(StartupCheck::Verified(Some(version)))
+            if version.parse::<semver::Version>().is_ok_and(|version| version >= minimum))
+        {
+            return Err(runtime_error(format!(
+                "Harness native automatic review requires a verified dsh {AUTO_REVIEW_MIN_VERSION} or later"
+            )));
+        }
+    }
     write_profile_config(
         data_dir,
         executable,
         environment,
         cwd,
-        profile,
-        model_override,
+        RuntimeProfile::Headless {
+            resuming: resume.is_some(),
+            load_auto,
+            add_dirs: !writable_roots(config).is_empty(),
+        },
+        config.model.as_deref(),
         effort_override,
     )
     .await
@@ -230,7 +257,8 @@ fn runtime_config(
     let selection = effective_selection(
         &web_route,
         web_effort.filter(|_| {
-            !matches!(profile, RuntimeProfile::HeadlessResume) || model_override.is_none()
+            !matches!(profile, RuntimeProfile::Headless { resuming: true, .. })
+                || model_override.is_none()
         }),
         model_override.as_ref(),
         effort_override,
@@ -301,10 +329,117 @@ fn runtime_config(
         RuntimeProfile::AcpExecution => {
             append_acp_execution_entries(&sequence, target, &target_values, &web_route)?;
         }
-        _ => {}
+        RuntimeProfile::Headless {
+            load_auto,
+            add_dirs,
+            ..
+        } => {
+            append_headless_permissions(&sequence, target, &target_values, load_auto, add_dirs)?;
+        }
     }
     let settings = ResolvedSettings::new(Some(&selection.route.id()), selection.reasoning_effort);
     Ok((result.to_string().into_bytes(), settings))
+}
+
+fn append_headless_permissions(
+    patch: &Sequence,
+    headless: &[u8],
+    values: &[Value],
+    load_auto: bool,
+    add_dirs: bool,
+) -> Result<(), ApiError> {
+    let has_entry = |id| values.iter().any(|entry| entry["id"] == id);
+    let checked_entry = |id, name| {
+        let (index, entry) = profile_entry(values, "headless", id)?;
+        if entry["name"] != name
+            || !matches!(entry.get("disabled"), None | Some(Value::Bool(false)))
+        {
+            return Err(runtime_error(format!(
+                "Harness headless requires an enabled, compatible {id} plugin ({name})"
+            )));
+        }
+        Ok((index, entry))
+    };
+    if load_auto || add_dirs {
+        checked_entry("headless-startup", "@deepseek-ai/dsh-headless/startup")?;
+        checked_entry("headless-runner", "@deepseek-ai/dsh-headless")?;
+    }
+    if load_auto {
+        checked_entry("approval", "@deepseek-ai/dsh-user-approval")?;
+        append_auto_review(patch, values)?;
+        if has_entry("hmr") {
+            let entry = Document::from_str("{id: hmr, disabled: true}").map_err(crate::internal)?;
+            patch.push(
+                entry
+                    .as_mapping()
+                    .ok_or_else(|| invalid_export("headless"))?,
+            );
+        }
+    }
+    if has_entry("permission") || load_auto || add_dirs {
+        let (_, permission) = checked_entry("permission", "@deepseek-ai/dsh-permission-presets")?;
+        let presets = &permission["config"]["presets"];
+        for name in ["read-only", "workspace-write"] {
+            if presets[name]["sandbox"] != name {
+                return Err(runtime_error(format!(
+                    "Harness headless requires the {name} permission preset with sandbox: {name}"
+                )));
+            }
+        }
+    }
+    if has_entry("sandbox-policy") || add_dirs {
+        let (index, _) = checked_entry("sandbox-policy", "@deepseek-ai/dsh-sandbox-policy")?;
+        let document = configuration_document(headless, "headless")?;
+        let mapping = document
+            .as_sequence()
+            .and_then(|entries| entries.get(index))
+            .and_then(|node| node.as_mapping().cloned())
+            .ok_or_else(|| invalid_export("headless"))?;
+        let sandbox = entry_config(&mapping, "headless")?;
+        let roots = if add_dirs {
+            "{roots: !!js ctx.headlessStartup.additionalWritableRoots}"
+        } else {
+            "{roots: []}"
+        };
+        let roots = Document::from_str(roots).map_err(crate::internal)?;
+        sandbox.set(
+            "additionalWritableRoots",
+            roots
+                .as_mapping()
+                .and_then(|map| map.get("roots"))
+                .ok_or_else(|| invalid_export("headless"))?,
+        );
+        patch.push(mapping);
+    }
+    Ok(())
+}
+
+fn append_auto_review(patch: &Sequence, values: &[Value]) -> Result<(), ApiError> {
+    let mut matches = values
+        .iter()
+        .filter(|entry| entry["id"] == "auto-review" || entry["name"] == AUTO_REVIEW_PLUGIN);
+    if let Some(entry) = matches.next() {
+        if matches.next().is_some()
+            || entry["id"] != "auto-review"
+            || entry["name"] != AUTO_REVIEW_PLUGIN
+            || !matches!(entry.get("disabled"), None | Some(Value::Bool(false)))
+        {
+            return Err(runtime_error(
+                "Harness headless has a disabled or incompatible native auto-review plugin",
+            ));
+        }
+    } else {
+        let insert = Document::from_str(&format!(
+            "{{insert: [{{id: auto-review, name: '{AUTO_REVIEW_PLUGIN}'}}]}}"
+        ))
+        .map_err(crate::internal)?;
+        patch.push(
+            insert
+                .as_mapping()
+                .ok_or_else(|| invalid_export("headless"))?,
+        );
+    }
+    Ok(())
 }
 
 fn append_acp_execution_entries(
@@ -623,11 +758,33 @@ fn set_model_route(config: &Mapping, route: &ModelRoute) {
     config.set("model", route.model.as_str());
 }
 
-pub(super) fn native_mode(permission: PermissionMode) -> &'static str {
-    match permission {
+pub(super) fn native_mode(config: &CliConfig) -> &'static str {
+    if config.interactive_approval {
+        return "read-only + ask";
+    }
+    match config.permission {
         PermissionMode::ReadOnly => "read-only",
+        PermissionMode::AllowEdits if super::auto_review_enabled(config) => "auto",
         PermissionMode::AllowEdits => "workspace-write",
     }
+}
+
+pub(crate) fn uses_writable_roots(config: &CliConfig) -> bool {
+    config.id == CliId::Deepseek && native_mode(config) == "workspace-write"
+}
+
+fn writable_roots(config: &CliConfig) -> &[String] {
+    if uses_writable_roots(config) {
+        &config.deepseek_sandbox.writable_roots
+    } else {
+        &[]
+    }
+}
+
+pub(crate) fn sandbox_summary(config: &CliConfig) -> Option<DeepseekSandboxSummary> {
+    (config.id == CliId::Deepseek).then(|| DeepseekSandboxSummary {
+        writable_root_count: writable_roots(config).len() as u32,
+    })
 }
 
 pub(super) async fn prepare_interactive_command(
@@ -668,8 +825,11 @@ pub fn configure_command(
         .args(["--profile", "headless", "--patch"])
         .arg(runtime_config)
         .args(["--json", "--permission-mode"])
-        .arg(native_mode(config.permission))
+        .arg(native_mode(config))
         .args(["--approval-policy", "never"]);
+    for root in writable_roots(config) {
+        command.args(["--add-dir", root]);
+    }
     if let Some(session_id) = session_id {
         command.args(["--session-id", session_id]);
     }
@@ -700,7 +860,21 @@ pub fn ingest_output(output: &mut ParsedOutput, kind: &str, value: &serde_json::
         output.append_answer(text);
     }
     if kind == "error" {
-        output.report_failure(value, "DeepSeek Harness failed");
+        if value["message"].as_str().is_some_and(|message| {
+            message.starts_with("permission: unknown preset \"auto\"")
+                || message
+                    == "permission: cannot restore preset \"auto\" without its active integration"
+        }) {
+            output.report_failure(
+                &json!({
+                    "code": "deepseek_auto_review_unavailable",
+                    "message": "Harness native Auto review did not activate. Check that the official auto-review plugin is installed and enabled for headless execution"
+                }),
+                "Harness native Auto review did not activate",
+            );
+        } else {
+            output.report_failure(value, "DeepSeek Harness failed");
+        }
     }
     if kind == "final" {
         output.completed = true;

@@ -142,10 +142,93 @@ fn configures_network_and_writable_roots_without_granting_them_to_read_only_task
             assert_eq!(args.last(), Some(&request.prompt.as_str()));
             if session.is_some() {
                 assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["-c", "approvals_reviewer=\"user\""])
+                );
+                assert!(
                     args.iter().position(|arg| *arg == roots).unwrap()
                         < args.iter().position(|arg| *arg == "resume").unwrap()
                 );
             }
         }
+    }
+}
+
+#[test]
+fn configures_auto_review_for_new_and_resumed_write_turns() {
+    let mut config = pivor_core::Settings::default().clis.remove(0);
+    config.permission = PermissionMode::AllowEdits;
+    config.auto_review = true;
+    config.model = Some("model".into());
+    config.codex_sandbox.network_access = true;
+    config.codex_sandbox.writable_roots = vec!["/extra/cache with spaces".into()];
+    let request: StartTaskRequest = serde_json::from_value(json!({
+        "cli_id":"codex", "cwd":"/workspace", "prompt":"--a-prompt", "reasoning_effort":"high"
+    }))
+    .unwrap();
+    for session in [None, Some("native-session")] {
+        let mut command = Command::new("codex");
+        configure_command(
+            &mut command,
+            &config,
+            &request,
+            session,
+            Some(Path::new("schema.json")),
+        )
+        .unwrap();
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        let mut expected = vec![
+            "exec",
+            "--json",
+            "--color",
+            "never",
+            "--skip-git-repo-check",
+            "--approve-for-me",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+            "-c",
+            r#"sandbox_workspace_write.writable_roots=["/extra/cache with spaces"]"#,
+            "--model",
+            "model",
+            "-c",
+            r#"model_reasoning_effort="high""#,
+        ];
+        if session.is_some() {
+            expected.push("resume");
+        }
+        expected.extend(["--output-schema", "schema.json", "--"]);
+        expected.extend(session);
+        expected.push("--a-prompt");
+        assert_eq!(args, expected);
+    }
+
+    config.permission = PermissionMode::ReadOnly;
+    let mut command = Command::new("codex");
+    configure_command(
+        &mut command,
+        &config,
+        &request,
+        Some("native-session"),
+        None,
+    )
+    .unwrap();
+    let args: Vec<_> = command
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(!args.contains(&"--approve-for-me"));
+    for expected in [
+        ["-s", "read-only"],
+        ["-c", r#"approval_policy="never""#],
+        ["-c", r#"approvals_reviewer="user""#],
+        ["-c", "sandbox_workspace_write.network_access=false"],
+        ["-c", "sandbox_workspace_write.writable_roots=[]"],
+    ] {
+        assert!(args.windows(2).any(|pair| pair == expected));
     }
 }

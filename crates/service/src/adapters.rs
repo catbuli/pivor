@@ -19,7 +19,7 @@ use crate::{
 use pivor_core::{
     ApiError, CliAccountAuth, CliConfig, CliId, CliLoginResult, CliModelCatalog, ExecutionStep,
     ExecutionStepKind, ExecutionStepState, McpCheckItem, McpCheckItemState, OutputValidation,
-    StartTaskRequest, TaskEvent, TaskFailureCategory, TaskRecord, TaskState,
+    PermissionMode, StartTaskRequest, TaskEvent, TaskFailureCategory, TaskRecord, TaskState,
 };
 use serde_json::{Value, json};
 use std::{
@@ -191,6 +191,13 @@ pub fn supports_approval(id: CliId) -> bool {
     )
 }
 
+fn auto_review_enabled(config: &CliConfig) -> bool {
+    config.id.supports_auto_review()
+        && config.permission == PermissionMode::AllowEdits
+        && config.auto_review
+        && !config.interactive_approval
+}
+
 pub fn supports_output_schema(config: &CliConfig) -> bool {
     match config.id {
         CliId::Codex => true,
@@ -328,9 +335,8 @@ pub(crate) fn native_mode(config: &CliConfig) -> Option<String> {
         CliId::Antigravity if config.interactive_approval => {
             antigravity::approval_mode(config.permission)
         }
-        CliId::Antigravity => antigravity::native_mode(config.permission),
-        CliId::Deepseek if config.interactive_approval => "read-only + ask",
-        CliId::Deepseek => deepseek::native_mode(config.permission),
+        CliId::Antigravity => antigravity::native_mode(config),
+        CliId::Deepseek => deepseek::native_mode(config),
         CliId::Hermes => return None,
     };
     Some(mode.to_owned())
@@ -346,10 +352,28 @@ pub(crate) fn sandbox_summary(config: &CliConfig) -> Option<pivor_core::CodexSan
     })
 }
 
+pub(crate) fn antigravity_sandbox_summary(
+    config: &CliConfig,
+) -> Option<pivor_core::AntigravitySandboxSummary> {
+    (config.id == CliId::Antigravity).then(|| {
+        let (allowed_domains, writable_roots) = antigravity::sandbox_options(config);
+        pivor_core::AntigravitySandboxSummary {
+            allowed_domain_count: allowed_domains.len() as u32,
+            writable_root_count: writable_roots.len() as u32,
+        }
+    })
+}
+
 pub(crate) struct PreparedCommand {
     pub command: Command,
     pub temporary_file: Option<tempfile::TempPath>,
     pub resolved_settings: ResolvedSettings,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CommandResume<'a> {
+    pub id: &'a str,
+    pub deepseek_restore_auto: bool,
 }
 
 #[derive(Debug, Default)]
@@ -376,17 +400,18 @@ impl ResolvedSettings {
 pub(crate) async fn prepare_command(
     config: &CliConfig,
     request: &StartTaskRequest,
-    session_id: Option<&str>,
+    resume: Option<CommandResume<'_>>,
     executable: &Path,
     cwd: &Path,
     environment: &ExecutableEnvironment,
     data_dir: &Path,
 ) -> Result<PreparedCommand, ApiError> {
+    let session_id = resume.map(|session| session.id);
     let mut command = environment.command(config.id, executable, cwd);
     if config.interactive_approval {
         match config.id {
             CliId::Codex => codex::interactive_command(&mut command, config)?,
-            CliId::Antigravity => antigravity::interactive_command(&mut command),
+            CliId::Antigravity => antigravity::interactive_command(&mut command, config),
             CliId::Zcode => {
                 return Ok(zcode::approval::prepare_command(
                     command, config, request, session_id, cwd,
@@ -464,9 +489,9 @@ pub(crate) async fn prepare_command(
                 executable,
                 environment,
                 cwd,
-                config.model.as_deref(),
+                config,
                 request.reasoning_effort.as_deref(),
-                session_id.is_some(),
+                resume,
             )
             .await?;
             deepseek::configure_command(&mut command, config, request, session_id, &patch)?;

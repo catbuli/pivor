@@ -1,6 +1,159 @@
 use super::*;
 use pivor_core::AnswerSpan;
 
+fn antigravity_config() -> CliConfig {
+    let mut config = pivor_core::Settings::default()
+        .clis
+        .into_iter()
+        .find(|config| config.id == CliId::Antigravity)
+        .unwrap();
+    config.permission = PermissionMode::AllowEdits;
+    config.auto_review = true;
+    config.antigravity_sandbox.allowed_domains =
+        vec!["example.com".into(), "api.example.org".into()];
+    config.antigravity_sandbox.writable_roots =
+        vec!["/extra/cache with spaces".into(), "/extra/logs".into()];
+    config
+}
+
+#[test]
+fn antigravity_configures_sandbox_for_new_and_resumed_print_turns() {
+    let mut config = antigravity_config();
+    config.model = Some("model".into());
+    let request: StartTaskRequest = serde_json::from_value(json!({
+        "cli_id":"antigravity", "cwd":"/workspace", "prompt":"run", "reasoning_effort":"high"
+    }))
+    .unwrap();
+    for (permission, auto_review, mode) in [
+        (PermissionMode::AllowEdits, true, "auto"),
+        (PermissionMode::AllowEdits, false, "accept-edits"),
+        (PermissionMode::ReadOnly, true, "plan"),
+    ] {
+        config.permission = permission;
+        config.auto_review = auto_review;
+        assert_eq!(native_mode(&config).as_deref(), Some(mode));
+        for session in [None, Some("conversation-id")] {
+            let mut command = Command::new("agy");
+            antigravity::configure_command(
+                &mut command,
+                &config,
+                &request,
+                session,
+                Some(Path::new("schema.json")),
+            )
+            .unwrap();
+            let args: Vec<_> = command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            let mut expected = vec![
+                "--output-format",
+                "stream-json",
+                "--sandbox",
+                "--mode",
+                mode,
+            ];
+            if permission == PermissionMode::AllowEdits {
+                expected.extend([
+                    "--add-dir",
+                    "/extra/cache with spaces",
+                    "--add-dir",
+                    "/extra/logs",
+                    "--settings",
+                    r#"{"permissions":{"allow":["read_url(example.com)","read_url(api.example.org)"]}}"#,
+                ]);
+            }
+            expected.extend([
+                "--model",
+                "model",
+                "--effort",
+                "high",
+                "--json-schema",
+                "schema.json",
+            ]);
+            if let Some(session) = session {
+                expected.extend(["--conversation", session]);
+            }
+            expected.extend(["--print", "run"]);
+            assert_eq!(args, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn antigravity_acp_enables_only_write_turn_roots() {
+    let mut config = antigravity_config();
+    config.interactive_approval = true;
+    let directory = tempfile::tempdir().unwrap();
+    let workdir = directory.path();
+    let environment = ExecutableEnvironment::from_paths([]);
+    let request: StartTaskRequest = serde_json::from_value(json!({
+        "cli_id":"antigravity", "cwd":workdir, "prompt":"run"
+    }))
+    .unwrap();
+    for (permission, mode) in [
+        (PermissionMode::AllowEdits, "default"),
+        (PermissionMode::ReadOnly, "plan"),
+    ] {
+        config.permission = permission;
+        assert_eq!(native_mode(&config).as_deref(), Some(mode));
+        for session in [None, Some("conversation-id")] {
+            let prepared = prepare_command(
+                &config,
+                &request,
+                session.map(|id| CommandResume {
+                    id,
+                    deepseek_restore_auto: false,
+                }),
+                Path::new("agy"),
+                workdir,
+                &environment,
+                workdir,
+            )
+            .await
+            .unwrap();
+            let args: Vec<_> = prepared
+                .command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            let mut expected = vec!["acp", "--stdio", "--sandbox"];
+            if permission == PermissionMode::AllowEdits {
+                expected.extend([
+                    "--add-dir",
+                    "/extra/cache with spaces",
+                    "--add-dir",
+                    "/extra/logs",
+                ]);
+            }
+            assert_eq!(args, expected);
+        }
+    }
+}
+
+#[test]
+fn antigravity_snapshot_counts_only_active_sandbox_settings() {
+    let mut config = antigravity_config();
+    for (permission, interactive, allowed_domains, writable_roots) in [
+        (PermissionMode::AllowEdits, false, 2, 2),
+        (PermissionMode::AllowEdits, true, 0, 2),
+        (PermissionMode::ReadOnly, false, 0, 0),
+        (PermissionMode::ReadOnly, true, 0, 0),
+    ] {
+        config.permission = permission;
+        config.interactive_approval = interactive;
+        let summary = antigravity_sandbox_summary(&config).unwrap();
+        assert_eq!(summary.allowed_domain_count, allowed_domains);
+        assert_eq!(summary.writable_root_count, writable_roots);
+    }
+    config.id = CliId::Codex;
+    config.permission = PermissionMode::AllowEdits;
+    assert!(antigravity_sandbox_summary(&config).is_none());
+    assert_eq!(native_mode(&config).as_deref(), Some("workspace-write"));
+}
+
 fn task(cli: CliId, events: &[Value], schema: bool) -> TaskRecord {
     let mut task: TaskRecord = serde_json::from_value(json!({
         "id":"task", "cli_id":cli, "cwd":"/workspace", "prompt":"run",

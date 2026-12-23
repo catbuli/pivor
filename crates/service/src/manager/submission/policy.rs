@@ -1,4 +1,5 @@
 use super::Origin;
+use crate::manager::configuration::{restrict_to_read_only, validate_cli_permissions};
 use pivor_core::*;
 use std::path::Path;
 
@@ -128,7 +129,17 @@ pub(super) fn resolve_permissions(
     {
         return Err(ApiError::new("unsupported_permission", restriction));
     }
-    config.permission = permission;
+    if permission == PermissionMode::ReadOnly {
+        restrict_to_read_only(config);
+    } else {
+        config.permission = permission;
+        if config.interactive_approval {
+            config.antigravity_sandbox.allowed_domains.clear();
+        }
+        if !crate::adapters::deepseek::uses_writable_roots(config) {
+            config.deepseek_sandbox.writable_roots.clear();
+        }
+    }
     Ok(PermissionContext {
         configured,
         requested,
@@ -138,6 +149,9 @@ pub(super) fn resolve_permissions(
         previous_permission,
         native_mode: crate::adapters::native_mode(config),
         codex_sandbox: crate::adapters::sandbox_summary(config),
+        auto_review: config.auto_review,
+        antigravity_sandbox: crate::adapters::antigravity_sandbox_summary(config),
+        deepseek_sandbox: crate::adapters::deepseek::sandbox_summary(config),
     })
 }
 
@@ -198,12 +212,7 @@ pub(super) fn validate_capabilities(
     request: &StartTaskRequest,
     origin: &Origin,
 ) -> Result<(), ApiError> {
-    if config.interactive_approval && !crate::adapters::supports_approval(config.id) {
-        return Err(ApiError::new(
-            "unsupported_capability",
-            "This CLI does not support interactive approval",
-        ));
-    }
+    validate_cli_permissions(config)?;
     if config.id == CliId::Deepseek
         && let Some(previous) = origin.previous_turn()
         && previous.interactive_approval != config.interactive_approval
@@ -367,11 +376,20 @@ mod tests {
             (&Origin::New, None, AllowEdits, PermissionSource::Agent),
         ] {
             let mut config = cli(CliId::Codex, AllowEdits);
+            config.auto_review = true;
+            config.codex_sandbox = CodexSandboxConfig {
+                network_access: true,
+                writable_roots: vec!["/private-workspace".into()],
+            };
             let context = resolve_permissions(&mut config, requested, &input, origin, 17).unwrap();
             assert_eq!(context.source, source);
             assert_eq!(context.configured, AllowEdits);
             assert_eq!(context.settings_revision, 17);
             assert_eq!(config.permission, expected);
+            assert_eq!(context.auto_review, expected == AllowEdits);
+            if expected == ReadOnly {
+                assert_eq!(config.codex_sandbox, CodexSandboxConfig::default());
+            }
         }
     }
 

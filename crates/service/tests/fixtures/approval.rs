@@ -3,10 +3,27 @@ use serde_json::Value;
 
 pub fn run(args: &[String]) {
     let codex = args[0] == "app-server";
-    if !codex {
-        assert_eq!(args, ["acp", "--stdio", "--sandbox"]);
-    }
     let cwd = std::env::current_dir().unwrap();
+    if !codex {
+        let (prefix, extra_args) = args.split_at(3);
+        assert_eq!(prefix, ["acp", "--stdio", "--sandbox"]);
+        for pair in extra_args.chunks(2) {
+            let [flag, directory] = pair else {
+                panic!("expected an --add-dir directory pair");
+            };
+            assert_eq!(flag, "--add-dir");
+            let directory = Path::new(directory);
+            assert!(
+                directory.is_absolute() && directory.is_dir(),
+                "invalid --add-dir directory: {directory:?}"
+            );
+        }
+        std::fs::write(
+            cwd.join("fixture-args.json"),
+            serde_json::to_vec(args).unwrap(),
+        )
+        .unwrap();
+    }
     let mut scenario = String::new();
     let mut answered = 0;
     for line in io::stdin().lock().lines() {
