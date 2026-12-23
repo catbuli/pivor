@@ -24,6 +24,7 @@ fn emit(value: serde_json::Value) {
 
 mod approval;
 mod deepseek;
+mod zcode;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -81,6 +82,10 @@ fn main() {
         println!(
             "Fetching available models...\nfixture-fast\tFixture Fast\nfixture-deep\tFixture Deep"
         );
+        return;
+    }
+    if arguments.starts_with(&["app-server".into(), "--stdio".into(), "--surface".into()]) {
+        zcode::run(&arguments);
         return;
     }
     if arguments.starts_with(&["app-server".into(), "--stdio".into()])

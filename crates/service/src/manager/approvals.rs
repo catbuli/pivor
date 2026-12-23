@@ -73,7 +73,7 @@ pub(super) struct Channel<'a> {
     input: Option<ChildStdin>,
     adapter: Interaction,
     pending: Vec<Pending>,
-    awaiting_result: Vec<String>,
+    awaiting_result: Vec<(String, ApprovalDecision)>,
     seen: Vec<Value>,
     startup: Option<Instant>,
 }
@@ -112,7 +112,17 @@ impl<'a> Channel<'a> {
             .iter()
             .map(|p| p.deadline)
             .chain(self.startup)
+            .chain(self.adapter.permission_notice_deadline())
             .min()
+    }
+
+    pub async fn deny_unmatched_permissions(&mut self) -> Result<bool, ApiError> {
+        let frames = self.adapter.deny_unmatched_permissions();
+        if frames.is_empty() {
+            return Ok(false);
+        }
+        self.send(&Value::Array(frames)).await?;
+        Ok(true)
     }
 
     #[cfg(test)]
@@ -141,13 +151,13 @@ impl<'a> Channel<'a> {
     }
 
     pub async fn cancel(&mut self) -> bool {
-        if let Some(frame) = self
+        let frame = self
             .adapter
-            .cancel(self.pending.iter().map(|p| &p.request.id))
-        {
-            let _ = timeout(Duration::from_millis(250), self.send(&frame)).await;
+            .cancel(self.pending.iter().map(|p| &p.request.id));
+        if let Some(frame) = &frame {
+            let _ = timeout(Duration::from_millis(250), self.send(frame)).await;
         }
-        if self.adapter.is_deepseek() {
+        if self.adapter.is_deepseek() || self.adapter.is_zcode() && frame.is_some() {
             self.pending.clear();
             return true;
         }
@@ -218,11 +228,12 @@ impl<'a> Channel<'a> {
                     .set_deepseek_tool_pending(task_id, true)
                     .await?;
             }
-            self.awaiting_result.push(pending.request.item.clone());
+            self.awaiting_result
+                .push((pending.request.item.clone(), decision));
         }
         self.send(&frame).await?;
         if !self.adapter.is_deepseek() {
-            self.awaiting_result.push(pending.request.item);
+            self.awaiting_result.push((pending.request.item, decision));
         }
         approval.detail = None;
         approval.decision = Some(decision);
@@ -267,18 +278,31 @@ impl<'a> Channel<'a> {
                 }
                 self.startup = None;
             }
+            Action::Draining => {
+                self.startup = Some(Instant::now() + Duration::from_secs(5));
+            }
             Action::Closing(frame) => {
                 if !self.pending.is_empty() {
                     if output.failure.is_none() && !output.cancelled {
                         output.report_failure(
                             &Value::Null,
-                            "Harness ended the prompt with unresolved approvals",
+                            if self.adapter.is_zcode() {
+                                "ZCode ended the prompt with unresolved approvals"
+                            } else {
+                                "Harness ended the prompt with unresolved approvals"
+                            },
                         );
                     }
                     let cancelled = Value::Array(
                         self.pending
                             .iter()
-                            .map(|p| acp_cancelled(&p.request.id))
+                            .map(|p| {
+                                if self.adapter.is_zcode() {
+                                    p.request.deny.clone()
+                                } else {
+                                    acp_cancelled(&p.request.id)
+                                }
+                            })
                             .collect(),
                     );
                     self.send(&cancelled).await?;
@@ -302,9 +326,17 @@ impl<'a> Channel<'a> {
                 }
                 return Ok(false);
             }
+            Action::PermissionDenied(id, item) => {
+                if let Some(i) = self.pending.iter().position(|p| p.request.id == id) {
+                    self.withdraw(i).await?
+                }
+                self.awaiting_result.retain(|(pending, decision)| {
+                    pending != &item || *decision != ApprovalDecision::Deny
+                });
+            }
             Action::Finished(item) => {
                 let had_approved_tool = self.has_unresolved_approved_tool();
-                self.awaiting_result.retain(|id| *id != item);
+                self.awaiting_result.retain(|(id, _)| *id != item);
                 if had_approved_tool && !self.has_unresolved_approved_tool() {
                     let task_id = self.active.record.lock().await.id.clone();
                     self.manager
@@ -314,7 +346,9 @@ impl<'a> Channel<'a> {
                         .await?;
                 }
                 while let Some(i) = self.pending.iter().position(|p| p.request.item == item) {
-                    if self.adapter.is_deepseek() {
+                    if self.adapter.is_zcode() {
+                        self.send(&self.pending[i].request.deny.clone()).await?;
+                    } else if self.adapter.is_deepseek() {
                         self.send(&acp_cancelled(&self.pending[i].request.id))
                             .await?;
                     }

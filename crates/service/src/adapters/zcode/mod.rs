@@ -1,4 +1,6 @@
+pub(super) mod approval;
 pub(super) mod bundled;
+mod permission;
 use super::{
     EvidencePolicy, ParsedOutput, ResolvedSettings, TurnEvidence, invalid_mcp_config,
     merge_json_mcp_config,
@@ -482,7 +484,10 @@ pub fn plugin_files(home: &Path) -> Vec<super::PluginFile> {
 pub(super) fn handoff_evidence(task: &TaskRecord, policy: &EvidencePolicy) -> TurnEvidence {
     let confirmed = task.state == TaskState::Succeeded;
     let steps = super::evidence_steps(task, |event| {
-        matches!(event.kind.as_str(), "tool.updated" | "assistant" | "user")
+        matches!(
+            event.kind.as_str(),
+            "tool.updated" | "assistant" | "user" | "interactive"
+        )
     });
     let mut diagnostics: Vec<_> = super::task_diagnostic(task).into_iter().collect();
     if (task.state.is_terminal() && !confirmed) || policy.include_recovered_diagnostics {

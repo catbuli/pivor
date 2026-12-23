@@ -1,6 +1,6 @@
 use super::{
     ParsedOutput, ResolvedSettings, antigravity::Antigravity, codex::Codex,
-    deepseek::approval::Deepseek,
+    deepseek::approval::Deepseek, zcode::approval::Zcode,
 };
 use pivor_core::*;
 use serde_json::{Value, json};
@@ -19,9 +19,11 @@ pub(crate) enum Action {
     Ignore,
     Send(Value),
     Started(Option<Value>),
+    Draining,
     Closing(Value),
     Request(NativeApproval),
     Resolved(Value),
+    PermissionDenied(Value, String),
     Finished(String),
     Update,
 }
@@ -30,6 +32,7 @@ pub(crate) enum Interaction {
     Codex(Codex),
     Antigravity(Antigravity),
     Deepseek(Deepseek),
+    Zcode(Box<Zcode>),
 }
 
 pub(super) fn acp_request(id: u64, method: &str, params: Value) -> Value {
@@ -136,6 +139,10 @@ impl Interaction {
                 let (state, init) = Deepseek::start(config, request, cwd, session, desired)?;
                 Ok((Self::Deepseek(state), init))
             }
+            CliId::Zcode => {
+                let (state, init) = Zcode::start(config, request, cwd, session, desired)?;
+                Ok((Self::Zcode(Box::new(state)), init))
+            }
             _ => Err(protocol("Unsupported interactive CLI")),
         }
     }
@@ -146,7 +153,10 @@ impl Interaction {
         if !frame.is_object() {
             return Err(protocol("Invalid CLI message"));
         }
-        if !self.is_deepseek() && frame.get("error").is_some_and(|e| !e.is_null()) {
+        if !self.is_deepseek()
+            && !self.is_zcode()
+            && frame.get("error").is_some_and(|e| !e.is_null())
+        {
             output.report_failure(&frame["error"], "The interactive CLI rejected the request");
             output.completed = true;
             return Ok(Action::Update);
@@ -159,6 +169,7 @@ impl Interaction {
             Self::Codex(state) => state.receive(&frame, output),
             Self::Antigravity(state) => state.receive(&frame, output),
             Self::Deepseek(state) => state.receive(&frame, output),
+            Self::Zcode(state) => state.receive(&frame, output),
         }
     }
 
@@ -167,6 +178,7 @@ impl Interaction {
             Self::Codex(state) => state.cancel(),
             Self::Antigravity(state) => state.cancel(pending),
             Self::Deepseek(state) => state.cancel(pending),
+            Self::Zcode(state) => state.cancel(pending),
         }
     }
 
@@ -174,20 +186,44 @@ impl Interaction {
         matches!(self, Self::Deepseek(_))
     }
 
+    pub fn is_zcode(&self) -> bool {
+        matches!(self, Self::Zcode(_))
+    }
+
+    pub fn permission_notice_deadline(&self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Zcode(state) => state.notice_deadline(),
+            _ => None,
+        }
+    }
+
+    pub fn deny_unmatched_permissions(&mut self) -> Vec<Value> {
+        match self {
+            Self::Zcode(state) => state.deny_unmatched(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn cancel_close(&mut self) -> Option<Value> {
         match self {
             Self::Deepseek(state) => state.cancel_close(),
+            Self::Zcode(state) => state.cancel_close(),
             _ => None,
         }
     }
 
     pub fn awaiting_prompt_response(&self) -> bool {
-        matches!(self, Self::Deepseek(state) if state.awaiting_prompt_response())
+        match self {
+            Self::Deepseek(state) => state.awaiting_prompt_response(),
+            Self::Zcode(state) => state.awaiting_stop(),
+            _ => false,
+        }
     }
 
     pub fn still_local(&self, item: &str) -> bool {
         match self {
             Self::Deepseek(state) => state.still_local(item),
+            Self::Zcode(state) => state.still_local(item),
             _ => true,
         }
     }

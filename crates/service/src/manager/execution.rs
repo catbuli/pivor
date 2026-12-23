@@ -283,7 +283,7 @@ impl TaskManager {
             ) => result?,
         };
         let (interaction, resolved_settings) = if config.interactive_approval {
-            let (desired, resolved) = if config.id == CliId::Deepseek {
+            let (desired, resolved) = if matches!(config.id, CliId::Deepseek | CliId::Zcode) {
                 (resolved_settings, ResolvedSettings::default())
             } else {
                 (ResolvedSettings::default(), resolved_settings)
@@ -334,6 +334,7 @@ impl TaskManager {
             )
         })?;
         let deepseek_acp = config.id == CliId::Deepseek && config.interactive_approval;
+        let zcode_approval = config.id == CliId::Zcode && config.interactive_approval;
         let mut timeout_cleanup = None;
         let mut channel = None;
         let result = async {
@@ -423,6 +424,9 @@ impl TaskManager {
                         break;
                     }
                     _ = tokio::time::sleep_until(expires.unwrap_or_else(Instant::now)), if expires.is_some() => {
+                        if let Some(channel) = channel.as_mut() && channel.deny_unmatched_permissions().await? {
+                            continue;
+                        }
                         #[cfg(test)]
                         if let Some(observed) = decisions_at_expiry.take() {
                             let _ = observed.send(responses.len());
@@ -474,7 +478,7 @@ impl TaskManager {
                         last_output = Instant::now();
                         warning_since = last_output;
                         pending_warning = warning_secs;
-                        if let Some(channel) = channel.as_mut() {
+                        if let Some(channel) = channel.as_mut().filter(|_| !stderr || !zcode_approval) {
                             if stderr || !channel.receive(&line, &mut parsed).await? {
                                 continue;
                             }
@@ -491,7 +495,7 @@ impl TaskManager {
                             stderr_summary.push_str(&text);
                             stderr_summary.push('\n');
                         }
-                        let kind = if channel.is_some() {"interactive".into()} else if stderr { "stderr".into() } else { parsed.ingest(config.id, &line) };
+                        let kind = if stderr { "stderr".into() } else if channel.is_some() {"interactive".into()} else { parsed.ingest(config.id, &line) };
                         if !rollout_started && (parsed.resolved_model.is_none() || parsed.resolved_reasoning_effort.is_none())
                             && let (Some(lookup), Some(thread)) = (
                                 &rollout_lookup,

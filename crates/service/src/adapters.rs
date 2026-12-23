@@ -185,7 +185,10 @@ pub fn supports_reasoning_override(id: CliId) -> bool {
 }
 
 pub fn supports_approval(id: CliId) -> bool {
-    matches!(id, CliId::Codex | CliId::Antigravity | CliId::Deepseek)
+    matches!(
+        id,
+        CliId::Codex | CliId::Antigravity | CliId::Deepseek | CliId::Zcode
+    )
 }
 
 pub fn supports_output_schema(config: &CliConfig) -> bool {
@@ -318,6 +321,9 @@ pub(crate) fn native_mode(config: &CliConfig) -> Option<String> {
     let mode = match config.id {
         CliId::Codex => codex::native_mode(config.permission),
         CliId::Claude => claude::native_mode(config.permission),
+        CliId::Zcode if config.interactive_approval => {
+            zcode::approval::native_mode(config.permission)
+        }
         CliId::Zcode => zcode::native_mode(config.permission),
         CliId::Antigravity if config.interactive_approval => {
             antigravity::approval_mode(config.permission)
@@ -381,6 +387,11 @@ pub(crate) async fn prepare_command(
         match config.id {
             CliId::Codex => codex::interactive_command(&mut command, config)?,
             CliId::Antigravity => antigravity::interactive_command(&mut command),
+            CliId::Zcode => {
+                return Ok(zcode::approval::prepare_command(
+                    command, config, request, session_id, cwd,
+                ));
+            }
             CliId::Deepseek => {
                 return deepseek::prepare_interactive_command(
                     command,

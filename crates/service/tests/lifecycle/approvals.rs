@@ -379,7 +379,7 @@ async fn approval_is_opt_in_and_unsupported_clis_cannot_enable_it() {
         assert!(!status.config.interactive_approval);
         let supported = matches!(
             status.config.id,
-            CliId::Codex | CliId::Antigravity | CliId::Deepseek
+            CliId::Codex | CliId::Antigravity | CliId::Deepseek | CliId::Zcode
         );
         assert_eq!(status.capabilities.interactive_approval, supported);
         if !supported {
@@ -396,6 +396,294 @@ async fn approval_is_opt_in_and_unsupported_clis_cannot_enable_it() {
             );
         }
     }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn zcode_reviews_native_operations_once_and_resumes_the_same_session() {
+    let h = setup(CliId::Zcode).await;
+    for (scenario, decision, expected, kind) in [
+        (
+            "zcode-review",
+            ApprovalDecision::ApproveOnce,
+            "allow",
+            ApprovalKind::FileChange,
+        ),
+        (
+            "zcode-review",
+            ApprovalDecision::Deny,
+            "deny",
+            ApprovalKind::FileChange,
+        ),
+        #[cfg(unix)]
+        (
+            "zcode-command",
+            ApprovalDecision::ApproveOnce,
+            "allow",
+            ApprovalKind::Command,
+        ),
+    ] {
+        let file = h.workspace.join("probe.txt");
+        let _ = std::fs::remove_file(&file);
+        let started = h
+            .client
+            .start(&StartTaskRequest {
+                cli_id: Some(CliId::Zcode),
+                ..h.request(scenario)
+            })
+            .await
+            .unwrap();
+        assert!(started.interactive_approval && started.wait_command.is_none());
+        let task = h
+            .client
+            .wait(&WaitTaskRequest {
+                task_id: started.id,
+                timeout_secs: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(task.state, TaskState::WaitingInput, "{:?}", task.error);
+        let approval = task.pending_approval().unwrap();
+        assert_eq!(
+            std::mem::discriminant(&approval.kind),
+            std::mem::discriminant(&kind)
+        );
+        let detail = approval.detail.as_deref().unwrap();
+        assert!(detail.contains("probe.txt") && detail.contains("requires approval"));
+        assert_eq!(
+            task.permission_context
+                .as_ref()
+                .unwrap()
+                .native_mode
+                .as_deref(),
+            Some("build")
+        );
+        let response = ApprovalResponse {
+            request_id: approval.request_id.clone(),
+            decision,
+        };
+        h.client.answer_approval(&task.id, &response).await.unwrap();
+        let finished = h.finished(&task.id).await;
+        assert_eq!(finished.state, TaskState::Succeeded, "{:?}", finished.error);
+        assert_eq!(finished.output, expected);
+        assert_eq!(finished.approvals.len(), 1);
+        assert_eq!(finished.approvals[0].decision, Some(decision));
+        assert!(finished.approvals[0].detail.is_none());
+        assert_eq!(
+            file.exists(),
+            scenario == "zcode-review" && expected == "allow"
+        );
+        assert_eq!(finished.resolved_model.as_deref(), Some("fixture-zcode"));
+        assert_eq!(finished.resolved_reasoning_effort.as_deref(), Some("high"));
+        assert!(
+            !serde_json::to_string(&finished)
+                .unwrap()
+                .contains("fixture-private-command")
+        );
+        let resumed = h
+            .client
+            .resume(&ResumeTaskRequest {
+                permission: Some(PermissionMode::ReadOnly),
+                ..h.continuation(&task.id, "zcode-resume")
+            })
+            .await
+            .unwrap();
+        let resumed = h.finished(&resumed.id).await;
+        assert_eq!(resumed.state, TaskState::Succeeded, "{:?}", resumed.error);
+        assert_eq!(resumed.provider_session_id, finished.provider_session_id);
+        assert_eq!(resumed.output, "same session");
+        assert_eq!(
+            resumed.permission_context.unwrap().native_mode.as_deref(),
+            Some("plan")
+        );
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn zcode_overrides_the_native_model_with_explicit_or_default_reasoning() {
+    let h = setup(CliId::Zcode).await;
+    for (model, effort, expected_model, expected_effort) in [
+        (Some("GLM-5.4"), None, "GLM-5.4", "max"),
+        (Some("GLM-5.4"), Some("high"), "GLM-5.4", "high"),
+        (None, Some("high"), "fixture-zcode", "high"),
+    ] {
+        let started = h
+            .client
+            .start(&StartTaskRequest {
+                cli_id: Some(CliId::Zcode),
+                model: model.map(str::to_owned),
+                reasoning_effort: effort.map(str::to_owned),
+                ..h.request("zcode-model")
+            })
+            .await
+            .unwrap();
+        let task = h.finished(&started.id).await;
+        assert_eq!(task.state, TaskState::Succeeded, "{:?}", task.error);
+        assert_eq!(task.output, "selected model");
+        assert_eq!(task.resolved_model.as_deref(), Some(expected_model));
+        assert_eq!(
+            task.resolved_reasoning_effort.as_deref(),
+            Some(expected_effort)
+        );
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn zcode_rejects_unbound_and_out_of_scope_operations_without_asking() {
+    let h = setup(CliId::Zcode).await;
+    let link_target = h.dir.path().join("link-target.txt");
+    std::fs::write(&link_target, "outside workspace").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(h.dir.path(), h.workspace.join("link")).unwrap();
+        std::fs::hard_link(&link_target, h.workspace.join("hardlink.txt")).unwrap();
+    }
+    for scenario in [
+        "zcode-plan",
+        "zcode-outside",
+        "zcode-wrong-session",
+        "zcode-wrong-turn",
+        "zcode-wrong-tool",
+        "zcode-wrong-input",
+        "zcode-wrong-reason",
+        "zcode-always-only",
+        "zcode-allow-updates",
+        "zcode-duplicate-option",
+        "zcode-no-notice",
+        "zcode-no-notice-no-retry",
+        "zcode-shell-outside",
+        "zcode-shell-compound",
+        "zcode-shell-unsandboxed",
+        #[cfg(unix)]
+        "zcode-symlink",
+        #[cfg(unix)]
+        "zcode-hardlink",
+    ] {
+        let started = h
+            .client
+            .start(&StartTaskRequest {
+                cli_id: Some(CliId::Zcode),
+                permission: (scenario == "zcode-plan").then_some(PermissionMode::ReadOnly),
+                ..h.request(scenario)
+            })
+            .await
+            .unwrap();
+        let task = h.finished(&started.id).await;
+        assert_eq!(
+            task.state,
+            TaskState::Succeeded,
+            "{scenario}: {:?}",
+            task.error
+        );
+        assert_eq!(task.output, "deny", "{scenario}");
+        assert!(task.approvals.is_empty(), "{scenario}");
+    }
+    assert!(!h.workspace.join("probe.txt").exists() && !h.dir.path().join("outside.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(link_target).unwrap(),
+        "outside workspace"
+    );
+    h.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn zcode_revalidates_the_reviewed_path_when_the_user_answers() {
+    let h = setup(CliId::Zcode).await;
+    let task = pending_request(
+        &h,
+        &StartTaskRequest {
+            cli_id: Some(CliId::Zcode),
+            ..h.request("zcode-review")
+        },
+    )
+    .await;
+    let outside = h.dir.path().join("outside.txt");
+    std::fs::write(&outside, "unchanged").unwrap();
+    std::os::unix::fs::symlink(&outside, h.workspace.join("probe.txt")).unwrap();
+    let error = h
+        .client
+        .answer_approval(
+            &task.id,
+            &ApprovalResponse {
+                request_id: task.pending_approval().unwrap().request_id.clone(),
+                decision: ApprovalDecision::ApproveOnce,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "approval_closed");
+    let task = h.finished(&task.id).await;
+    assert_eq!(task.state, TaskState::Succeeded, "{:?}", task.error);
+    assert_eq!(task.output, "deny");
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn zcode_stops_and_denies_pending_operations_when_cancelled() {
+    let h = setup(CliId::Zcode).await;
+    let task = pending_request(
+        &h,
+        &StartTaskRequest {
+            cli_id: Some(CliId::Zcode),
+            ..h.request("zcode-review")
+        },
+    )
+    .await;
+    h.client.cancel(&task.id).await.unwrap();
+    let task = h.finished(&task.id).await;
+    assert_eq!(task.state, TaskState::Cancelled, "{:?}", task.error);
+    assert!(task.pending_approval().is_none());
+    assert!(!h.workspace.join("probe.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(h.workspace.join("fixture-zcode-stopped")).unwrap(),
+        "stop"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.workspace.join("fixture-zcode-cancel-reply")).unwrap(),
+        "deny"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn zcode_requires_tool_results_and_keeps_native_failures() {
+    let h = setup(CliId::Zcode).await;
+    let task = pending_request(
+        &h,
+        &StartTaskRequest {
+            cli_id: Some(CliId::Zcode),
+            ..h.request("zcode-no-result")
+        },
+    )
+    .await;
+    h.client
+        .answer_approval(
+            &task.id,
+            &ApprovalResponse {
+                request_id: task.pending_approval().unwrap().request_id.clone(),
+                decision: ApprovalDecision::ApproveOnce,
+            },
+        )
+        .await
+        .unwrap();
+    let task = h.finished(&task.id).await;
+    assert_eq!(task.state, TaskState::Failed);
+    assert!(task.error.unwrap().contains("operation result"));
+    let started = h
+        .client
+        .start(&StartTaskRequest {
+            cli_id: Some(CliId::Zcode),
+            ..h.request("zcode-failure")
+        })
+        .await
+        .unwrap();
+    let failed = h.finished(&started.id).await;
+    assert_eq!(failed.state, TaskState::Failed);
+    assert!(failed.error.unwrap().contains("fixture model failure"));
     h.close().await;
 }
 
