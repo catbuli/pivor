@@ -509,8 +509,32 @@ fn execution_steps(id: CliId, kind: &str, value: &Value) -> Vec<ExecutionStep> {
     }
 }
 
-pub(crate) fn retains_event(id: CliId, kind: &str, steps: &[ExecutionStep]) -> bool {
-    id != CliId::Zcode || zcode::retains_event(kind, steps)
+pub(crate) enum EventRetention {
+    All,
+    Zcode(zcode::StderrFilter),
+}
+
+impl EventRetention {
+    pub(crate) fn for_cli(id: CliId) -> Self {
+        match id {
+            CliId::Zcode => Self::Zcode(zcode::StderrFilter::default()),
+            _ => Self::All,
+        }
+    }
+
+    pub(crate) fn retains(
+        &mut self,
+        stderr: bool,
+        kind: &str,
+        steps: &[ExecutionStep],
+        line: &str,
+    ) -> bool {
+        match self {
+            Self::All => true,
+            Self::Zcode(filter) if stderr => filter.retains(line),
+            Self::Zcode(_) => zcode::retains_event(kind, steps),
+        }
+    }
 }
 
 fn execution_step(

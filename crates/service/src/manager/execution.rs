@@ -381,6 +381,7 @@ impl TaskManager {
                 None
             };
             let mut stderr_summary = String::new();
+            let mut event_retention = adapters::EventRetention::for_cli(config.id);
             let mut sequence = 0u32;
             let mut output_bytes = 0usize;
             let mut last_save = Instant::now();
@@ -510,7 +511,7 @@ impl TaskManager {
                         }
                         let occurred_at = crate::now();
                         let steps = if stderr { Vec::new() } else { std::mem::take(&mut parsed.steps) };
-                        let event_sequence = if !is_summary && adapters::retains_event(config.id, &kind, &steps) {
+                        let event_sequence = if !is_summary && event_retention.retains(stderr, &kind, &steps, &line) {
                             sequence = sequence.saturating_add(1);
                             let mut text = line;
                             cap(&mut text, MAX_EVENT_TEXT_BYTES);

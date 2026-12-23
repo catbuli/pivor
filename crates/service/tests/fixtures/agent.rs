@@ -232,6 +232,10 @@ fn main() {
     } else {
         &session_id
     };
+    if prompt == "zcode-stderr-only" {
+        eprintln!("ZCode initialization failed");
+        std::process::exit(7);
+    }
     if prompt != "no-session" {
         emit(if codex {
             json!({"type":"thread.started","thread_id":reported_session})
@@ -268,6 +272,18 @@ fn main() {
         emit(
             json!({"type":"tool.updated","payload":{"kind":"scheduled","toolCallId":"read-1","toolName":"Read"}}),
         );
+        eprintln!("ProviderBusinessError: Request frequency limit reached");
+        emit(
+            json!({"type":"session.updated","payload":{"type":"model_request_failed",
+            "message":"Retryable request error","statusCode":429,"providerErrorCode":"1302",
+            "providerErrorMessage":"Request frequency limit reached","retryable":true}}),
+        );
+        for line in 0..250 {
+            eprintln!("    ZCode provider diagnostic line {line}");
+        }
+        emit(json!({"type":"session.updated","payload":{"type":"model_retry_scheduled"}}));
+        eprintln!("}}");
+        eprintln!("Warning: ZCode standalone diagnostic");
         for _ in 0..250 {
             emit(
                 json!({"type":"model.streaming","payload":{"kind":"reasoning_delta","delta":"fragment"}}),

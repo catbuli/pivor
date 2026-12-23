@@ -548,12 +548,35 @@ fn tool_step(payload: &Value) -> Option<ExecutionStep> {
     ))
 }
 
-pub fn retains_event(kind: &str, steps: &[ExecutionStep]) -> bool {
+pub(super) fn retains_event(kind: &str, steps: &[ExecutionStep]) -> bool {
     !steps.is_empty()
         || !matches!(
             kind,
             "model.streaming" | "message.upserted" | "session.updated" | "session.titleUpdated"
         )
+}
+
+#[derive(Default)]
+pub(crate) struct StderrFilter {
+    provider_error: bool,
+}
+
+impl StderrFilter {
+    pub(super) fn retains(&mut self, line: &str) -> bool {
+        let line = line.trim_end();
+        if line.starts_with("ProviderBusinessError:") {
+            self.provider_error = true;
+            return false;
+        }
+        if self.provider_error {
+            if line.is_empty() || line.starts_with(char::is_whitespace) {
+                return false;
+            }
+            self.provider_error = false;
+            return line != "}";
+        }
+        true
+    }
 }
 
 pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
@@ -570,25 +593,26 @@ pub fn execution_steps(kind: &str, value: &Value) -> Vec<ExecutionStep> {
             )];
         }
         "session.updated" => {
-            let (title, state) = match payload["type"].as_str() {
-                Some("model_request_failed") => {
-                    ("Model request failed", ExecutionStepState::Failed)
-                }
-                Some("model_retry_scheduled") => {
-                    ("Retrying model request", ExecutionStepState::Information)
-                }
-                Some("model_stream_stalled") => {
-                    ("Model stream stalled", ExecutionStepState::Information)
-                }
+            let message = payload["message"].as_str();
+            let (title, state, detail) = match payload["type"].as_str() {
+                Some("model_request_failed") => (
+                    "Model request failed",
+                    ExecutionStepState::Failed,
+                    super::first_nonblank([&payload["providerErrorMessage"], &payload["message"]]),
+                ),
+                Some("model_retry_scheduled") => (
+                    "Retrying model request",
+                    ExecutionStepState::Information,
+                    message,
+                ),
+                Some("model_stream_stalled") => (
+                    "Model stream stalled",
+                    ExecutionStepState::Information,
+                    message,
+                ),
                 _ => return Vec::new(),
             };
-            return vec![super::execution_step(
-                None,
-                title,
-                state,
-                None,
-                payload["message"].as_str(),
-            )];
+            return vec![super::execution_step(None, title, state, None, detail)];
         }
         "text" => {
             return vec![super::execution_step(

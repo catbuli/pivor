@@ -99,22 +99,22 @@ export function taskTimeline(events: TaskEvent[], cliId?: CliId) {
       (hasTurnEnd && event.kind === 'result')
     )
       continue
+    const stderr = event.kind === 'stderr'
+    const eventKey =
+      cliId === 'zcode' && stderr ? 'stderr' : `event:${event.sequence}`
     const steps: ExecutionStep[] = event.steps?.length
       ? event.steps
       : [
           {
             id: null,
-            title:
-              event.kind === 'stderr'
-                ? translate('progress.stderr')
-                : translate('progress.event', { kind: event.kind }),
+            title: stderr
+              ? translate('progress.stderr')
+              : translate('progress.event', { kind: event.kind }),
             state: 'information' as const,
           },
         ]
     for (const [index, step] of steps.entries()) {
-      const key = step.id
-        ? `step:${step.id}`
-        : `event:${event.sequence}:${index}`
+      const key = step.id ? `step:${step.id}` : `${eventKey}:${index}`
       const previous = timeline.get(key)
       if (previous) {
         if (

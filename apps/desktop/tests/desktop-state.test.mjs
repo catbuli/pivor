@@ -1305,6 +1305,37 @@ test('ZCode timeline hides historical streaming fragments and keeps tools and fa
   assert.equal(taskTimeline([events.at(-1)], 'zcode').timeline.length, 1)
 })
 
+test('ZCode timeline groups retained historical stderr around structured steps', () => {
+  const first = {
+    sequence: 2,
+    kind: 'stderr',
+    text: '  requestId: undefined,',
+    occurred_at: '2026-12-23T00:00:02Z',
+  }
+  const failure = {
+    sequence: 3,
+    kind: 'session.updated',
+    text: '',
+    occurred_at: '2026-12-23T00:00:03Z',
+    steps: [{ title: 'Model request failed', state: 'failed' }],
+  }
+  const last = {
+    ...first,
+    sequence: 4,
+    text: '  error: {',
+    occurred_at: '2026-12-23T00:00:04Z',
+  }
+  const events = [first, failure, last]
+  const { timeline, omittedCount } = taskTimeline(events, 'zcode')
+  assert.equal(omittedCount, 1)
+  assert.equal(timeline.length, 2)
+  assert.deepEqual(timeline[0].events, [first, last])
+  assert.equal(timeline[0].firstTime, first.occurred_at)
+  assert.equal(timeline[0].lastTime, last.occurred_at)
+  assert.deepEqual(timeline[1].events, [failure])
+  assert.equal(taskTimeline(events, 'codex').timeline.length, 3)
+})
+
 test('CLI sign-in distinguishes service failures from authorization', (context) => {
   const previous = getLocale()
   context.after(() => setLocale(previous))

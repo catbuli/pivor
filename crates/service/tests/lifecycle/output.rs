@@ -254,16 +254,27 @@ async fn zcode_retains_tools_and_observed_settings_while_streaming_answer_text()
         finished.resolved_reasoning_effort,
         streaming.resolved_reasoning_effort
     );
-    assert_eq!(finished.events.len(), 5);
+    assert_eq!(finished.events.len(), 8);
     for (index, event) in finished.events.iter().enumerate() {
         assert_eq!(event.sequence, index as u32 + 1);
         assert_ne!(event.kind, "model.streaming");
     }
-    assert_eq!(finished.events[1].steps[0].title, "Call tool: Read");
+    let (diagnostics, progress): (Vec<_>, Vec<_>) = finished
+        .events
+        .iter()
+        .partition(|event| event.kind == "stderr");
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].text, "Warning: ZCode standalone diagnostic");
+    assert_eq!(progress[1].steps[0].title, "Call tool: Read");
+    let failure = &progress[2].steps[0];
+    assert_eq!(failure.title, "Model request failed");
+    assert_eq!(failure.state, ExecutionStepState::Failed);
     assert_eq!(
-        finished.events[2].steps[0].state,
-        ExecutionStepState::Completed
+        failure.detail.as_deref(),
+        Some("Request frequency limit reached")
     );
+    assert_eq!(progress[3].steps[0].title, "Retrying model request");
+    assert_eq!(progress[4].steps[0].state, ExecutionStepState::Completed);
     let log = std::fs::read_to_string(
         harness
             .dir
@@ -273,8 +284,31 @@ async fn zcode_retains_tools_and_observed_settings_while_streaming_answer_text()
     )
     .unwrap();
     assert_eq!(log.matches("reasoning_delta").count(), 250);
+    assert_eq!(log.matches("ZCode provider diagnostic line").count(), 250);
+    assert!(!finished.output_truncated);
     harness.close().await;
     listener.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn zcode_stderr_only_startup_failure_reports_the_process_diagnostic() {
+    let harness = Harness::new().await;
+    let mut request = harness.request("zcode-stderr-only");
+    request.cli_id = Some(CliId::Zcode);
+    let started = harness.client.start(&request).await.unwrap();
+    let failed = harness.finished(&started.id).await;
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.exit_code, Some(7));
+    assert_eq!(failed.events.len(), 1);
+    assert_eq!(failed.events[0].kind, "stderr");
+    assert_eq!(failed.events[0].text, "ZCode initialization failed");
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("ZCode initialization failed"))
+    );
+    harness.close().await;
 }
 
 #[tokio::test]
