@@ -1,6 +1,5 @@
 import { useI18n } from '@/i18n'
 import { useState } from 'react'
-import { Collapsible } from 'radix-ui'
 import {
   SlidersHorizontal,
   Terminal,
@@ -16,21 +15,21 @@ import {
   executableCheckDetail,
 } from '@/lib/cli-labels'
 import type { McpConnections } from '@/lib/use-mcp-connections'
+import { hasApprovalModes } from '@/lib/cli-permissions'
 import { modelCatalogKey } from '@/lib/model-selection'
 import { McpConnection } from '@/pages/cli/mcp-connection'
 import { ExecutionLocation } from '@/pages/cli/locations'
 import { ModelSettings, ZcodeModelSettings } from '@/pages/cli/model-settings'
 import { ExecutablePicker } from '@/pages/cli/executable-picker'
 import { ZcodeAccount } from '@/pages/cli/zcode-account'
+import { ApprovalModeSetting } from './approval-mode'
+import { SandboxSettings } from './sandbox-settings'
 import type { useCliLogin } from './use-cli-login'
 import { Section } from '@/components/shared/section'
-import { HelpTooltip } from '@/components/shared/help-tooltip'
 import { SurfaceCard } from '@/ui/components/surface-card'
 import { SettingRow } from '@/components/shared/setting-row'
 import { SegmentedControl } from '@/ui/components/segmented-control'
-import { Field, FieldLabel } from '@/ui/components/field'
 import { Switch } from '@/ui/components/switch'
-import { Textarea } from '@/ui/components/textarea'
 import { cn } from '@/lib/utils'
 
 export function CliPage({
@@ -155,123 +154,49 @@ export function CliPage({
               />
             )}
           </SettingRow>
-          <SettingRow
-            title={t('cli.approval')}
-            htmlFor="interactive-approval"
-            className="items-start"
-            description={
-              supportsApproval ? (
-                <>
-                  <p>{t('cli.approvalDescription')}</p>
-                  {channel && (
-                    <p>
-                      {t(
-                        channel === 'acp'
-                          ? 'cli.deepseekChannelAcp'
-                          : 'cli.deepseekChannelHeadless',
-                      )}
-                    </p>
-                  )}
-                </>
-              ) : (
-                t('cli.noApproval')
-              )
-            }
-            hint={
-              supportsApproval &&
-              [
-                t('cli.approvalHint'),
-                cli.id === 'deepseek' && t('cli.deepseekApprovalModes'),
-                cli.id === 'deepseek' && t('cli.deepseekApprovalResume'),
-                cli.id === 'antigravity' && t('cli.acpApproval'),
-                cli.id === 'codex' && t('cli.codexApprovalHint'),
-              ]
-                .filter(Boolean)
-                .join(' ')
-            }
-          >
-            {(descriptionId) => (
-              <Switch
-                id="interactive-approval"
-                className="mt-0.5"
-                checked={cli.interactive_approval}
-                disabled={disabled || !supportsApproval}
-                aria-describedby={descriptionId}
-                onCheckedChange={(interactive_approval) =>
-                  onCliChange(cli.id, { interactive_approval })
-                }
+          {hasApprovalModes(cli.id) ? (
+            <>
+              <ApprovalModeSetting
+                cli={cli}
+                capabilities={status?.capabilities}
+                disabled={disabled}
+                onChange={(patch) => onCliChange(cli.id, patch)}
               />
-            )}
-          </SettingRow>
-          {cli.id === 'codex' && (
-            <Collapsible.Root asChild open={cli.permission === 'allow_edits'}>
-              <Collapsible.Content
-                className="animate-collapse"
-                inert={cli.permission === 'read_only'}
-              >
-                <SettingRow
-                  title={t('cli.codexNetworkAccess')}
-                  htmlFor="codex-network-access"
-                  className="items-start"
-                  description={t('cli.codexNetworkDescription')}
-                  hint={t('cli.codexNetworkHint')}
-                >
-                  {(descriptionId) => (
-                    <Switch
-                      id="codex-network-access"
-                      className="mt-0.5"
-                      checked={cli.codex_sandbox?.network_access ?? false}
-                      disabled={disabled}
-                      aria-describedby={descriptionId}
-                      onCheckedChange={(network_access) =>
-                        onCliChange(cli.id, {
-                          codex_sandbox: {
-                            ...cli.codex_sandbox,
-                            network_access,
-                          },
-                        })
-                      }
-                    />
-                  )}
-                </SettingRow>
-                <div className="inset-divider px-3.5 py-3">
-                  <Field className="gap-2">
-                    <div className="inline-flex items-center gap-1.5">
-                      <FieldLabel htmlFor="codex-writable-roots">
-                        {t('cli.codexWritableRoots')}
-                      </FieldLabel>
-                      <HelpTooltip content={t('cli.codexWritableRootsHint')} />
-                    </div>
-                    <p
-                      id="codex-writable-roots-description"
-                      className="text-xs text-muted-foreground"
-                    >
-                      {t('cli.codexWritableRootsDescription')}
-                    </p>
-                    <Textarea
-                      id="codex-writable-roots"
-                      rows={3}
-                      spellCheck={false}
-                      disabled={disabled}
-                      aria-describedby="codex-writable-roots-description"
-                      value={(cli.codex_sandbox?.writable_roots ?? []).join(
-                        '\n',
-                      )}
-                      onChange={(event) =>
-                        onCliChange(cli.id, {
-                          codex_sandbox: {
-                            ...cli.codex_sandbox,
-                            writable_roots: event.target.value.split('\n'),
-                          },
-                        })
-                      }
-                      placeholder={t('cli.codexWritableRootsPlaceholder')}
-                      className="resize-y font-mono text-xs leading-relaxed"
-                    />
-                  </Field>
-                </div>
-              </Collapsible.Content>
-            </Collapsible.Root>
+              <SandboxSettings
+                cli={cli}
+                disabled={disabled}
+                onChange={(patch) => onCliChange(cli.id, patch)}
+              />
+            </>
+          ) : (
+            <SettingRow
+              title={t('cli.approval')}
+              htmlFor="interactive-approval"
+              className="items-start"
+              description={
+                supportsApproval
+                  ? t(
+                      cli.id === 'zcode'
+                        ? 'cli.zcodeApprovalDescription'
+                        : 'cli.approvalDescription',
+                    )
+                  : t('cli.noApproval')
+              }
+              hint={supportsApproval && t('cli.approvalHint')}
+            >
+              {(descriptionId) => (
+                <Switch
+                  id="interactive-approval"
+                  className="mt-0.5"
+                  checked={cli.interactive_approval ?? false}
+                  disabled={disabled || !supportsApproval}
+                  aria-describedby={descriptionId}
+                  onCheckedChange={(interactive_approval) =>
+                    onCliChange(cli.id, { interactive_approval })
+                  }
+                />
+              )}
+            </SettingRow>
           )}
         </SurfaceCard>
         {cli.id === 'hermes' && (

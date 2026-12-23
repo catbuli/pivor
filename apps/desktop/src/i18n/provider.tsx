@@ -17,7 +17,7 @@ import {
 const LocaleContext = createContext<Locale | null>(null)
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const locale = useSyncExternalStore(subscribeLocale, getLocale)
+  const locale = useSyncExternalStore(subscribeLocale, getLocale, getLocale)
   useLayoutEffect(() => {
     document.documentElement.lang = locale
     void api.setDesktopLocale(locale).catch(console.error)

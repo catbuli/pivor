@@ -44,6 +44,32 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
   })
   const backendToken = 'fixture-backend-token'
   const endpoint = 'http://127.0.0.1:34567'
+  const antigravity = {
+    id: 'antigravity',
+    interactive_approval: false,
+    auto_review: true,
+    antigravity_sandbox: {
+      allowed_domains: ['example.com'],
+      writable_roots: ['/fixture/writable'],
+    },
+  }
+  const deepseek = {
+    id: 'deepseek',
+    interactive_approval: false,
+    auto_review: true,
+    deepseek_sandbox: { writable_roots: ['/fixture/shared'] },
+  }
+  const zcode = { id: 'zcode', interactive_approval: true, auto_review: false }
+  const settings = { clis: [antigravity, deepseek, zcode] }
+  const cliStatuses = settings.clis.map((config) => ({
+    config,
+    capabilities: { interactive_approval: true, auto_review: config.id !== 'zcode' },
+  }))
+  const task = {
+    id: 'deepseek-1',
+    cli_id: 'deepseek',
+    permission_context: { deepseek_sandbox: { writable_root_count: 1 } },
+  }
   process.env.PIVOR_DATA_DIR = dataDir
   const upstream = t.mock.method(globalThis, 'fetch', async (_url, options) => {
     if (options.headers.Accept === 'text/event-stream') {
@@ -53,6 +79,10 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
     }
     if (_url.endsWith('/health'))
       return Response.json({ mcp_command: '/fixture/standalone/pivor' })
+    if (_url.endsWith('/clis')) return Response.json(cliStatuses)
+    if (_url.endsWith('/settings') && options.method === 'GET')
+      return Response.json(settings)
+    if (_url.endsWith(`/tasks/${task.id}`)) return Response.json(task)
     return Response.json({ ok: true })
   })
   const root = resolve(import.meta.dirname, '..')
@@ -171,6 +201,8 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
       assert.equal(response.status, 200)
       const snapshot = JSON.parse(response.body)
       assert.equal(snapshot.cli_path, '/fixture/standalone/pivor')
+      assert.deepEqual(snapshot.settings, settings)
+      assert.deepEqual(snapshot.clis, cliStatuses)
       assert.equal(Object.hasOwn(snapshot, 'tasks'), false)
       assert.deepEqual(
         upstream.mock.calls
@@ -189,6 +221,32 @@ test('Vite preview authenticates API and SSE before contacting the service', asy
     { method: 'GET', path: '/api/v1/tasks/stream', stream: true },
     { method: 'GET', path: '/api/v1/logs/stream', stream: true },
   ]
+  await t.test(
+    'the preview preserves approval and sandbox settings on save',
+    async () => {
+      const before = upstream.mock.callCount()
+      upstream.mock.mockImplementationOnce((_, options) =>
+        Response.json(JSON.parse(options.body)),
+      )
+      const response = await send('/__pivor/settings', {
+        method: 'PUT',
+        headers: { 'x-pivor-preview-token': token },
+        body: JSON.stringify(settings),
+      })
+      assert.equal(response.status, 200)
+      assert.equal(upstream.mock.callCount(), before + 1)
+      assert.deepEqual(JSON.parse(response.body), settings)
+    },
+  )
+
+  await t.test('the preview preserves recorded DeepSeek directory counts', async () => {
+    const response = await send(`/__pivor/tasks/${task.id}`, {
+      headers: { 'x-pivor-preview-token': token },
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(JSON.parse(response.body), task)
+  })
+
   await t.test('the preview forwards settings conflicts', async () => {
     const conflict = {
       code: 'settings_changed',

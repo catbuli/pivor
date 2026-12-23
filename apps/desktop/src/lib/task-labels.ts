@@ -134,6 +134,72 @@ export function approvalSandbox(
   }
 }
 
+export function taskPolicyRows(
+  task: Pick<
+    TaskRecord,
+    'cli_id' | 'permission' | 'permission_context' | 'interactive_approval'
+  >,
+) {
+  const context = task.permission_context
+  const rows: { label: string; value: string }[] = []
+  if (
+    task.cli_id === 'zcode' &&
+    task.permission === 'allow_edits' &&
+    task.interactive_approval
+  ) {
+    rows.push({
+      label: translate('round.approvalPolicy'),
+      value: translate('round.zcodeApprovalPolicy'),
+    })
+  }
+  if (context?.auto_review) {
+    rows.push({
+      label: translate('cli.autoReview'),
+      value: translate('round.autoReviewRequested'),
+    })
+    if (task.cli_id === 'deepseek') {
+      rows.push({
+        label: translate('round.autoReviewGrant'),
+        value: translate('round.deepseekAutoReviewAccess'),
+      })
+    }
+  }
+
+  if (context?.antigravity_sandbox) {
+    rows.push(
+      {
+        label: translate('round.allowedDomainCount'),
+        value: String(context.antigravity_sandbox.allowed_domain_count),
+      },
+      {
+        label: translate('round.writableRoots'),
+        value: String(context.antigravity_sandbox.writable_root_count),
+      },
+    )
+  } else if (context?.codex_sandbox) {
+    rows.push(
+      {
+        label: translate('round.networkAccess'),
+        value: translate(
+          context.codex_sandbox.network_access
+            ? 'round.networkOn'
+            : 'round.networkOff',
+        ),
+      },
+      {
+        label: translate('round.writableRoots'),
+        value: String(context.codex_sandbox.writable_root_count),
+      },
+    )
+  } else if (context?.deepseek_sandbox) {
+    rows.push({
+      label: translate('round.writableRoots'),
+      value: String(context.deepseek_sandbox.writable_root_count),
+    })
+  }
+  return rows
+}
+
 export function approvalStatus(
   task: Pick<TaskRecord, 'state'>,
   approval: TaskApproval,

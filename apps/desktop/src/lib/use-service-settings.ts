@@ -2,6 +2,10 @@ import { translate } from '@/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, errorMessage, type Snapshot } from '@/api'
 import type { AgentConfig, CliConfig, CliId, Settings } from '@/bindings'
+import {
+  antigravityDomainsError,
+  normalizeCliPermissions,
+} from '@/lib/cli-permissions'
 import { useMcpConnections } from '@/lib/use-mcp-connections'
 import { observeTaskRefresh } from '@/lib/task-updates'
 import { isPageVisible } from '@/lib/page-visibility'
@@ -36,6 +40,10 @@ export function useServiceSettings() {
     form?.task_inactivity_warning_secs != null &&
     form.task_inactivity_timeout_secs != null &&
     form.task_inactivity_warning_secs >= form.task_inactivity_timeout_secs
+  const invalidAntigravityDomains = antigravityDomainsError(
+    form?.clis.find(({ id }) => id === 'antigravity')?.antigravity_sandbox
+      ?.allowed_domains,
+  )
   const dirtyRef = useRef(false)
   dirtyRef.current = dirty
 
@@ -100,7 +108,14 @@ export function useServiceSettings() {
     )
   }
   const save = async () => {
-    if (!form || !dirty || conflict || invalidInactivity || savingRef.current)
+    if (
+      !form ||
+      !dirty ||
+      conflict ||
+      invalidInactivity ||
+      invalidAntigravityDomains ||
+      savingRef.current
+    )
       return false
     savingRef.current = true
     snapshots.invalidate()
@@ -110,15 +125,7 @@ export function useServiceSettings() {
     try {
       const settings = await api.save({
         ...form,
-        clis: form.clis.map((cli) => ({
-          ...cli,
-          codex_sandbox: {
-            network_access: cli.codex_sandbox?.network_access ?? false,
-            writable_roots: (cli.codex_sandbox?.writable_roots ?? [])
-              .map((path) => path.trim())
-              .filter(Boolean),
-          },
-        })),
+        clis: form.clis.map(normalizeCliPermissions),
         agents: form.agents.map((agent) => ({
           ...agent,
           name: agent.name.trim(),
@@ -178,6 +185,7 @@ export function useServiceSettings() {
     saveError: failedSave?.form === form ? failedSave.message : '',
     invalidWorkspace: failedSave?.form === form && failedSave.invalidWorkspace,
     invalidInactivity,
+    invalidAntigravityDomains,
     refresh,
     connections,
     changeCli,

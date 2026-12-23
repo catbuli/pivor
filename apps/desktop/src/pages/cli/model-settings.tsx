@@ -136,8 +136,11 @@ export function ZcodeModelSettings({
   disabled,
   defaultLabel,
   idPrefix = '',
+  interactiveApproval = cli.interactive_approval,
   onChange,
-}: Pick<Props, 'cli' | 'disabled' | 'defaultLabel' | 'idPrefix' | 'onChange'>) {
+}: Pick<Props, 'cli' | 'disabled' | 'defaultLabel' | 'idPrefix' | 'onChange'> & {
+  interactiveApproval?: boolean
+}) {
   const { t } = useI18n()
 
   return zcodeSelections.map(
@@ -146,7 +149,11 @@ export function ZcodeModelSettings({
         key={field}
         title={t(title)}
         htmlFor={`${idPrefix}${id}`}
-        description={t(description)}
+        description={t(
+          field === 'model' && interactiveApproval
+            ? 'zcode.approvalModelDescription'
+            : description,
+        )}
         hint={t(hint)}
         responsive
       >

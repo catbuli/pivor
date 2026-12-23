@@ -144,7 +144,10 @@ export function ContextSummaryEditor({
             {supported && modelProps && (
               <SurfaceCard padding="none">
                 {cli.id === 'zcode' ? (
-                  <ZcodeModelSettings {...modelProps} />
+                  <ZcodeModelSettings
+                    {...modelProps}
+                    interactiveApproval={false}
+                  />
                 ) : (
                   <ModelSettings
                     key={modelCatalogKey(

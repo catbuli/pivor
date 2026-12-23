@@ -41,6 +41,7 @@ import {
   detectedCliIds,
 } from '@/lib/cli-labels'
 import { isTaskActive } from '@/lib/task-labels'
+import { maxAntigravityDomains } from '@/lib/cli-permissions'
 import type { DashboardAlert, TaskTarget } from '@/lib/dashboard-alerts'
 import { useServiceSettings } from '@/lib/use-service-settings'
 import { useDesktopShortcuts } from '@/lib/use-desktop-shortcuts'
@@ -119,6 +120,7 @@ export function App() {
     saveError,
     invalidWorkspace,
     invalidInactivity,
+    invalidAntigravityDomains,
     refresh,
     connections,
     changeCli,
@@ -357,7 +359,12 @@ export function App() {
     connections.scanning ||
     !!connections.installing ||
     !!connections.checking
-  const saveDisabled = disabled || scanDisabled || conflict || invalidInactivity
+  const settingsValidation = invalidInactivity
+    ? t('storage.inactivityOrder')
+    : invalidAntigravityDomains &&
+      t(invalidAntigravityDomains, { max: maxAntigravityDomains })
+  const saveDisabled =
+    disabled || scanDisabled || conflict || !!settingsValidation
   const rescan = () => {
     if (scanDisabled) return
     void connections.scan(page === 'activity' || page === 'settings')
@@ -655,12 +662,12 @@ export function App() {
               >
                 {t('settings.newer')}
               </span>
-            ) : invalidInactivity ? (
+            ) : settingsValidation ? (
               <span
                 className="min-w-0 flex-1 basis-52 text-danger"
                 role="alert"
               >
-                {t('storage.inactivityOrder')}
+                {settingsValidation}
               </span>
             ) : saveError ? (
               <span
@@ -714,9 +721,7 @@ export function App() {
         description={
           conflict
             ? t('settings.newer')
-            : invalidInactivity
-              ? t('storage.inactivityOrder')
-              : connectionError || t('settings.leavePrompt')
+            : settingsValidation || connectionError || t('settings.leavePrompt')
         }
         confirmLabel={t('settings.saveAndLeave')}
         confirmPreset="default"

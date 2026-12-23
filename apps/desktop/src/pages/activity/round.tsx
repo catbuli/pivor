@@ -43,6 +43,7 @@ import {
   isTaskActive,
   permissionSource,
   taskPermission,
+  taskPolicyRows,
   taskTime,
 } from '@/lib/task-labels'
 import { cn } from '@/lib/utils'
@@ -251,7 +252,6 @@ function PromptCard({ prompt }: { prompt: string }) {
 function TaskMetadata({ task }: { task: TaskRecord }) {
   const { t } = useI18n()
   const context = task.permission_context
-  const sandbox = context?.codex_sandbox
   return (
     <>
       <Section headingLevel="h3" title={t('round.identity')}>
@@ -316,22 +316,7 @@ function TaskMetadata({ task }: { task: TaskRecord }) {
                   ...(approvalSandbox(task)?.rows ?? []),
                 ]
               : []),
-            ...(sandbox
-              ? [
-                  {
-                    label: t('round.networkAccess'),
-                    value: t(
-                      sandbox.network_access
-                        ? 'round.networkOn'
-                        : 'round.networkOff',
-                    ),
-                  },
-                  {
-                    label: t('round.writableRoots'),
-                    value: String(sandbox.writable_root_count),
-                  },
-                ]
-              : []),
+            ...taskPolicyRows(task),
             {
               label: t('round.created'),
               value: (

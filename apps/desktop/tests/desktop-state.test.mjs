@@ -30,10 +30,19 @@ const {
   permissionSource,
   summaryStatusLabel,
   taskProgressLabel,
+  taskPolicyRows,
   worktreeDetail,
 } = await load('../src/lib/task-labels.ts')
 const { eventRefreshDelay } = await load('../src/lib/task-updates.ts')
 const { setLocale, getLocale, translate } = await load('../src/i18n/locale.ts')
+const { I18nProvider } = await load('../src/i18n/provider.tsx')
+const { ToastProvider } = await load('../src/lib/use-toast.tsx')
+const { TooltipProvider } = await load('../src/ui/components/tooltip.tsx')
+const { antigravityDomainsError, hasApprovalModes, normalizeCliPermissions } =
+  await load('../src/lib/cli-permissions.ts')
+const { ApprovalModeSetting } = await load('../src/pages/cli/approval-mode.tsx')
+const { CliPage } = await load('../src/pages/cli/page.tsx')
+const { SandboxSettings } = await load('../src/pages/cli/sandbox-settings.tsx')
 const { mcpItemLabel, mcpDetail } = await load('../src/lib/mcp-labels.ts')
 const { checkExecutable, scanExecutables } = await load(
   '../src/lib/executable-scan.ts',
@@ -2811,10 +2820,7 @@ test('DeepSeek model settings explain managed credentials and on-demand effort l
     assert.ok(translate(key))
 })
 
-test('DeepSeek approval descriptions follow the reported capability and the saved switch', (context) => {
-  const previous = getLocale()
-  context.after(() => setLocale(previous))
-  setLocale('zh-CN')
+test('DeepSeek profile follows the reported ACP capability and the saved mode', () => {
   const cli = {
     id: 'deepseek',
     executable: 'dsh',
@@ -2834,40 +2840,444 @@ test('DeepSeek approval descriptions follow the reported capability and the save
   }
   assert.equal(approvalChannel({ ...enabled, id: 'codex' }, capable), null)
   assert.equal(approvalChannel(cli, capable), 'headless')
+  assert.equal(
+    approvalChannel({ ...cli, auto_review: true }, capable),
+    'headless',
+  )
   assert.equal(approvalChannel(enabled, capable), 'acp')
-  const describe = (config) => {
-    const channel = approvalChannel(config, capable)
-    return translate(
-      channel === 'acp' ? 'cli.deepseekChannelAcp' : 'cli.deepseekChannelHeadless',
+})
+
+test('CLI permission saves normalize legacy settings and keep inactive sandbox drafts', () => {
+  const old = { id: 'codex', interactive_approval: true }
+  assert.deepEqual(normalizeCliPermissions(old), {
+    ...old,
+    auto_review: false,
+    codex_sandbox: { network_access: false, writable_roots: [] },
+    antigravity_sandbox: { allowed_domains: [], writable_roots: [] },
+    deepseek_sandbox: { writable_roots: [] },
+  })
+  assert.deepEqual(
+    normalizeCliPermissions({
+      id: 'antigravity',
+      permission: 'read_only',
+      interactive_approval: true,
+      auto_review: true,
+      antigravity_sandbox: {
+        allowed_domains: [
+          ' Example.COM. ',
+          '',
+          'example.com',
+          'API.example.org',
+        ],
+        writable_roots: ['  /tmp/sandbox  ', ' '],
+      },
+    }),
+    {
+      id: 'antigravity',
+      permission: 'read_only',
+      interactive_approval: true,
+      auto_review: false,
+      codex_sandbox: { network_access: false, writable_roots: [] },
+      antigravity_sandbox: {
+        allowed_domains: ['example.com', 'api.example.org'],
+        writable_roots: ['/tmp/sandbox'],
+      },
+      deepseek_sandbox: { writable_roots: [] },
+    },
+  )
+  for (const id of [
+    'codex',
+    'antigravity',
+    'deepseek',
+    'zcode',
+    'hermes',
+    'claude',
+  ]) {
+    const eligible = ['codex', 'antigravity', 'deepseek'].includes(id)
+    assert.equal(hasApprovalModes(id), eligible)
+    assert.equal(
+      normalizeCliPermissions({
+        id,
+        permission: 'read_only',
+        auto_review: true,
+      }).auto_review,
+      eligible,
     )
   }
-  assert.match(describe(cli), /headless/)
-  assert.doesNotMatch(describe(cli), /ACP/)
-  assert.match(describe(enabled), /ACP/)
-  assert.doesNotMatch(describe(enabled), /headless/)
-  const modes = translate('cli.deepseekApprovalModes')
-  assert.match(modes, /headless.*只读.*写入/)
-  assert.match(modes, /ACP.*只读.*拒绝所有提权.*工作区写入.*逐次/)
-  assert.doesNotMatch(modes, /和命令/)
-  assert.match(
-    translate('cli.deepseekApprovalResume'),
-    /headless.*ACP.*续接.*同一模式/,
+  const deepseek = {
+    id: 'deepseek',
+    permission: 'read_only',
+    auto_review: true,
+    deepseek_sandbox: { writable_roots: [' ', ' /tmp/extra ', '/tmp/other'] },
+  }
+  for (const interactive_approval of [false, true]) {
+    const saved = normalizeCliPermissions({ ...deepseek, interactive_approval })
+    assert.equal(saved.interactive_approval, interactive_approval)
+    assert.equal(saved.auto_review, !interactive_approval)
+    assert.deepEqual(saved.deepseek_sandbox, {
+      writable_roots: ['/tmp/extra', '/tmp/other'],
+    })
+  }
+  const zcode = normalizeCliPermissions({
+    id: 'zcode',
+    interactive_approval: true,
+    auto_review: true,
+  })
+  assert.equal(zcode.interactive_approval, true)
+  assert.equal(zcode.auto_review, false)
+})
+
+test('Antigravity domain validation limits normalized hostnames', () => {
+  const domains = Array.from({ length: 32 }, (_, i) => `host-${i}.example.com`)
+  assert.equal(antigravityDomainsError(), undefined)
+  assert.equal(
+    antigravityDomainsError([...domains, ' HOST-0.EXAMPLE.COM. ']),
+    undefined,
   )
-  assert.match(translate('cli.harnessProfilesAcp'), /Web profile.*acp profile/)
+  assert.equal(antigravityDomainsError(['0xface.example.com']), undefined)
+  assert.equal(
+    antigravityDomainsError([...domains, 'extra.example.com']),
+    'cli.antigravityDomainsLimit',
+  )
+  for (const domain of [
+    'https://example.com',
+    'example.com/path',
+    'example.com:443',
+    '*.example.com',
+    '127.0.0.1',
+    'example.001',
+    '0x7f000001',
+    'example.0XCAFE.',
+    'example.0x',
+    '[::1]',
+    'foo..example.com',
+    '-foo.example.com',
+    '.',
+    'example.com,another.com',
+    `${'x'.repeat(64)}.example.com`,
+  ]) {
+    assert.equal(
+      antigravityDomainsError([domain]),
+      'cli.antigravityDomainsInvalid',
+      domain,
+    )
+  }
+})
+
+function renderCliSetting(Component, props) {
+  return renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(
+        ToastProvider,
+        null,
+        createElement(TooltipProvider, null, createElement(Component, props)),
+      ),
+    ),
+  )
+}
+
+const approvalChoice = (markup, label) =>
+  markup.match(new RegExp(`<button[^>]+>${label}</button>`))?.[0] ?? ''
+
+test('approval choices and Antigravity fields reflect read-only, ACP and capability availability', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
   setLocale('en')
-  assert.match(describe(cli), /headless/)
-  assert.doesNotMatch(describe(cli), /ACP/)
-  assert.match(describe(enabled), /ACP/)
-  assert.doesNotMatch(describe(enabled), /headless/)
-  const english = translate('cli.deepseekApprovalModes')
-  assert.match(english, /headless.*permission/)
-  assert.match(english, /ACP.*read-only.*deny all.*one-time approval.*workspace-write/)
-  assert.doesNotMatch(english, /or command/)
+  const render = renderCliSetting
+  const choice = approvalChoice
+  const cli = { id: 'antigravity', permission: 'allow_edits' }
+  const capabilities = { auto_review: true, interactive_approval: true }
+  const props = { cli, capabilities, disabled: false, onChange() {} }
+  const markup = render(ApprovalModeSetting, props)
+  assert.match(choice(markup, 'Default'), /data-state="on"/)
+  assert.match(choice(markup, 'Native auto-review'), /data-state="off"/)
+  assert.match(markup, /standard channel supports output schemas/)
+  assert.doesNotMatch(markup, /may approve actions outside the sandbox/)
+  const auto = render(ApprovalModeSetting, {
+    ...props,
+    cli: { ...cli, auto_review: true },
+  })
+  assert.match(auto, /may approve actions outside the sandbox/)
+  assert.match(auto, /depends on your platform account/)
+  const unavailable = render(ApprovalModeSetting, {
+    ...props,
+    capabilities: { ...capabilities, auto_review: false },
+    cli: { ...cli, auto_review: true },
+  })
+  assert.match(unavailable, /Native auto-review is unavailable/)
+  assert.match(choice(unavailable, 'Native auto-review'), /disabled=""/)
+  assert.match(choice(unavailable, 'Native auto-review'), /data-state="on"/)
+  assert.doesNotMatch(choice(unavailable, 'Manual approval'), /disabled=""/)
+  const readOnly = render(ApprovalModeSetting, {
+    ...props,
+    cli: { ...cli, permission: 'read_only', auto_review: true },
+  })
+  assert.match(readOnly, /Native auto-review is inactive in read-only runs/)
+  assert.match(readOnly, /Your selection is kept/)
+  assert.doesNotMatch(readOnly, /may approve actions outside the sandbox/)
+  assert.doesNotMatch(choice(readOnly, 'Default'), /disabled=""/)
+  assert.doesNotMatch(choice(readOnly, 'Manual approval'), /disabled=""/)
+  assert.match(choice(readOnly, 'Native auto-review'), /disabled=""/)
+  assert.match(choice(readOnly, 'Native auto-review'), /data-state="on"/)
+  const readOnlyManual = render(ApprovalModeSetting, {
+    ...props,
+    cli: { ...cli, permission: 'read_only', interactive_approval: true },
+  })
+  assert.match(choice(readOnlyManual, 'Manual approval'), /data-state="on"/)
+  assert.doesNotMatch(choice(readOnlyManual, 'Default'), /disabled=""/)
+  assert.match(readOnlyManual, /Uses ACP and denies all approval requests/)
+  assert.match(readOnlyManual, /Select Default to use an output schema/)
+
+  const sandboxCli = {
+    ...cli,
+    antigravity_sandbox: {
+      allowed_domains: ['api.example.com'],
+      writable_roots: ['/tmp/extra'],
+    },
+  }
+  const sandbox = render(SandboxSettings, { ...props, cli: sandboxCli })
+  assert.match(sandbox, /Allow sandboxed commands to access these domains/)
+  assert.match(sandbox, /includes its subdomains/)
+  assert.match(sandbox, /allowed-domains[^>]*>api.example.com<\/textarea>/)
+  const acp = render(SandboxSettings, {
+    ...props,
+    cli: { ...sandboxCli, interactive_approval: true },
+  })
+  assert.match(acp, /Manual approval uses ACP/)
   assert.match(
-    translate('cli.deepseekApprovalResume'),
-    /Headless.*ACP.*resum.*same mode/,
+    acp,
+    /allowed-domains[^>]*disabled=""[^>]*>api.example.com<\/textarea>/,
   )
-  assert.match(translate('cli.harnessProfilesAcp'), /Web profile.*acp profile/)
+  assert.match(acp, /writable-roots[^>]*>\/tmp\/extra<\/textarea>/)
+  assert.doesNotMatch(acp, /writable-roots[^>]*disabled=""/)
+  const readOnlySandbox = render(SandboxSettings, {
+    ...props,
+    cli: { ...sandboxCli, permission: 'read_only' },
+  })
+  assert.doesNotMatch(readOnlySandbox, /<textarea/)
+  for (const override of [
+    { interactive_approval: true },
+    { permission: 'read_only' },
+    { permission: 'read_only', interactive_approval: true },
+  ]) {
+    const invalid = render(SandboxSettings, {
+      ...props,
+      cli: {
+        ...sandboxCli,
+        ...override,
+        antigravity_sandbox: {
+          ...sandboxCli.antigravity_sandbox,
+          allowed_domains: ['0x7f000001'],
+        },
+      },
+    })
+    const domains =
+      invalid.match(/<textarea[^>]*id="antigravity-allowed-domains"[^>]*>/)?.[0] ??
+      ''
+    assert.match(domains, /aria-invalid="true"/)
+    assert.doesNotMatch(domains, /disabled=""/)
+    assert.match(invalid, /id="antigravity-allowed-domains-error"/)
+    if (override.permission === 'read_only')
+      assert.doesNotMatch(
+        invalid,
+        /<textarea[^>]*id="antigravity-writable-roots"/,
+      )
+  }
+})
+
+function renderPermissionPage(cli, capabilities) {
+  return renderCliSetting(CliPage, {
+    cli: { model: null, reasoning_effort: null, enabled: true, ...cli },
+    status: { config: cli, resolved_path: null, capabilities },
+    connections: { clients: [], results: {} },
+    disabled: false,
+    onCliChange() {},
+  })
+}
+
+test('DeepSeek offers three modes and keeps additional directories visible when inactive', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('en')
+  const cli = { id: 'deepseek', executable: 'dsh', permission: 'allow_edits' }
+  const capabilities = { interactive_approval: true, auto_review: true }
+  const roots = /<textarea[^>]*id="deepseek-writable-roots"[^>]*>/
+  const legacy = renderPermissionPage(cli, capabilities)
+  assert.match(approvalChoice(legacy, 'Default'), /data-state="on"/)
+  assert.doesNotMatch(
+    approvalChoice(legacy, 'Native auto-review'),
+    /disabled=""/,
+  )
+  assert.match(legacy, /Native auto-review is off by default/)
+  assert.doesNotMatch(legacy.match(roots)?.[0] ?? '', /disabled=""/)
+  assert.doesNotMatch(legacy, /codex-network-access|antigravity-allowed-domains/)
+
+  const configured = {
+    ...cli,
+    deepseek_sandbox: { writable_roots: ['/tmp/extra'] },
+  }
+  const writable = renderPermissionPage(configured, capabilities)
+  assert.match(writable, /deepseek-writable-roots[^>]*>\/tmp\/extra<\/textarea>/)
+  assert.doesNotMatch(writable.match(roots)?.[0] ?? '', /disabled=""/)
+  for (const [override, label] of [
+    [{ interactive_approval: true }, 'Manual approval'],
+    [{ auto_review: true }, 'Native auto-review'],
+    [{ permission: 'read_only' }, 'Default'],
+    [{ permission: 'read_only', auto_review: true }, 'Native auto-review'],
+  ]) {
+    const markup = renderPermissionPage(
+      { ...configured, ...override },
+      capabilities,
+    )
+    assert.match(approvalChoice(markup, label), /data-state="on"/)
+    assert.match(markup.match(roots)?.[0] ?? '', /disabled=""/)
+    assert.match(markup, /deepseek-writable-roots[^>]*>\/tmp\/extra<\/textarea>/)
+    assert.match(markup, /Your directories are kept/)
+    if (override.interactive_approval) {
+      assert.match(
+        markup,
+        /ACP uses a read-only base sandbox.*deny all permission escalations.*one-time approval.*workspace-write/,
+      )
+      assert.match(
+        translate('cli.deepseekApprovalResume'),
+        /Headless and ACP.*same channel.*new session or a handoff/,
+      )
+    } else if (override.permission === 'read_only') {
+      assert.match(approvalChoice(markup, 'Native auto-review'), /disabled=""/)
+      assert.match(markup, /Native auto-review is inactive/)
+      if (override.auto_review) assert.match(markup, /Your selection is kept/)
+    } else {
+      assert.match(
+        markup,
+        /experimental native auto-review plugin in dsh 0\.3\.0-rc\.4 or later.*reviews tool requests one at a time.*full access and no file sandbox.*outside the workspace/,
+      )
+    }
+  }
+  const unsupported = renderPermissionPage(cli, { interactive_approval: true })
+  assert.match(approvalChoice(unsupported, 'Native auto-review'), /disabled=""/)
+  setLocale('zh-CN')
+  assert.match(
+    renderPermissionPage({ ...configured, auto_review: true }, capabilities),
+    /dsh 0\.3\.0-rc\.4 或更高版本.*原生自动审查实验插件.*逐次审查.*完全访问权限.*工作区之外.*没有文件沙箱/,
+  )
+  assert.match(
+    renderPermissionPage(
+      { ...configured, interactive_approval: true },
+      capabilities,
+    ),
+    /ACP.*只读.*拒绝所有提权.*工作区写入.*逐次批准/,
+  )
+})
+
+test('ZCode shows only the native one-time approval switch when supported', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('en')
+  const cli = { id: 'zcode', executable: 'zcode', permission: 'allow_edits' }
+  const switchMarkup = (markup) =>
+    markup.match(/<button[^>]*id="interactive-approval"[^>]*>/)?.[0] ?? ''
+  const supported = { interactive_approval: true, auto_review: false }
+  const initial = renderPermissionPage(cli, supported)
+  assert.match(switchMarkup(initial), /aria-checked="false"/)
+  assert.doesNotMatch(switchMarkup(initial), /disabled=""/)
+  assert.match(
+    initial,
+    /Manual approval in ZCode 0\.18\.4 requires an enabled, usable API Key provider.*only use a personal Coding Plan, leave approval off.*no model override, app-server selects an available model/,
+  )
+  assert.match(
+    initial,
+    /approve once or deny native requests for workspace Write, Edit, and restricted Bash/,
+  )
+  assert.doesNotMatch(
+    initial,
+    /set as the default|Native auto-review|Approval mode|Additional writable directories/,
+  )
+  const enabled = { ...cli, interactive_approval: true }
+  const withApproval = renderPermissionPage(enabled, supported)
+  assert.match(switchMarkup(withApproval), /aria-checked="true"/)
+  assert.match(initial, /Choose a personal Coding Plan model/)
+  assert.match(
+    withApproval,
+    /listed GLM model only if the current API Key provider supports it.*another model, leave the override blank and use the app-server settings/,
+  )
+  assert.doesNotMatch(withApproval, /Choose a personal Coding Plan model/)
+  assert.match(switchMarkup(renderPermissionPage(enabled, {})), /disabled=""/)
+  setLocale('zh-CN')
+  assert.match(
+    renderPermissionPage(cli, supported),
+    /ZCode 0\.18\.4.*启用可用的 API Key 提供商.*仅使用个人编程套餐时，请关闭审批.*模型覆盖留空时沿用 app-server 的可用模型.*工作区内的 Write、Edit 和受限 Bash.*单次批准或拒绝/,
+  )
+  assert.match(
+    renderPermissionPage(enabled, supported),
+    /当前 API Key 提供商支持所选 GLM 模型时才使用覆盖.*其他模型时，请将覆盖留空，沿用 app-server 设置/,
+  )
+})
+
+test('activity shows recorded sandbox counts and labels native auto-review as requested', (context) => {
+  const previous = getLocale()
+  context.after(() => setLocale(previous))
+  setLocale('en')
+  const rows = (cli_id, permission_context, extra) =>
+    taskPolicyRows({ cli_id, permission_context, ...extra })
+  assert.deepEqual(rows('deepseek'), [])
+  assert.deepEqual(rows('deepseek', { native_mode: 'read-only + ask' }), [])
+  assert.deepEqual(rows('antigravity', { native_mode: 'plan' }), [])
+  assert.deepEqual(
+    rows('antigravity', {
+      auto_review: true,
+      antigravity_sandbox: { allowed_domain_count: 2, writable_root_count: 0 },
+    }),
+    [
+      { label: 'Native auto-review', value: 'Requested' },
+      { label: 'Allowed network domains', value: '2' },
+      { label: 'Additional writable directories', value: '0' },
+    ],
+  )
+  assert.deepEqual(
+    rows('codex', {
+      auto_review: false,
+      codex_sandbox: { network_access: true, writable_root_count: 1 },
+    }),
+    [
+      { label: 'Sandbox network access', value: 'Enabled' },
+      { label: 'Additional writable directories', value: '1' },
+    ],
+  )
+  for (const count of [0, 2]) {
+    assert.deepEqual(
+      rows('deepseek', { deepseek_sandbox: { writable_root_count: count } }),
+      [{ label: 'Additional writable directories', value: String(count) }],
+    )
+  }
+  assert.deepEqual(
+    rows('zcode', undefined, {
+      permission: 'allow_edits',
+      interactive_approval: true,
+    }),
+    [
+      {
+        label: 'Approval policy',
+        value: 'One-time decisions on workspace Write, Edit, and restricted Bash requests',
+      },
+    ],
+  )
+  assert.deepEqual(
+    rows('zcode', undefined, {
+      permission: 'read_only',
+      interactive_approval: true,
+    }),
+    [],
+  )
+  setLocale('zh-CN')
+  assert.deepEqual(rows('codex', { auto_review: true }), [
+    { label: '原生自动审查', value: '已请求' },
+  ])
+  assert.deepEqual(rows('deepseek', { auto_review: true }), [
+    { label: '原生自动审查', value: '已请求' },
+    { label: '获准工具的执行权限', value: '完全访问，无文件沙箱' },
+  ])
 })
 
 test('read-only + ask rounds explain the sandbox policy by task permission', (context) => {
